@@ -130,8 +130,11 @@ export function buildFirestoreSchoolPayload(school: SchoolRecord, ownerUid: stri
     school.status === 'active' ||
     school.status === 'pending' ||
     school.status === 'under_review' ||
+    school.status === 'revision_requested' ||
     school.status === 'suspended' ||
-    school.status === 'deactivated'
+    school.status === 'rejected' ||
+    school.status === 'deactivated' ||
+    school.status === 'archived'
       ? school.status
       : school.status === 'approved' || school.status === 'verified'
         ? 'active'

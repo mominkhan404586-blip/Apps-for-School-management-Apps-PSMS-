@@ -76,6 +76,7 @@ interface SchoolProfileViewProps {
   onVerifySchool?: (schoolId: string, note: string) => void;
   onOpenSchoolReport?: (school: SchoolRecord) => void;
   onArchiveSchool?: (schoolId: string, reason: string) => void;
+  onDeleteSchool?: (schoolId: string, reason: string) => void;
   onEditSchoolCover?: (school: SchoolRecord) => void;
 }
 
@@ -104,6 +105,7 @@ export const SchoolProfileView: React.FC<SchoolProfileViewProps> = ({
   onVerifySchool,
   onOpenSchoolReport,
   onArchiveSchool,
+  onDeleteSchool,
   onEditSchoolCover,
 }) => {
   const [subTab, setSubTab] = useState<SchoolProfileSubTab>(initialSubTab);
@@ -276,7 +278,7 @@ export const SchoolProfileView: React.FC<SchoolProfileViewProps> = ({
                 {b('রিপোর্ট', 'Reports', lang)}
               </button>
             )}
-            {(school.status === 'suspended' || school.status === 'deactivated' || school.status === 'archived') ? (
+            {(school.status === 'suspended' || school.status === 'deactivated' || school.status === 'archived' || school.status === 'rejected') ? (
               can('school:restore') && (
                 <button
                   type="button"
@@ -322,7 +324,7 @@ export const SchoolProfileView: React.FC<SchoolProfileViewProps> = ({
                     type="button"
                     onClick={() =>
                       onOpenConfirm({
-                        title: b('বিদ্যালয় আর্কাইভ / অপসারণ', 'Archive / Delete School', lang),
+                        title: b('বিদ্যালয় আর্কাইভ করুন', 'Archive School', lang),
                         message: b(
                           `"${school.nameBn}"-কে আর্কাইভ করলে পূর্বের অডিট লগ ও ইতিহাস অক্ষত থাকবে এবং প্রয়োজনে পুনরুদ্ধার করা যাবে।`,
                           `Archiving "${school.nameEn}" preserves audit logs and allows later restoration.`,
@@ -334,13 +336,39 @@ export const SchoolProfileView: React.FC<SchoolProfileViewProps> = ({
                         onConfirm: (reason) => onArchiveSchool(school.id, reason),
                       })
                     }
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-red-200 dark:border-red-800 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 whitespace-nowrap cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/30 whitespace-nowrap cursor-pointer"
                   >
                     <Trash2 className="w-3.5 h-3.5 shrink-0" />
                     {b('আর্কাইভ', 'Archive', lang)}
                   </button>
                 )}
               </>
+            )}
+            {can('school:delete_archive') && onDeleteSchool && (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenConfirm({
+                    title: b('বিদ্যালয় স্থায়ীভাবে মুছুন (Delete School)', 'Permanently Delete School', lang),
+                    message: b(
+                      `"${school.nameBn}"-কে সিস্টেম ও ক্লাউড ডাটাবেজ থেকে স্থায়ীভাবে মুছে ফেলতে চান? এই কাজটি বাতিল করা যাবে না।`,
+                      `Permanently delete "${school.nameEn}" from the directory and cloud database? This action cannot be undone.`,
+                      lang
+                    ),
+                    confirmLabel: b('স্থায়ীভাবে মুছুন', 'Delete School', lang),
+                    danger: true,
+                    requireReason: true,
+                    onConfirm: (reason) => {
+                      onDeleteSchool(school.id, reason);
+                      onBack();
+                    },
+                  })
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-red-700 hover:bg-red-800 text-white whitespace-nowrap cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                {b('স্থায়ীভাবে মুছুন', 'Delete School', lang)}
+              </button>
             )}
           </div>
         </div>
@@ -645,7 +673,7 @@ export const SchoolProfileView: React.FC<SchoolProfileViewProps> = ({
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
               <h3 className="text-sm font-bold mb-3">{b('নিবন্ধিত শিক্ষক তালিকা', 'Registered Teachers', lang)}</h3>
               {schoolTeachers.length === 0 ? (
-                <p className="text-xs text-slate-500">{b('কোনো শিক্ষক পাওয়া যায়নি।', 'No sample teachers found.', lang)}</p>
+                <p className="text-xs text-slate-500">{b('কোনো শিক্ষক পাওয়া যায়নি।', 'No teachers registered yet.', lang)}</p>
               ) : (
                 <ul className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
                   {schoolTeachers.map((t) => (
@@ -663,7 +691,7 @@ export const SchoolProfileView: React.FC<SchoolProfileViewProps> = ({
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
               <h3 className="text-sm font-bold mb-3">{b('শিক্ষার্থী প্রোফাইল পরিদর্শন', 'Student Profiles', lang)}</h3>
               {schoolStudents.length === 0 ? (
-                <p className="text-xs text-slate-500">{b('কোনো নমুনা শিক্ষার্থী নেই।', 'No sample students listed.', lang)}</p>
+                <p className="text-xs text-slate-500">{b('কোনো শিক্ষার্থী নিবন্ধিত নেই।', 'No students enrolled yet.', lang)}</p>
               ) : (
                 <ul className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
                   {schoolStudents.map((s) => (

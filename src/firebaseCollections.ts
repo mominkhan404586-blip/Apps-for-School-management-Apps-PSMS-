@@ -91,26 +91,60 @@ function formatTs(raw: unknown): string {
   return dt.toISOString().replace('T', ' ').slice(0, 16);
 }
 
+export interface CloudSyncOutcome {
+  ok: boolean;
+  errorMessage?: string;
+}
+
+const IMMUTABLE_IDENTITY_KEYS = [
+  'ownerUid',
+  'createdByUid',
+  'recordedByUid',
+  'publishedByUid',
+  'applicantUid',
+] as const;
+
 async function upsertFirestoreDocStrict(
   collectionName: string,
   docId: string,
   payload: Record<string, unknown>
-): Promise<void> {
+): Promise<CloudSyncOutcome> {
   const user = auth.currentUser;
-  if (!user || !user.emailVerified) return;
+  if (!user || !user.emailVerified) {
+    return { ok: true };
+  }
   const safeId = sanitizeFirestoreId(docId, 'doc');
   const docRef = doc(db, collectionName, safeId);
   try {
+    const existingSnap = await getDoc(docRef).catch(() => null);
+    const existingData = existingSnap?.exists()
+      ? (existingSnap.data() as Record<string, unknown>)
+      : null;
+
+    const preservedIdentity: Record<string, unknown> = {};
+    if (existingData) {
+      for (const key of IMMUTABLE_IDENTITY_KEYS) {
+        if (typeof existingData[key] === 'string' && existingData[key]) {
+          preservedIdentity[key] = existingData[key];
+        }
+      }
+    }
+
     await setDoc(
       docRef,
       {
         ...payload,
+        ...preservedIdentity,
+        createdAt: existingData?.createdAt ?? serverTimestamp(),
         updatedAt: serverTimestamp(),
       },
       { merge: true }
     );
-  } catch {
-    // Non-blocking in portal/preview mode so UI remains responsive
+    return { ok: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`Firestore sync error (${collectionName}/${safeId}):`, msg);
+    return { ok: false, errorMessage: msg };
   }
 }
 
@@ -138,11 +172,15 @@ export async function recordActivityLogInFirestore(input: {
   }
 }
 
-export async function syncSchoolToFirestore(school: SchoolRecord): Promise<void> {
+export async function syncSchoolToFirestore(school: SchoolRecord): Promise<CloudSyncOutcome> {
   const user = auth.currentUser;
-  if (!user || !user.emailVerified) return;
+  if (!user || !user.emailVerified) {
+    return { ok: true };
+  }
   const payload = buildFirestoreSchoolPayload(school, user.uid);
-  await upsertFirestoreDocStrict('schools', payload.schoolId, payload);
+  const fsOutcome = await upsertFirestoreDocStrict('schools', payload.schoolId, payload);
+
+  let rtdbError: string | undefined;
   await rtdbUpdate(rtdbRef(rtdb, `schools/${payload.schoolId}/profile`), {
     schoolId: payload.schoolId,
     nameBn: payload.nameBn,
@@ -155,7 +193,17 @@ export async function syncSchoolToFirestore(school: SchoolRecord): Promise<void>
     status: payload.status,
     updatedByUid: user.uid,
     updatedAt: rtdbServerTimestamp(),
-  }).catch(() => {});
+  }).catch((err) => {
+    rtdbError = err instanceof Error ? err.message : String(err);
+  });
+
+  if (!fsOutcome.ok) {
+    return { ok: false, errorMessage: fsOutcome.errorMessage };
+  }
+  if (rtdbError && !rtdbError.toLowerCase().includes('permission')) {
+    return { ok: false, errorMessage: rtdbError };
+  }
+  return { ok: true };
 }
 
 export async function syncTeacherToFirestore(teacher: TeacherRecord): Promise<void> {
@@ -368,10 +416,15 @@ export async function executeClientCascadeDelete(input: {
   schoolId?: string;
   reason?: string;
   actorRole: Role;
-}): Promise<{ ok: boolean; usedCloudFunction: boolean; deletedPaths: string[] }> {
+}): Promise<{ ok: boolean; usedCloudFunction: boolean; deletedPaths: string[]; errorMessage?: string }> {
   const user = auth.currentUser;
   if (!user || !user.emailVerified) {
-    return { ok: false, usedCloudFunction: false, deletedPaths: [] };
+    return {
+      ok: false,
+      usedCloudFunction: false,
+      deletedPaths: [],
+      errorMessage: 'Verified Firebase Admin sign-in required for cloud deletion.',
+    };
   }
 
   const cfResult = await callPermanentDeleteCascadeCloudFunction({
@@ -390,6 +443,7 @@ export async function executeClientCascadeDelete(input: {
 
   const plan = buildCascadeDeletePlan(input.targetType, input.targetId, input.schoolId);
   const deletedPaths: string[] = [];
+  const errors: string[] = [];
 
   for (const docPath of plan.firestoreDocPaths) {
     const parts = docPath.split('/');
@@ -401,8 +455,11 @@ export async function executeClientCascadeDelete(input: {
         await deleteDoc(doc(db, parts[0], parts[1], parts[2], parts[3]));
         deletedPaths.push(docPath);
       }
-    } catch {
-      // Continue remaining deletions
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!msg.toLowerCase().includes('not-found')) {
+        errors.push(`Firestore(${docPath}): ${msg}`);
+      }
     }
   }
 
@@ -410,8 +467,9 @@ export async function executeClientCascadeDelete(input: {
     try {
       await rtdbRemove(rtdbRef(rtdb, rPath));
       deletedPaths.push(`rtdb:${rPath}`);
-    } catch {
-      // Continue
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      errors.push(`RTDB(${rPath}): ${msg}`);
     }
   }
 
@@ -428,6 +486,15 @@ export async function executeClientCascadeDelete(input: {
     summary: `Cascade deleted ${input.targetType}:${plan.targetId} (${input.reason || 'Admin cleanup'})`,
     schoolId: input.schoolId,
   });
+
+  if (errors.length > 0) {
+    return {
+      ok: false,
+      usedCloudFunction: false,
+      deletedPaths,
+      errorMessage: errors[0],
+    };
+  }
 
   return {
     ok: true,

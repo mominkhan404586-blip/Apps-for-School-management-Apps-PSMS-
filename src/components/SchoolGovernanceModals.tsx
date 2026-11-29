@@ -407,14 +407,21 @@ export const SchoolDeactivationModal: React.FC<{
   onSuspend: (schoolId: string, details: SchoolSuspensionDetails) => void;
   onPermanentDeactivate: (schoolId: string, record: SchoolDeactivationRecord) => void;
 }> = ({ school, initialMode, lang, onClose, onSuspend, onPermanentDeactivate }) => {
+  const getTodayIso = () => new Date().toISOString().slice(0, 10);
+  const getFutureIso = (days: number) => {
+    const dt = new Date();
+    dt.setDate(dt.getDate() + days);
+    return dt.toISOString().slice(0, 10);
+  };
+
   const [mode, setMode] = useState<'suspend' | 'deactivate'>(initialMode);
   const [suspReason, setSuspReason] = useState('');
-  const [startDate, setStartDate] = useState('2026-11-18');
-  const [resumeDate, setResumeDate] = useState('2026-12-15');
+  const [startDate, setStartDate] = useState(getTodayIso);
+  const [resumeDate, setResumeDate] = useState(() => getFutureIso(30));
 
   const [deactReason, setDeactReason] = useState('');
-  const [evidenceDoc, setEvidenceDoc] = useState('closure_resolution_letter.pdf');
-  const [inspectionRef, setInspectionRef] = useState('INSP-CLOSURE-2026');
+  const [evidenceDoc, setEvidenceDoc] = useState('');
+  const [inspectionRef, setInspectionRef] = useState('');
   const [studentTransferDone, setStudentTransferDone] = useState(false);
   const [staffAdjustmentDone, setStaffAdjustmentDone] = useState(false);
   const [assetDisposalDone, setAssetDisposalDone] = useState(false);
@@ -423,7 +430,11 @@ export const SchoolDeactivationModal: React.FC<{
   useEffect(() => {
     setMode(initialMode);
     setSuspReason('');
+    setStartDate(getTodayIso());
+    setResumeDate(getFutureIso(30));
     setDeactReason('');
+    setEvidenceDoc('');
+    setInspectionRef('');
     setStudentTransferDone(false);
     setStaffAdjustmentDone(false);
     setAssetDisposalDone(false);
@@ -456,7 +467,7 @@ export const SchoolDeactivationModal: React.FC<{
       studentTransferDone,
       staffAdjustmentDone,
       assetDisposalDone,
-      finalApprovalBy: 'মোঃ মোমিন খান (Super Central Admin)',
+      finalApprovalBy: 'Super Central Admin',
     };
     const check = isDeactivationChecklistValid(payload);
     if (!check.valid) {
@@ -465,7 +476,7 @@ export const SchoolDeactivationModal: React.FC<{
     }
     onPermanentDeactivate(school.id, {
       ...payload,
-      finalApprovalDate: '2026-11-17',
+      finalApprovalDate: getTodayIso(),
     });
     onClose();
   };
@@ -540,7 +551,7 @@ export const SchoolDeactivationModal: React.FC<{
                     rows={3}
                     value={suspReason}
                     onChange={(e) => setSuspReason(e.target.value)}
-                    placeholder={b('যেমন: অবকাঠামোগত সংস্কার বা অডিট যাচাই', 'e.g. Audit compliance review or facility renovation', lang)}
+                    placeholder={b('সাময়িক নিষ্ক্রিয়ের কারণ লিখুন', 'Enter temporary suspension reason', lang)}
                     className="w-full p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
                   />
                 </div>
@@ -672,7 +683,7 @@ export const SchoolNoticeModal: React.FC<{
       bodyEn: body.trim(),
       category,
       audience: 'all',
-      date: '১৭ নভে ২০২৬',
+      date: new Date().toISOString().slice(0, 10),
       schoolId: school.id,
       author: 'কেন্দ্রীয় প্রশাসন (Central Admin)',
     });
@@ -719,7 +730,7 @@ export const SchoolNoticeModal: React.FC<{
                 type="text"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder={b('যেমন: EIIN ও নথিপত্র হালনাগাদ নির্দেশনা', 'e.g. EIIN & compliance update notice', lang)}
+                placeholder={b('নোটিশের শিরোনাম লিখুন', 'Enter notice title', lang)}
                 className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
               />
             </div>
@@ -882,7 +893,7 @@ export const SchoolAdminHandoverModal: React.FC<{
                     type="text"
                     value={name}
                     onChange={(e) => setName(e.target.value)}
-                    placeholder={b('যেমন: মোঃ কামরুল হাসান', 'e.g. Md. Kamrul Hasan', lang)}
+                    placeholder={b('পূর্ণ নাম লিখুন', 'Enter full name', lang)}
                     className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
                   />
                 </div>
@@ -892,7 +903,7 @@ export const SchoolAdminHandoverModal: React.FC<{
                     type="text"
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
-                    placeholder="head_kamrul"
+                    placeholder={b('ইউজারনেম লিখুন', 'Enter username', lang)}
                     className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono"
                   />
                 </div>
@@ -902,7 +913,7 @@ export const SchoolAdminHandoverModal: React.FC<{
                     type="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="admin@school.edu.bd"
+                    placeholder={b('ইমেইল লিখুন', 'Enter email address', lang)}
                     className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
                   />
                 </div>
@@ -912,7 +923,7 @@ export const SchoolAdminHandoverModal: React.FC<{
                     type="text"
                     value={mobile}
                     onChange={(e) => setMobile(e.target.value)}
-                    placeholder="017XXXXXXXX"
+                    placeholder={b('১১ সংখ্যার মোবাইল নম্বর', '11-digit mobile number', lang)}
                     className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono"
                   />
                 </div>
@@ -946,7 +957,7 @@ export const SchoolAdminHandoverModal: React.FC<{
                 rows={2}
                 value={handoverNote}
                 onChange={(e) => setHandoverNote(e.target.value)}
-                placeholder={b('যেমন: বদলি / অবসরজনিত কারণে দায়িত্ব হস্তান্তর সম্পন্ন।', 'e.g. Official transfer order handover completed.', lang)}
+                placeholder={b('দায়িত্ব হস্তান্তর নোট লিখুন', 'Enter handover note', lang)}
                 className="w-full p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
               />
             </div>
@@ -979,9 +990,9 @@ export const SchoolInspectionModal: React.FC<{
   onClose: () => void;
   onSubmit: (schoolId: string, inspection: SchoolInspectionRecord) => void;
 }> = ({ open, school, lang, onClose, onSubmit }) => {
-  const [inspectorName, setInspectorName] = useState('ড. শফিকুল ইসলাম (Audit & Inspection Officer)');
-  const [date, setDate] = useState('2026-11-17');
-  const [reportRef, setReportRef] = useState(`INSP-${school.code}-2026`);
+  const [inspectorName, setInspectorName] = useState('');
+  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [reportRef, setReportRef] = useState('');
   const [findings, setFindings] = useState('');
   const [recommendation, setRecommendation] = useState<SchoolInspectionRecord['recommendation']>('recommend_approval');
 

@@ -81,7 +81,7 @@ service cloud.firestore {
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
         && (!('phone' in data) || (data.phone is string && data.phone.size() <= 24))
-        && data.role in ['central_admin', 'school_admin', 'teacher', 'guardian', 'student', 'pending']
+        && data.role in ['central_admin', 'school_admin', 'teacher', 'guardian', 'pending']
         && data.status in ['active', 'pending', 'suspended', 'rejected', 'deactivated']
         && (!('isActive' in data) || data.isActive is bool)
         && (!('schoolId' in data) || (data.schoolId is string && data.schoolId.size() <= 64))
@@ -122,7 +122,7 @@ service cloud.firestore {
         && data.nameBn is string && data.nameBn.size() >= 1 && data.nameBn.size() <= 200
         && data.nameEn is string && data.nameEn.size() >= 1 && data.nameEn.size() <= 200
         && (!('eiin' in data) || (data.eiin is string && data.eiin.size() <= 32))
-        && data.status in ['pending', 'under_review', 'active', 'suspended', 'deactivated']
+        && data.status in ['pending', 'under_review', 'revision_requested', 'active', 'suspended', 'rejected', 'deactivated', 'archived']
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -250,7 +250,7 @@ service cloud.firestore {
         && data.keys().hasOnly(['applicationId', 'applicantUid', 'requestedRole', 'applicationType', 'schoolId', 'applicantName', 'targetEntityId', 'status', 'details', 'reviewedByUid', 'reviewNote', 'createdAt', 'updatedAt'])
         && isValidId(data.applicationId) && data.applicationId.size() <= 64
         && isValidId(data.applicantUid)
-        && data.requestedRole in ['central_admin', 'school_admin', 'teacher', 'guardian', 'student']
+        && data.requestedRole in ['central_admin', 'school_admin', 'teacher', 'guardian']
         && data.applicationType in ['school', 'teacher', 'student', 'academic', 'tc']
         && isValidId(data.schoolId) && data.schoolId.size() <= 64
         && data.applicantName is string && data.applicantName.size() >= 1 && data.applicantName.size() <= 120
@@ -268,7 +268,7 @@ service cloud.firestore {
         && data.keys().hasOnly(['actorUid', 'actorRole', 'actionType', 'targetType', 'targetId', 'summary', 'schoolId', 'createdAt'])
         && isValidId(data.actorUid)
         && data.actorUid == request.auth.uid
-        && data.actorRole in ['central_admin', 'school_admin', 'teacher', 'guardian', 'student']
+        && data.actorRole in ['central_admin', 'school_admin', 'teacher', 'guardian']
         && data.actionType is string && data.actionType.size() >= 1 && data.actionType.size() <= 80
         && data.targetType in ['user', 'school', 'teacher', 'student', 'notice', 'exam', 'application', 'storage', 'system']
         && data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128
@@ -299,7 +299,7 @@ service cloud.firestore {
         && data.keys().hasOnly(['createdByUid', 'role', 'what', 'targetName', 'schoolId', 'createdAt'])
         && isValidId(data.createdByUid)
         && data.createdByUid == request.auth.uid
-        && data.role in ['central_admin', 'school_admin', 'teacher', 'guardian', 'student']
+        && data.role in ['central_admin', 'school_admin', 'teacher', 'guardian']
         && data.what is string && data.what.size() >= 1 && data.what.size() <= 240
         && data.targetName is string && data.targetName.size() >= 1 && data.targetName.size() <= 240
         && (!('schoolId' in data) || (data.schoolId is string && data.schoolId.size() <= 64))
@@ -353,7 +353,7 @@ service cloud.firestore {
         && isValidId(data.ownerUid)
         && data.ownerUid == request.auth.uid
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
-        && data.role in ['central_admin', 'school_admin', 'teacher', 'guardian', 'student', 'pending']
+        && data.role in ['central_admin', 'school_admin', 'teacher', 'guardian', 'pending']
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
         && data.language in ['bn', 'en']
         && data.themePreference in ['light', 'dark', 'system']

@@ -302,6 +302,174 @@ export const GuardianViews: React.FC<GuardianViewsProps> = ({
     );
   }
 
+  if (activeTab === 'profile') {
+    return (
+      <div className="space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 className="text-xl font-bold text-slate-900 dark:text-white">
+              {b('অভিভাবক প্রোফাইল ও অ্যাকাউন্ট', 'Parent Profile & Account', lang)}
+            </h1>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {b(
+                'আপনার ব্যক্তিগত প্রোফাইল, ইউনিক আইডি এবং সংযুক্ত সন্তানদের তালিকা পরিচালনা করুন।',
+                'Manage your personal profile, unique Parent ID, and linked children.',
+                lang
+              )}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {onOpenUserProfileManager && (
+              <button
+                type="button"
+                onClick={onOpenUserProfileManager}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 cursor-pointer"
+              >
+                <UserCog className="w-3.5 h-3.5" />
+                {b('অ্যাকাউন্ট প্রোফাইল ও ইউনিক আইডি', 'Manage Parent Profile', lang)}
+              </button>
+            )}
+            {onOpenPhotoEditor && (
+              <button
+                type="button"
+                onClick={onOpenPhotoEditor}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-blue-700 hover:bg-blue-800 text-white cursor-pointer"
+              >
+                <Camera className="w-3.5 h-3.5" />
+                {b('অভিভাবক ছবি পরিবর্তন / ক্রপ', 'Edit Parent Photo', lang)}
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-4">
+            <div className="relative shrink-0">
+              {guardianPhotoUrl ? (
+                <img
+                  src={guardianPhotoUrl}
+                  alt={parentDisplayName}
+                  className="w-16 h-16 rounded-full object-cover border border-slate-200 dark:border-slate-700"
+                />
+              ) : (
+                <div className="w-16 h-16 rounded-full bg-sky-600 text-white font-bold text-xl flex items-center justify-center">
+                  {parentDisplayName.charAt(0)}
+                </div>
+              )}
+              {onOpenPhotoEditor && (
+                <button
+                  type="button"
+                  onClick={onOpenPhotoEditor}
+                  title={b('ছবি পরিবর্তন / ক্রপ', 'Change Photo', lang)}
+                  className="absolute -bottom-1 -right-1 w-6 h-6 rounded-full bg-blue-700 hover:bg-blue-800 text-white border-2 border-white dark:border-slate-900 flex items-center justify-center shadow-xs cursor-pointer"
+                >
+                  <Camera className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+            <div className="text-xs space-y-1">
+              <div className="font-bold text-base text-slate-900 dark:text-white">
+                {parentDisplayName}
+              </div>
+              <div className="text-slate-500">
+                {b('অভিভাবক (Parent Account)', 'Parent Account', lang)} · {b('সংযুক্ত সন্তান:', 'Linked Children:', lang)} {allChildren.length}
+              </div>
+              {(guardianUniqueId || guardianUsername) && (
+                <div className="font-mono text-[11px] text-blue-700 dark:text-blue-400">
+                  {guardianUniqueId ? `ID: ${guardianUniqueId}` : ''}
+                  {guardianUniqueId && guardianUsername ? ' · ' : ''}
+                  {guardianUsername ? `@${guardianUsername}` : ''}
+                </div>
+              )}
+            </div>
+          </div>
+          {onOpenPhotoEditor && (
+            <button
+              type="button"
+              onClick={onOpenPhotoEditor}
+              className="px-3 py-1.5 rounded-lg border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 text-xs font-semibold hover:bg-blue-50 dark:hover:bg-blue-950/30 cursor-pointer"
+            >
+              {b('প্রোফাইল ছবি সেট ও ক্রপ করুন', 'Upload & Crop Photo', lang)}
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <div className="lg:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3 text-xs">
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+              {b('সংযুক্ত সন্তান তালিকা', 'Linked Children', lang)} ({allChildren.length})
+            </h2>
+            {allChildren.length === 0 ? (
+              <p className="text-slate-500">
+                {b('এখনো কোনো সন্তান যুক্ত হয়নি। পাশের ফর্ম ব্যবহার করে যুক্ত করুন।', 'No children linked yet. Use the form to link a child.', lang)}
+              </p>
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                {allChildren.map((ch) => (
+                  <div key={ch.id} className="py-2.5 flex items-center justify-between gap-2">
+                    <div>
+                      <div className="font-semibold text-slate-900 dark:text-white">{ch.nameBn}</div>
+                      <div className="text-slate-500 font-mono">{ch.permanentId} · {ch.className}</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSelectChild(ch.id);
+                        onSelectTab('child');
+                      }}
+                      className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      {b('সন্তান প্রোফাইল', 'View Child', lang)}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="lg:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3 text-xs">
+            <div className="flex items-center gap-2">
+              <UserPlus className="w-4 h-4 text-blue-700" />
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                {b('স্কুল কোড ও Student ID দিয়ে সন্তান সংযুক্তি', 'Link Child via School Code & Student ID', lang)}
+              </h2>
+            </div>
+            <form onSubmit={handleLinkSubmit} className="space-y-3">
+              <div>
+                <label className="block font-semibold mb-1">{b('বিদ্যালয়ের কোড / আইডি / ইউজারনেম', 'School Code / ID / Username', lang)}</label>
+                <input
+                  type="text"
+                  required
+                  value={linkSchoolCode}
+                  onChange={(e) => setLinkSchoolCode(e.target.value)}
+                  placeholder={b('বিদ্যালয়ের কোড লিখুন', 'Enter school ID or code', lang)}
+                  className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 outline-none"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">{b('Unique Student ID বা লিংক কোড', 'Unique Student ID or Link Code', lang)}</label>
+                <input
+                  type="text"
+                  required
+                  value={linkStudentCode}
+                  onChange={(e) => setLinkStudentCode(e.target.value)}
+                  placeholder={b('ভর্তির সময় প্রদত্ত Student ID লিখুন', 'Enter Unique Student ID', lang)}
+                  className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 outline-none"
+                />
+              </div>
+              {linkFeedback && (
+                <p className="text-emerald-700 dark:text-emerald-400 font-semibold">{linkFeedback}</p>
+              )}
+              <button type="submit" className="px-4 py-2 rounded-lg bg-blue-700 text-white font-semibold cursor-pointer">
+                {b('সন্তান যুক্ত করুন', 'Link Child Account', lang)}
+              </button>
+            </form>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   // Empty State: Parent registered / signed in with 0 linked children yet
   if (!child) {
     return (
@@ -920,7 +1088,7 @@ export const GuardianViews: React.FC<GuardianViewsProps> = ({
   }
 
   // Child Profile + Printable A4 Digital QR ID Card + Link Another Child via School Code & Student ID
-  if (activeTab === 'child' || activeTab === 'profile') {
+  if (activeTab === 'child') {
     return (
       <div className="space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-3">

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
-import { Bell, CalendarDays, LayoutDashboard, Settings, GraduationCap } from 'lucide-react';
+import { GraduationCap } from 'lucide-react';
 import type {
   AcademicCalendarEvent,
   AcademicCancelClassReason,
@@ -245,6 +245,7 @@ import { ImageCropModal } from './components/ImageCropModal';
 import { CoverGalleryModal } from './components/CoverGalleryModal';
 import { SettingsCenterView } from './components/SettingsCenterView';
 import { OfflineIndicator, PWAInstallBanner } from './components/PWAInstallBanner';
+import { BottomNavBar } from './components/BottomNavBar';
 import { AppDownloadAndShareModal } from './components/AppDownloadAndShareModal';
 import { AuthLoadingScreen } from './components/AuthScreens';
 import { WelcomeSplash } from './components/WelcomeSplash';
@@ -918,7 +919,8 @@ export default function App() {
   };
 
   const appendAuditLog = (entry: Omit<AuditLogEntry, 'id' | 'when'>) => {
-    const nowStr = '১৭ নভে ২০২৬, ' + new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+    const nowDateIso = new Date().toISOString().slice(0, 10);
+    const nowStr = `${nowDateIso}, ${new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}`;
     setAuditLogs((prev) => [
       {
         ...entry,
@@ -2645,7 +2647,22 @@ export default function App() {
     ]);
   };
 
-  const todayIso = '2026-11-17';
+  const todayIso = new Date().toISOString().slice(0, 10);
+
+  const syncSchoolAndNotifyFailure = (updatedSchool: SchoolRecord) => {
+    if (!auth.currentUser?.emailVerified) return;
+    void syncSchoolToFirestore(updatedSchool).then((res) => {
+      if (!res.ok) {
+        showToast(
+          b(
+            `ক্লাউড সিঙ্ক ব্যর্থ হয়েছে: ${res.errorMessage ?? 'অজানা ত্রুটি'}`,
+            `Cloud sync failed: ${res.errorMessage ?? 'Unknown error'}`,
+            lang
+          )
+        );
+      }
+    });
+  };
 
   const handleUpdateRequestStatus = (reqId: string, status: ApprovalRequest['status'], reason: string) => {
     const target = requests.find((r) => r.id === reqId);
@@ -2667,7 +2684,7 @@ export default function App() {
           ...targetSchool,
           status: mappedSchoolStatus,
           approvalStatus: mappedApprovalStatus,
-          verifiedDate: mappedSchoolStatus === 'active' ? '১৭ নভে ২০২৬' : targetSchool.verifiedDate,
+          verifiedDate: mappedSchoolStatus === 'active' ? todayIso : targetSchool.verifiedDate,
           approvalHistory: [
             {
               id: `APH-${Date.now().toString().slice(-5)}`,
@@ -2682,9 +2699,7 @@ export default function App() {
           ],
         };
         setSchools((prev) => prev.map((s) => (s.id === target.schoolId ? nextSchool : s)));
-        if (auth.currentUser?.emailVerified) {
-          void syncSchoolToFirestore(nextSchool);
-        }
+        syncSchoolAndNotifyFailure(nextSchool);
       }
       dispatchNotification({
         roleTarget: 'school_admin',
@@ -2729,7 +2744,7 @@ export default function App() {
         ...target,
         status,
         approvalStatus: nextAppStatus,
-        verifiedDate: status === 'active' || status === 'approved' ? '১৭ নভে ২০২৬' : target.verifiedDate,
+        verifiedDate: status === 'active' || status === 'approved' ? todayIso : target.verifiedDate,
         approvalHistory: [
           {
             id: `APH-${Date.now().toString().slice(-5)}`,
@@ -2744,9 +2759,7 @@ export default function App() {
         ],
       };
       setSchools((prev) => prev.map((s) => (s.id === schoolId ? updatedSchool : s)));
-      if (auth.currentUser?.emailVerified) {
-        void syncSchoolToFirestore(updatedSchool);
-      }
+      syncSchoolAndNotifyFailure(updatedSchool);
     }
     if (target) {
       appendAuditLog({
@@ -2783,6 +2796,7 @@ export default function App() {
       todayIso
     );
     setSchools((prev) => prev.map((s) => (s.id === schoolId ? updatedSchool : s)));
+    syncSchoolAndNotifyFailure(updatedSchool);
     appendAuditLog({
       who: `${CENTRAL_ADMIN_CREDENTIALS.displayNameBn} (Central Admin)`,
       role: 'central_admin',
@@ -2808,29 +2822,25 @@ export default function App() {
   const handleSuspendSchool = (schoolId: string, details: SchoolSuspensionDetails) => {
     const target = schools.find((s) => s.id === schoolId);
     if (!target) return;
-    setSchools((prev) =>
-      prev.map((s) =>
-        s.id === schoolId
-          ? {
-              ...s,
-              status: 'suspended',
-              suspensionDetails: details,
-              approvalHistory: [
-                {
-                  id: `APH-${Date.now().toString().slice(-5)}`,
-                  date: todayIso,
-                  actor: `${CENTRAL_ADMIN_CREDENTIALS.displayNameBn} (Central Admin)`,
-                  action: 'Temporary Suspension',
-                  fromStatus: s.status,
-                  toStatus: 'suspended',
-                  note: `${details.reason} (${details.startDate} → ${details.expectedResumeDate})`,
-                },
-                ...(s.approvalHistory ?? []),
-              ],
-            }
-          : s
-      )
-    );
+    const updatedSchool: SchoolRecord = {
+      ...target,
+      status: 'suspended',
+      suspensionDetails: details,
+      approvalHistory: [
+        {
+          id: `APH-${Date.now().toString().slice(-5)}`,
+          date: todayIso,
+          actor: `${CENTRAL_ADMIN_CREDENTIALS.displayNameBn} (Central Admin)`,
+          action: 'Temporary Suspension',
+          fromStatus: target.status,
+          toStatus: 'suspended',
+          note: `${details.reason} (${details.startDate} → ${details.expectedResumeDate})`,
+        },
+        ...(target.approvalHistory ?? []),
+      ],
+    };
+    setSchools((prev) => prev.map((s) => (s.id === schoolId ? updatedSchool : s)));
+    syncSchoolAndNotifyFailure(updatedSchool);
     appendAuditLog({
       who: `${CENTRAL_ADMIN_CREDENTIALS.displayNameBn} (Central Admin)`,
       role: 'central_admin',
@@ -2857,22 +2867,18 @@ export default function App() {
   const handleRequestReactivation = (schoolId: string, note: string) => {
     const target = schools.find((s) => s.id === schoolId);
     if (!target) return;
-    setSchools((prev) =>
-      prev.map((s) =>
-        s.id === schoolId
-          ? {
-              ...s,
-              suspensionDetails: {
-                reason: s.suspensionDetails?.reason ?? 'Suspension review',
-                startDate: s.suspensionDetails?.startDate ?? todayIso,
-                expectedResumeDate: s.suspensionDetails?.expectedResumeDate ?? todayIso,
-                reactivationRequested: true,
-                reactivationNote: note,
-              },
-            }
-          : s
-      )
-    );
+    const updatedSchool: SchoolRecord = {
+      ...target,
+      suspensionDetails: {
+        reason: target.suspensionDetails?.reason ?? 'Suspension review',
+        startDate: target.suspensionDetails?.startDate ?? todayIso,
+        expectedResumeDate: target.suspensionDetails?.expectedResumeDate ?? todayIso,
+        reactivationRequested: true,
+        reactivationNote: note,
+      },
+    };
+    setSchools((prev) => prev.map((s) => (s.id === schoolId ? updatedSchool : s)));
+    syncSchoolAndNotifyFailure(updatedSchool);
     appendAuditLog({
       who: `${target.headTeacher} (School Admin)`,
       role: 'school_admin',
@@ -2899,31 +2905,27 @@ export default function App() {
   const handleReactivateSchool = (schoolId: string, reason: string) => {
     const target = schools.find((s) => s.id === schoolId);
     if (!target) return;
-    setSchools((prev) =>
-      prev.map((s) =>
-        s.id === schoolId
-          ? {
-              ...s,
-              status: 'active',
-              approvalStatus: 'approved',
-              verifiedDate: '১৭ নভে ২০২৬',
-              suspensionDetails: undefined,
-              approvalHistory: [
-                {
-                  id: `APH-${Date.now().toString().slice(-5)}`,
-                  date: todayIso,
-                  actor: `${CENTRAL_ADMIN_CREDENTIALS.displayNameBn} (Central Admin)`,
-                  action: 'Reactivated / Activated',
-                  fromStatus: s.status,
-                  toStatus: 'active',
-                  note: reason || 'School reactivated',
-                },
-                ...(s.approvalHistory ?? []),
-              ],
-            }
-          : s
-      )
-    );
+    const updatedSchool: SchoolRecord = {
+      ...target,
+      status: 'active',
+      approvalStatus: 'approved',
+      verifiedDate: todayIso,
+      suspensionDetails: undefined,
+      approvalHistory: [
+        {
+          id: `APH-${Date.now().toString().slice(-5)}`,
+          date: todayIso,
+          actor: `${CENTRAL_ADMIN_CREDENTIALS.displayNameBn} (Central Admin)`,
+          action: 'Reactivated / Activated',
+          fromStatus: target.status,
+          toStatus: 'active',
+          note: reason || 'School reactivated',
+        },
+        ...(target.approvalHistory ?? []),
+      ],
+    };
+    setSchools((prev) => prev.map((s) => (s.id === schoolId ? updatedSchool : s)));
+    syncSchoolAndNotifyFailure(updatedSchool);
     appendAuditLog({
       who: `${CENTRAL_ADMIN_CREDENTIALS.displayNameBn} (Central Admin)`,
       role: 'central_admin',
@@ -2950,29 +2952,25 @@ export default function App() {
   const handlePermanentDeactivateSchool = (schoolId: string, record: SchoolDeactivationRecord) => {
     const target = schools.find((s) => s.id === schoolId);
     if (!target) return;
-    setSchools((prev) =>
-      prev.map((s) =>
-        s.id === schoolId
-          ? {
-              ...s,
-              status: 'deactivated',
-              deactivationDetails: record,
-              approvalHistory: [
-                {
-                  id: `APH-${Date.now().toString().slice(-5)}`,
-                  date: todayIso,
-                  actor: record.finalApprovalBy,
-                  action: 'Permanent Deactivation Approved',
-                  fromStatus: s.status,
-                  toStatus: 'deactivated',
-                  note: `${record.reason} (Inspection Ref: ${record.inspectionReportRef})`,
-                },
-                ...(s.approvalHistory ?? []),
-              ],
-            }
-          : s
-      )
-    );
+    const updatedSchool: SchoolRecord = {
+      ...target,
+      status: 'deactivated',
+      deactivationDetails: record,
+      approvalHistory: [
+        {
+          id: `APH-${Date.now().toString().slice(-5)}`,
+          date: todayIso,
+          actor: record.finalApprovalBy,
+          action: 'Permanent Deactivation Approved',
+          fromStatus: target.status,
+          toStatus: 'deactivated',
+          note: `${record.reason} (Inspection Ref: ${record.inspectionReportRef})`,
+        },
+        ...(target.approvalHistory ?? []),
+      ],
+    };
+    setSchools((prev) => prev.map((s) => (s.id === schoolId ? updatedSchool : s)));
+    syncSchoolAndNotifyFailure(updatedSchool);
     appendAuditLog({
       who: `${CENTRAL_ADMIN_CREDENTIALS.displayNameBn} (Central Admin)`,
       role: 'central_admin',
@@ -3030,6 +3028,7 @@ export default function App() {
       todayIso
     );
     setSchools((prev) => prev.map((s) => (s.id === schoolId ? updatedSchool : s)));
+    syncSchoolAndNotifyFailure(updatedSchool);
     appendAuditLog({
       who: `${CENTRAL_ADMIN_CREDENTIALS.displayNameBn} (Central Admin)`,
       role: 'central_admin',
@@ -3056,28 +3055,24 @@ export default function App() {
   const handleRecordInspection = (schoolId: string, inspection: SchoolInspectionRecord) => {
     const target = schools.find((s) => s.id === schoolId);
     if (!target) return;
-    setSchools((prev) =>
-      prev.map((s) =>
-        s.id === schoolId
-          ? {
-              ...s,
-              inspectionHistory: [inspection, ...(s.inspectionHistory ?? [])],
-              approvalHistory: [
-                {
-                  id: `APH-${Date.now().toString().slice(-5)}`,
-                  date: inspection.date,
-                  actor: inspection.inspectorName,
-                  action: `School Inspection (${inspection.recommendation})`,
-                  fromStatus: s.status,
-                  toStatus: s.status,
-                  note: inspection.findings,
-                },
-                ...(s.approvalHistory ?? []),
-              ],
-            }
-          : s
-      )
-    );
+    const updatedSchool: SchoolRecord = {
+      ...target,
+      inspectionHistory: [inspection, ...(target.inspectionHistory ?? [])],
+      approvalHistory: [
+        {
+          id: `APH-${Date.now().toString().slice(-5)}`,
+          date: inspection.date,
+          actor: inspection.inspectorName,
+          action: `School Inspection (${inspection.recommendation})`,
+          fromStatus: target.status,
+          toStatus: target.status,
+          note: inspection.findings,
+        },
+        ...(target.approvalHistory ?? []),
+      ],
+    };
+    setSchools((prev) => prev.map((s) => (s.id === schoolId ? updatedSchool : s)));
+    syncSchoolAndNotifyFailure(updatedSchool);
     appendAuditLog({
       who: inspection.inspectorName,
       role: 'central_admin',
@@ -3104,30 +3099,26 @@ export default function App() {
   const handleReturnForRevision = (schoolId: string, note: string) => {
     const target = schools.find((s) => s.id === schoolId);
     if (!target) return;
-    setSchools((prev) =>
-      prev.map((s) =>
-        s.id === schoolId
-          ? {
-              ...s,
-              status: 'revision_requested',
-              approvalStatus: 'revision_requested',
-              revisionNote: note,
-              approvalHistory: [
-                {
-                  id: `APH-${Date.now().toString().slice(-5)}`,
-                  date: todayIso,
-                  actor: `${CENTRAL_ADMIN_CREDENTIALS.displayNameBn} (Central Admin)`,
-                  action: 'Returned for Revision',
-                  fromStatus: s.status,
-                  toStatus: 'revision_requested',
-                  note,
-                },
-                ...(s.approvalHistory ?? []),
-              ],
-            }
-          : s
-      )
-    );
+    const updatedSchool: SchoolRecord = {
+      ...target,
+      status: 'revision_requested',
+      approvalStatus: 'revision_requested',
+      revisionNote: note,
+      approvalHistory: [
+        {
+          id: `APH-${Date.now().toString().slice(-5)}`,
+          date: todayIso,
+          actor: `${CENTRAL_ADMIN_CREDENTIALS.displayNameBn} (Central Admin)`,
+          action: 'Returned for Revision',
+          fromStatus: target.status,
+          toStatus: 'revision_requested',
+          note,
+        },
+        ...(target.approvalHistory ?? []),
+      ],
+    };
+    setSchools((prev) => prev.map((s) => (s.id === schoolId ? updatedSchool : s)));
+    syncSchoolAndNotifyFailure(updatedSchool);
     setRequests((prev) =>
       prev.map((r) =>
         r.schoolId === schoolId && r.type === 'school'
@@ -3161,30 +3152,26 @@ export default function App() {
   const handleAssignSchoolCodes = (schoolId: string, registrationId: string, code: string, eiin: string) => {
     const target = schools.find((s) => s.id === schoolId);
     if (!target) return;
-    setSchools((prev) =>
-      prev.map((s) =>
-        s.id === schoolId
-          ? {
-              ...s,
-              registrationId: registrationId.trim(),
-              code: code.trim(),
-              eiin: eiin.trim(),
-              approvalHistory: [
-                {
-                  id: `APH-${Date.now().toString().slice(-5)}`,
-                  date: todayIso,
-                  actor: `${CENTRAL_ADMIN_CREDENTIALS.displayNameBn} (Central Admin)`,
-                  action: 'Assigned Registration ID / EIIN / School Code',
-                  fromStatus: `${s.code} / ${s.eiin}`,
-                  toStatus: `${code.trim()} / ${eiin.trim()}`,
-                  note: `Reg ID: ${registrationId.trim()}`,
-                },
-                ...(s.approvalHistory ?? []),
-              ],
-            }
-          : s
-      )
-    );
+    const updatedSchool: SchoolRecord = {
+      ...target,
+      registrationId: registrationId.trim(),
+      code: code.trim(),
+      eiin: eiin.trim(),
+      approvalHistory: [
+        {
+          id: `APH-${Date.now().toString().slice(-5)}`,
+          date: todayIso,
+          actor: `${CENTRAL_ADMIN_CREDENTIALS.displayNameBn} (Central Admin)`,
+          action: 'Assigned Registration ID / EIIN / School Code',
+          fromStatus: `${target.code} / ${target.eiin}`,
+          toStatus: `${code.trim()} / ${eiin.trim()}`,
+          note: `Reg ID: ${registrationId.trim()}`,
+        },
+        ...(target.approvalHistory ?? []),
+      ],
+    };
+    setSchools((prev) => prev.map((s) => (s.id === schoolId ? updatedSchool : s)));
+    syncSchoolAndNotifyFailure(updatedSchool);
     appendAuditLog({
       who: `${CENTRAL_ADMIN_CREDENTIALS.displayNameBn} (Central Admin)`,
       role: 'central_admin',
@@ -3216,20 +3203,16 @@ export default function App() {
     const target = schools.find((s) => s.id === schoolId);
     const cfg = getSchoolTypeConfig(newType);
     const newRange = `${cfg.defaultClasses[0]} – ${cfg.defaultClasses[cfg.defaultClasses.length - 1]}`;
-    setSchools((prev) =>
-      prev.map((s) =>
-        s.id === schoolId
-          ? {
-              ...s,
-              schoolType: newType,
-              customSchoolType,
-              approvedClasses: cfg.defaultClasses,
-              classRange: newRange,
-            }
-          : s
-      )
-    );
     if (target) {
+      const updatedSchool: SchoolRecord = {
+        ...target,
+        schoolType: newType,
+        customSchoolType,
+        approvedClasses: cfg.defaultClasses,
+        classRange: newRange,
+      };
+      setSchools((prev) => prev.map((s) => (s.id === schoolId ? updatedSchool : s)));
+      syncSchoolAndNotifyFailure(updatedSchool);
       appendAuditLog({
         who: `${CENTRAL_ADMIN_CREDENTIALS.displayNameBn} (Central Admin)`,
         role: 'central_admin',
@@ -3247,10 +3230,10 @@ export default function App() {
 
   const handleVerifyManualAddress = (schoolId: string, reason: string) => {
     const target = schools.find((s) => s.id === schoolId);
-    setSchools((prev) =>
-      prev.map((s) => (s.id === schoolId ? { ...s, addressVerified: true } : s))
-    );
     if (target) {
+      const updatedSchool: SchoolRecord = { ...target, addressVerified: true };
+      setSchools((prev) => prev.map((s) => (s.id === schoolId ? updatedSchool : s)));
+      syncSchoolAndNotifyFailure(updatedSchool);
       appendAuditLog({
         who: `${CENTRAL_ADMIN_CREDENTIALS.displayNameBn} (Central Admin)`,
         role: 'central_admin',
@@ -3284,6 +3267,7 @@ export default function App() {
   const handleDeleteSchool = (schoolId: string, reason: string) => {
     const target = schools.find((s) => s.id === schoolId);
     setSchools((prev) => prev.filter((s) => s.id !== schoolId));
+    setRequests((prev) => prev.filter((r) => r.schoolId !== schoolId));
     if (auth.currentUser?.emailVerified) {
       void executeClientCascadeDelete({
         targetType: 'school',
@@ -3291,6 +3275,16 @@ export default function App() {
         schoolId,
         reason,
         actorRole: 'central_admin',
+      }).then((res) => {
+        if (!res.ok) {
+          showToast(
+            b(
+              `ক্লাউড থেকে বিদ্যালয় মুছতে সমস্যা হয়েছে: ${res.message}`,
+              `Cloud delete error: ${res.message}`,
+              lang
+            )
+          );
+        }
       });
     }
     if (target) {
@@ -3306,7 +3300,7 @@ export default function App() {
         reason,
       });
     }
-    showToast(b('বিদ্যালয় তালিকা থেকে অপসারণ করা হয়েছে।', 'School removed.', lang));
+    showToast(b('বিদ্যালয় তালিকা থেকে স্থায়ীভাবে অপসারণ করা হয়েছে।', 'School permanently deleted.', lang));
   };
 
   const dispatchThreeWayStudentNotifications = (
@@ -4918,7 +4912,7 @@ export default function App() {
       {
         ...item,
         id: `tsa-${Date.now().toString().slice(-4)}`,
-        assignedDate: '১৭ নভে ২০২৬',
+        assignedDate: todayIso,
       },
       ...prev,
     ]);
@@ -4986,7 +4980,7 @@ export default function App() {
   ) => {
     const nowTime = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
     setTeacherAttendance((prev) => {
-      const existing = prev.find((l) => l.teacherId === teacherId && l.date === '2026-11-18') ??
+      const existing = prev.find((l) => l.teacherId === teacherId && l.date === todayIso) ??
         prev.find((l) => l.teacherId === teacherId);
       if (action === 'checkout') {
         if (!existing) {
@@ -4994,9 +4988,9 @@ export default function App() {
             {
               id: `ta-${Date.now()}`,
               teacherId,
-              date: '2026-11-18',
+              date: todayIso,
               status: 'present',
-              checkInTime: '08:45 AM',
+              checkInTime: nowTime,
               checkOutTime: nowTime,
             },
             ...prev,
@@ -5015,7 +5009,7 @@ export default function App() {
         {
           id: `ta-${Date.now()}`,
           teacherId,
-          date: '2026-11-18',
+          date: todayIso,
           status: action,
           checkInTime: action === 'leave' ? undefined : nowTime,
         },
@@ -5077,7 +5071,7 @@ export default function App() {
         const baseSession = s.session ?? {
           sessionId: `SES-${s.id}`,
           slotId: s.id,
-          date: '2026-11-18',
+          date: todayIso,
           startedAt: s.startedAt ?? new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
           autoAttendanceCount: 0,
           autoAttendanceTotal: 0,
@@ -5671,7 +5665,7 @@ export default function App() {
               paidAmount: f.totalAmount,
               method,
               transactionRef: ref,
-              paidDate: '১৭ নভে ২০২৬',
+              paidDate: todayIso,
               receiptNo: f.receiptNo.replace('DUE', 'RCP'),
             }
           : f
@@ -5770,7 +5764,8 @@ export default function App() {
               ? ['teacher', 'guardian']
               : ['school_admin', 'teacher', 'guardian'];
 
-    const nowIso = '2026-11-19T12:15:00';
+    const nowIso = new Date().toISOString();
+    const dateLabel = nowIso.slice(0, 10);
     const created: NotificationItem[] = rolesToNotify.map((r, idx) => ({
       id: `nt-not-${Date.now()}-${idx}`,
       roleTarget: r,
@@ -5780,7 +5775,7 @@ export default function App() {
       type: notice.isEmergency ? 'alert' : 'info',
       time: 'এইমাত্র',
       createdAtIso: nowIso,
-      dateLabel: '2026-11-19',
+      dateLabel,
       read: false,
       targetTab: 'notices',
       titleBn: notice.isEmergency ? `🚨 জরুরি নোটিশ: ${notice.titleBn}` : `📢 নতুন নোটিশ: ${notice.titleBn}`,
@@ -6163,8 +6158,8 @@ export default function App() {
         priority: 'normal',
         type: 'info',
         time: 'এইমাত্র',
-        createdAtIso: '2026-11-19T12:20:00',
-        dateLabel: '2026-11-19',
+        createdAtIso: new Date().toISOString(),
+        dateLabel: todayIso,
         read: false,
         targetTab: 'exams',
         titleBn: `নতুন পরীক্ষা ঘোষিত: ${created.titleBn}`,
@@ -6924,7 +6919,7 @@ export default function App() {
                   previewViewMode="auto"
                 />
 
-                <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-7 pb-20 md:pb-8 max-w-[1600px] mx-auto w-full">
+                <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-7 pb-24 lg:pb-8 max-w-[1600px] mx-auto w-full">
                   <PWAInstallBanner lang={lang} />
                   {protectedRole === 'central_admin' && (
                     <CentralAdminViews
@@ -7589,65 +7584,16 @@ export default function App() {
         </main>
       </div>
 
-      {/* Role-Scoped Mobile Bottom Navigation (no cross-role switching) */}
-      <nav
-        aria-label={b('মোবাইল কুইক মেনু', 'Mobile role navigation', lang)}
-        data-testid="mobile-role-bottom-nav"
-        className="md:hidden grid fixed bottom-0 inset-x-0 h-12 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 grid-cols-4 z-20 no-print"
-      >
-        <button
-          type="button"
-          onClick={() => setActiveTab('dashboard')}
-          className={`flex flex-col items-center justify-center text-[10px] font-semibold cursor-pointer ${
-            protectedTab === 'dashboard' ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-500'
-          }`}
-        >
-          <LayoutDashboard className="w-4 h-4" />
-          <span>{b('হোম', 'Home', lang)}</span>
-        </button>
-        <button
-          type="button"
-          onClick={() =>
-            setActiveTab(
-              protectedRole === 'teacher'
-                ? 'my_routine'
-                : protectedRole === 'school_admin'
-                  ? 'routine'
-                  : protectedRole === 'central_admin'
-                    ? 'schools'
-                    : 'routine'
-            )
-          }
-          className="flex flex-col items-center justify-center text-[10px] font-semibold text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
-        >
-          <CalendarDays className="w-4 h-4" />
-          <span>
-            {protectedRole === 'central_admin'
-              ? b('স্কুল', 'Schools', lang)
-              : b('রুটিন', 'Routine', lang)}
-          </span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveTab('notifications')}
-          className={`flex flex-col items-center justify-center text-[10px] font-semibold cursor-pointer ${
-            protectedTab === 'notifications' ? 'text-blue-700 dark:text-blue-400' : 'text-slate-500'
-          }`}
-        >
-          <Bell className="w-4 h-4" />
-          <span>{b('বিজ্ঞপ্তি', 'Alerts', lang)}</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveTab('settings')}
-          className={`flex flex-col items-center justify-center text-[10px] font-semibold cursor-pointer ${
-            protectedTab === 'settings' ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-500'
-          }`}
-        >
-          <Settings className="w-4 h-4" />
-          <span>{b('সেটিংস', 'Settings', lang)}</span>
-        </button>
-      </nav>
+      <BottomNavBar
+        role={protectedRole}
+        activeTab={protectedTab}
+        lang={lang}
+        onSelectTab={(tab) => {
+          setActiveTab(tab);
+          setCentralNavVersion((v) => v + 1);
+        }}
+        unreadAlertsCount={notifications.filter((n) => !n.read && n.roleTarget === protectedRole).length}
+      />
         </>
       ) : !welcomeSplashDone ? (
         <WelcomeSplash

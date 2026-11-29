@@ -517,7 +517,7 @@ export const REALTIME_DATABASE_RULES_OBJECT = {
           schoolId: { '.validate': 'newData.val()==$schoolId' },
           nameBn: { '.validate': 'newData.isString()&&newData.val().length<=200' },
           status: {
-            '.validate': "newData.val()=='active'||newData.val()=='pending'||newData.val()=='under_review'||newData.val()=='suspended'||newData.val()=='deactivated'",
+            '.validate': "newData.val()=='active'||newData.val()=='pending'||newData.val()=='under_review'||newData.val()=='revision_requested'||newData.val()=='suspended'||newData.val()=='rejected'||newData.val()=='deactivated'||newData.val()=='archived'",
           },
           updatedAt: { '.validate': 'newData.isNumber()||newData.isString()' },
         },

@@ -27,7 +27,7 @@
         },
         "role": {
           "type": "string",
-          "enum": ["central_admin", "school_admin", "teacher", "guardian", "student", "pending"]
+          "enum": ["central_admin", "school_admin", "teacher", "guardian", "pending"]
         },
         "schoolId": {
           "type": "string",
@@ -128,7 +128,7 @@
         },
         "status": {
           "type": "string",
-          "enum": ["pending", "under_review", "active", "suspended", "deactivated"]
+          "enum": ["pending", "under_review", "revision_requested", "active", "suspended", "rejected", "deactivated", "archived"]
         },
         "createdAt": {
           "type": "string",
@@ -287,7 +287,7 @@
       "properties": {
         "applicationId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "applicantUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "requestedRole": { "type": "string", "enum": ["central_admin", "school_admin", "teacher", "guardian", "student"] },
+        "requestedRole": { "type": "string", "enum": ["central_admin", "school_admin", "teacher", "guardian"] },
         "applicationType": { "type": "string", "enum": ["school", "teacher", "student", "academic", "tc"] },
         "schoolId": { "type": "string", "minLength": 1, "maxLength": 64 },
         "applicantName": { "type": "string", "minLength": 1, "maxLength": 120 },
@@ -307,7 +307,7 @@
       "type": "object",
       "properties": {
         "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "actorRole": { "type": "string", "enum": ["central_admin", "school_admin", "teacher", "guardian", "student"] },
+        "actorRole": { "type": "string", "enum": ["central_admin", "school_admin", "teacher", "guardian"] },
         "actionType": { "type": "string", "minLength": 1, "maxLength": 80 },
         "targetType": { "type": "string", "enum": ["user", "school", "teacher", "student", "notice", "exam", "application", "storage", "system"] },
         "targetId": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -330,7 +330,7 @@
         },
         "role": {
           "type": "string",
-          "enum": ["central_admin", "school_admin", "teacher", "guardian", "student"]
+          "enum": ["central_admin", "school_admin", "teacher", "guardian"]
         },
         "what": {
           "type": "string",
@@ -491,7 +491,7 @@
         },
         "role": {
           "type": "string",
-          "enum": ["central_admin", "school_admin", "teacher", "guardian", "student", "pending"]
+          "enum": ["central_admin", "school_admin", "teacher", "guardian", "pending"]
         },
         "displayName": {
           "type": "string",

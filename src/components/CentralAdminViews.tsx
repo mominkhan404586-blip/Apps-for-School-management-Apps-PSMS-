@@ -797,6 +797,7 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
           onVerifySchool={onVerifySchool}
           onOpenSchoolReport={(sc) => setEntityModal({ kind: 'school', mode: 'report', entity: sc })}
           onArchiveSchool={(schoolId, reason) => onUpdateSchoolStatus(schoolId, 'archived', reason)}
+          onDeleteSchool={onDeleteSchool}
           onEditSchoolCover={onEditSchoolCover}
         />
         {renderGovernanceModals()}
@@ -1678,7 +1679,7 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
                                       <span>{b('অনুমোদন করুন (Approve)', 'Approve School', lang)}</span>
                                     </button>
                                   )}
-                                  {can('school:restore') && (sc.status === 'suspended' || sc.status === 'deactivated' || sc.status === 'archived') && (
+                                  {can('school:restore') && (sc.status === 'suspended' || sc.status === 'deactivated' || sc.status === 'archived' || sc.status === 'rejected') && (
                                     <button
                                       type="button"
                                       onClick={() => {
@@ -1729,7 +1730,7 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
                                       onClick={() => {
                                         setOpenMoreSchoolId(null);
                                         onOpenConfirm({
-                                          title: b('বিদ্যালয় আর্কাইভ / অপসারণ', 'Archive / Delete School', lang),
+                                          title: b('বিদ্যালয় আর্কাইভ করুন', 'Archive School', lang),
                                           message: b(
                                             `"${sc.nameBn}"-কে আর্কাইভ করলে পূর্বের অডিট ও ইতিহাস অক্ষত থাকবে এবং প্রয়োজনে Restore করা যাবে।`,
                                             `Archive "${sc.nameEn}"? Audit history stays intact and can be restored.`,
@@ -1741,10 +1742,34 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
                                           onConfirm: (reason) => onUpdateSchoolStatus(sc.id, 'archived', reason),
                                         });
                                       }}
+                                      className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-amber-700 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/30 font-semibold cursor-pointer"
+                                    >
+                                      <FolderOpen className="w-3.5 h-3.5 shrink-0" />
+                                      <span>{b('আর্কাইভ করুন (Archive)', 'Archive School', lang)}</span>
+                                    </button>
+                                  )}
+                                  {can('school:delete_archive') && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setOpenMoreSchoolId(null);
+                                        onOpenConfirm({
+                                          title: b('বিদ্যালয় স্থায়ীভাবে মুছুন (Delete School)', 'Permanently Delete School', lang),
+                                          message: b(
+                                            `"${sc.nameBn}"-কে ডিরেক্টরি ও ক্লাউড ডাটাবেজ থেকে স্থায়ীভাবে মুছে ফেলতে চান? এই কাজটি বাতিল করা যাবে না।`,
+                                            `Permanently delete "${sc.nameEn}" from the directory and cloud database? This cannot be undone.`,
+                                            lang
+                                          ),
+                                          confirmLabel: b('স্থায়ীভাবে মুছুন', 'Delete School', lang),
+                                          danger: true,
+                                          requireReason: true,
+                                          onConfirm: (reason) => onDeleteSchool(sc.id, reason),
+                                        });
+                                      }}
                                       className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 font-semibold cursor-pointer"
                                     >
                                       <Trash2 className="w-3.5 h-3.5 shrink-0" />
-                                      <span>{b('আর্কাইভ / অপসারণ (Delete)', 'Delete / Archive', lang)}</span>
+                                      <span>{b('স্থায়ীভাবে মুছুন (Delete)', 'Delete Permanently', lang)}</span>
                                     </button>
                                   )}
                                   {can('school:edit') && (
@@ -3263,7 +3288,7 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
                 type="text"
                 value={locNameBn}
                 onChange={(e) => setLocNameBn(e.target.value)}
-                placeholder="যেমন: নরসিংদী"
+                placeholder={b('বাংলা নাম লিখুন', 'Enter Bangla name', lang)}
                 className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
               />
             </div>
@@ -3273,7 +3298,7 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
                 type="text"
                 value={locNameEn}
                 onChange={(e) => setLocNameEn(e.target.value)}
-                placeholder="e.g. Narsingdi"
+                placeholder={b('ইংরেজি নাম লিখুন', 'Enter English name', lang)}
                 className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
               />
             </div>
