@@ -27,6 +27,8 @@ import {
 } from 'lucide-react';
 import type {
   AuditLogEntry,
+  ExamRecord,
+  GradingRuleItem,
   Language,
   NotificationItem,
   PermissionKey,
@@ -39,11 +41,13 @@ import type {
 } from '../types';
 import { AVATARS } from '../data/mockData';
 import { calculateBMI } from '../utils/rbacAndGrading';
+import { DEFAULT_NCTB_GRADING_RULES, computeEntryTotalMarks } from '../utils/academicEngine';
 import { deriveVerificationStatus } from '../utils/governanceAndVerification';
 import { sanitizeActorDisplayForRole } from '../utils/adminAndTeacherIdentityEngine';
 import { b } from '../i18n/translations';
 import { TrendLineChart } from './Charts';
 import { StudentQrIdCardPanel } from './StudentQrIdCardPanel';
+import { ComprehensiveResultsView } from './ComprehensiveResultsView';
 
 export type StudentProfileSubTab =
   | 'overview'
@@ -81,6 +85,8 @@ interface StudentProfileViewProps {
   onInspectStudent?: (student: StudentRecord) => void;
   onEditStudentPhoto?: (student: StudentRecord) => void;
   attendanceHistory?: StudentAttendanceHistoryEntry[];
+  exams?: ExamRecord[];
+  gradingRules?: GradingRuleItem[];
 }
 
 export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
@@ -107,6 +113,8 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
   onInspectStudent,
   onEditStudentPhoto,
   attendanceHistory = [],
+  exams = [],
+  gradingRules = DEFAULT_NCTB_GRADING_RULES,
 }) => {
   const [subTab, setSubTab] = useState<StudentProfileSubTab>(initialSubTab);
   const bmi = calculateBMI(student.heightCm, student.weightKg);
@@ -595,51 +603,76 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
         </div>
       )}
 
-      {/* Sub-tab 2: Academic Info */}
+      {/* Sub-tab 2: Academic Info & Own Result */}
       {subTab === 'academic' && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3 text-xs">
-            <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-              <Award className="w-4 h-4 text-blue-700 dark:text-blue-400" />
-              {b('একাডেমিক তথ্য ও ফলাফল', 'Academic Information & Results', lang)}
-            </h2>
-            <div className="grid grid-cols-2 gap-3">
-              <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60">
-                <div className="text-slate-500">{b('শ্রেণি (Class)', 'Class', lang)}</div>
-                <div className="text-base font-bold mt-0.5">{student.className}</div>
+        <div className="space-y-5">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3 text-xs">
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <Award className="w-4 h-4 text-blue-700 dark:text-blue-400" />
+                {b('একাডেমিক তথ্য ও ফলাফল', 'Academic Information & Results', lang)}
+              </h2>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60">
+                  <div className="text-slate-500">{b('শ্রেণি (Class)', 'Class', lang)}</div>
+                  <div className="text-base font-bold mt-0.5">{student.className}</div>
+                </div>
+                <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60">
+                  <div className="text-slate-500">{b('শাখা ও রোল (Section / Roll)', 'Section & Roll', lang)}</div>
+                  <div className="text-base font-bold tabular-nums mt-0.5">{student.section} · #{student.roll}</div>
+                </div>
+                <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60">
+                  <div className="text-slate-500">{b('সর্বশেষ GPA / গ্রেড', 'Latest GPA / Grade', lang)}</div>
+                  <div className="text-base font-bold text-emerald-700 dark:text-emerald-400 mt-0.5">{student.gpa ?? '—'}</div>
+                </div>
+                <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60">
+                  <div className="text-slate-500">{b('উপস্থিতির হার', 'Attendance Rate', lang)}</div>
+                  <div className="text-base font-bold tabular-nums mt-0.5">{student.attendancePct}%</div>
+                </div>
               </div>
-              <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60">
-                <div className="text-slate-500">{b('শাখা ও রোল (Section / Roll)', 'Section & Roll', lang)}</div>
-                <div className="text-base font-bold tabular-nums mt-0.5">{student.section} · #{student.roll}</div>
-              </div>
-              <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60">
-                <div className="text-slate-500">{b('সর্বশেষ GPA / গ্রেড', 'Latest GPA / Grade', lang)}</div>
-                <div className="text-base font-bold text-emerald-700 dark:text-emerald-400 mt-0.5">{student.gpa ?? '4.80 (A)'}</div>
-              </div>
-              <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60">
-                <div className="text-slate-500">{b('উপস্থিতির হার', 'Attendance Rate', lang)}</div>
-                <div className="text-base font-bold tabular-nums mt-0.5">{student.attendancePct}%</div>
-              </div>
+              {student.academicSummary && (
+                <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300">
+                  {student.academicSummary}
+                </div>
+              )}
             </div>
-            {student.academicSummary && (
-              <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300">
-                {student.academicSummary}
-              </div>
-            )}
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white mb-3">
+                {b('ধারাবাহিক পরীক্ষার অগ্রগতি', 'Exam Progress Trend', lang)}
+              </h2>
+              {(() => {
+                const studentExamPoints = exams
+                  .filter((ex) => ex.entries.some((en) => en.studentId === student.id))
+                  .map((ex) => {
+                    const myEntries = ex.entries.filter((en) => en.studentId === student.id);
+                    const totalObt = myEntries.reduce((sum, en) => sum + computeEntryTotalMarks(en), 0);
+                    const totalFull = myEntries.reduce((sum, en) => sum + en.fullMarks, 0);
+                    return {
+                      label: b(ex.titleBn, ex.titleEn, lang),
+                      value: totalFull > 0 ? Math.round((totalObt / totalFull) * 100) : 0,
+                    };
+                  });
+                if (studentExamPoints.length === 0) {
+                  return (
+                    <p className="text-xs text-slate-500 py-4">
+                      {b('এখনো কোনো পরীক্ষার নম্বর রেকর্ড না থাকায় অগ্রগতি চার্ট তৈরি হয়নি।', 'No exam scores recorded yet for this student.', lang)}
+                    </p>
+                  );
+                }
+                return <TrendLineChart points={studentExamPoints} />;
+              })()}
+            </div>
           </div>
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
-            <h2 className="text-sm font-bold text-slate-900 dark:text-white mb-3">
-              {b('ধারাবাহিক পরীক্ষার অগ্রগতি', 'Exam Progress Trend', lang)}
-            </h2>
-            <TrendLineChart
-              points={[
-                { label: '১ম সাময়িক', value: 78 },
-                { label: '২য় সাময়িক', value: 84 },
-                { label: 'অর্ধ-বার্ষিক', value: 87 },
-                { label: '৩য় সাময়িক', value: 90 },
-              ]}
-            />
-          </div>
+
+          <ComprehensiveResultsView
+            lang={lang}
+            role="student_profile"
+            school={school}
+            exams={exams}
+            students={[student]}
+            gradingRules={gradingRules}
+            lockedStudent={student}
+          />
         </div>
       )}
 
@@ -930,7 +963,7 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
               <div className="border-b border-slate-300 pb-3 flex items-start justify-between">
                 <div>
                   <h1 className="text-lg font-bold">{school?.nameBn ?? student.schoolNameBn}</h1>
-                  <div className="text-slate-600">{school?.nameEn ?? student.schoolNameEn ?? ''}</div>
+                  <div className="text-slate-600">{school?.nameEn ?? student.schoolNameBn ?? ''}</div>
                   <div className="text-[11px] font-mono text-slate-500 mt-0.5">School Code: {school?.code ?? student.schoolId}</div>
                 </div>
                 <div className="text-right">

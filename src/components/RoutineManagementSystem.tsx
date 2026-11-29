@@ -193,11 +193,12 @@ export const RoutineManagementSystem: React.FC<RoutineManagementSystemProps> = (
   const [validationErrors, setValidationErrors] = useState<string[]>([]);
 
   const subjectCatalog = useMemo(() => {
-    const activeFromRegistry = getActiveSubjectsForDropdown(
-      schoolSubjects.filter((s) => !schoolId || s.schoolId === schoolId),
-      resolvedYear,
-      newClass
-    );
+    const activeFromRegistry = getActiveSubjectsForDropdown({
+      schoolSubjects,
+      schoolId: schoolId || '',
+      academicYear: resolvedYear,
+      className: newClass,
+    });
     if (activeFromRegistry.length > 0) {
       return activeFromRegistry.map((s) => ({ nameBn: s.nameBn, nameEn: s.nameEn }));
     }

@@ -481,7 +481,7 @@ export const StudentAttendanceQr: React.FC<StudentAttendanceQrProps> = ({
                         </div>
                       </div>
                       <div className="text-right font-mono text-[11px] tabular-nums shrink-0 text-slate-600 dark:text-slate-300">
-                        <div>IN: {rec.checkInTime || '—'}</div>
+                        <div>IN: {rec.scanTime || '—'}</div>
                         <div>OUT: {rec.exitTime || '—'}</div>
                       </div>
                     </div>

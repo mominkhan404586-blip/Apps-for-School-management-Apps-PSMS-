@@ -41,7 +41,7 @@
       ".read": "auth!=null&&auth.token.email_verified==true&&((auth.token.email=='mominkhan404586@gmail.com'||root.child('admins').child(auth.uid).child('accessLevel').val()=='Super Central Admin')||root.child('admins').child(auth.uid).exists())",
       "$uid": {
         ".read": "auth!=null&&auth.token.email_verified==true&&(auth.uid==$uid||(root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('role').val()=='school_admin'&&data.child('schoolId').val()==root.child('users').child(auth.uid).child('schoolId').val()))",
-        ".write": "auth!=null&&auth.token.email_verified==true&&((auth.token.email=='mominkhan404586@gmail.com'||root.child('admins').child(auth.uid).child('accessLevel').val()=='Super Central Admin')||(newData.exists()&&((root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('role').val()=='school_admin'&&(!data.exists()||data.child('schoolId').val()==root.child('users').child(auth.uid).child('schoolId').val())&&newData.child('schoolId').val()==root.child('users').child(auth.uid).child('schoolId').val()&&(newData.child('role').val()=='teacher'||newData.child('role').val()=='student'||newData.child('role').val()=='guardian'))||(auth.uid==$uid&&((!data.exists()&&newData.child('role').val()=='pending'&&newData.child('status').val()=='pending')||(data.exists()&&newData.child('role').val()==data.child('role').val()&&newData.child('status').val()==data.child('status').val()&&data.child('schoolId').val()==newData.child('schoolId').val()&&data.child('teacherId').val()==newData.child('teacherId').val()&&data.child('studentId').val()==newData.child('studentId').val()))))))",
+        ".write": "auth!=null&&auth.token.email_verified==true&&((auth.token.email=='mominkhan404586@gmail.com'||root.child('admins').child(auth.uid).child('accessLevel').val()=='Super Central Admin')||(newData.exists()&&((root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('role').val()=='school_admin'&&(!data.exists()||data.child('schoolId').val()==root.child('users').child(auth.uid).child('schoolId').val())&&newData.child('schoolId').val()==root.child('users').child(auth.uid).child('schoolId').val()&&(newData.child('role').val()=='teacher'||newData.child('role').val()=='guardian'))||(auth.uid==$uid&&((!data.exists()&&newData.child('role').val()=='pending'&&newData.child('status').val()=='pending')||(data.exists()&&newData.child('role').val()==data.child('role').val()&&newData.child('status').val()==data.child('status').val()&&data.child('schoolId').val()==newData.child('schoolId').val()&&data.child('teacherId').val()==newData.child('teacherId').val()&&data.child('studentId').val()==newData.child('studentId').val()))))))",
         ".validate": "newData.hasChildren(['uid','email','displayName','role','status','updatedAt'])",
         "uid": {
           ".validate": "newData.isString()&&newData.val()==$uid"
@@ -62,7 +62,7 @@
           ".validate": "newData.isString()&&(newData.val()==''||newData.val().matches(/^[+0-9()\\-\\s]{6,24}$/))"
         },
         "role": {
-          ".validate": "newData.val()=='central_admin'||newData.val()=='school_admin'||newData.val()=='teacher'||newData.val()=='guardian'||newData.val()=='student'||newData.val()=='pending'"
+          ".validate": "newData.val()=='central_admin'||newData.val()=='school_admin'||newData.val()=='teacher'||newData.val()=='guardian'||newData.val()=='pending'"
         },
         "status": {
           ".validate": "newData.val()=='active'||newData.val()=='pending'||newData.val()=='suspended'||newData.val()=='rejected'||newData.val()=='deactivated'"
@@ -139,8 +139,8 @@
         "students": {
           ".read": "auth!=null&&auth.token.email_verified==true&&(root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&(root.child('users').child(auth.uid).child('role').val()=='school_admin'||root.child('users').child(auth.uid).child('role').val()=='teacher'))",
           "$studentId": {
-            ".read": "auth!=null&&auth.token.email_verified==true&&(root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&(root.child('users').child(auth.uid).child('role').val()=='student'||root.child('users').child(auth.uid).child('role').val()=='guardian')&&root.child('users').child(auth.uid).child('studentId').val()==$studentId)",
-            ".write": "auth!=null&&auth.token.email_verified==true&&(root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&((root.child('users').child(auth.uid).child('role').val()=='school_admin'||root.child('users').child(auth.uid).child('role').val()=='teacher')||((root.child('users').child(auth.uid).child('role').val()=='student'||root.child('users').child(auth.uid).child('role').val()=='guardian')&&root.child('users').child(auth.uid).child('studentId').val()==$studentId&&data.exists()&&newData.child('status').val()==data.child('status').val())))",
+            ".read": "auth!=null&&auth.token.email_verified==true&&(root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&root.child('users').child(auth.uid).child('role').val()=='guardian'&&root.child('users').child(auth.uid).child('studentId').val()==$studentId)",
+            ".write": "auth!=null&&auth.token.email_verified==true&&(root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&(root.child('users').child(auth.uid).child('role').val()=='school_admin'||root.child('users').child(auth.uid).child('role').val()=='teacher'))",
             ".validate": "newData.hasChildren(['studentId','schoolId','nameBn','status','updatedAt'])",
             "studentId": {
               ".validate": "newData.val()==$studentId"
@@ -162,7 +162,7 @@
         "attendance": {
           ".read": "auth!=null&&auth.token.email_verified==true&&(root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&(root.child('users').child(auth.uid).child('role').val()=='school_admin'||root.child('users').child(auth.uid).child('role').val()=='teacher'))",
           "$recordId": {
-            ".read": "auth!=null&&auth.token.email_verified==true&&(root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&(root.child('users').child(auth.uid).child('role').val()=='student'||root.child('users').child(auth.uid).child('role').val()=='guardian')&&data.child('studentId').val()==root.child('users').child(auth.uid).child('studentId').val())",
+            ".read": "auth!=null&&auth.token.email_verified==true&&(root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&root.child('users').child(auth.uid).child('role').val()=='guardian'&&data.child('studentId').val()==root.child('users').child(auth.uid).child('studentId').val())",
             ".write": "auth!=null&&auth.token.email_verified==true&&(root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&(root.child('users').child(auth.uid).child('role').val()=='school_admin'||root.child('users').child(auth.uid).child('role').val()=='teacher'))"
           }
         },
@@ -173,7 +173,7 @@
         "results": {
           ".read": "auth!=null&&auth.token.email_verified==true&&(root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&(root.child('users').child(auth.uid).child('role').val()=='school_admin'||root.child('users').child(auth.uid).child('role').val()=='teacher'))",
           "$recordId": {
-            ".read": "auth!=null&&auth.token.email_verified==true&&(root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&(root.child('users').child(auth.uid).child('role').val()=='student'||root.child('users').child(auth.uid).child('role').val()=='guardian')&&data.child('studentId').val()==root.child('users').child(auth.uid).child('studentId').val())",
+            ".read": "auth!=null&&auth.token.email_verified==true&&(root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&root.child('users').child(auth.uid).child('role').val()=='guardian'&&data.child('studentId').val()==root.child('users').child(auth.uid).child('studentId').val())",
             ".write": "auth!=null&&auth.token.email_verified==true&&(root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&(root.child('users').child(auth.uid).child('role').val()=='school_admin'||root.child('users').child(auth.uid).child('role').val()=='teacher'))"
           }
         }

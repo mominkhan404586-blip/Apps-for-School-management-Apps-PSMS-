@@ -16,6 +16,7 @@ export interface AuthenticatedSession {
   provider: AuthProviderKind;
   schoolId?: string;
   teacherId?: string;
+  parentId?: string;
   studentId?: string;
   guardianMobile?: string;
   linkedStudentIds?: string[];

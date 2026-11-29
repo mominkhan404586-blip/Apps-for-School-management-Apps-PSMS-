@@ -128,6 +128,7 @@ import {
   SchoolCampusIllustration,
 } from './PortalIllustrations';
 import { SchoolCoverBanner } from './SchoolCoverBanner';
+import { ComprehensiveResultsView } from './ComprehensiveResultsView';
 import { useSyncEffect } from '../hooks/useSyncEffect';
 import { SchoolOperationsLeavePanel } from './SchoolOperationsLeavePanel';
 import { SchoolClassSubjectWorkspace } from './SchoolClassSubjectWorkspace';
@@ -227,6 +228,8 @@ interface SchoolAdminViewsProps {
     channel: 'notice' | 'message'
   ) => void;
   onTogglePublishResult?: (examId: string, publish: boolean) => void;
+  onFinalizeExam?: (examId: string) => { allowed: boolean; message: string } | void;
+  onPublishExam?: (examId: string) => { allowed: boolean; message: string } | void;
   externalAcademicModule?: AcademicModuleId;
   favoriteModules?: AcademicModuleId[];
   onToggleFavorite?: (moduleId: AcademicModuleId) => void;
@@ -433,6 +436,8 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
   onRestoreClassSlot,
   onSendDelayedTeacherAlert,
   onTogglePublishResult,
+  onFinalizeExam,
+  onPublishExam,
   externalAcademicModule,
   favoriteModules,
   onToggleFavorite,
@@ -954,11 +959,11 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
               </button>
             </div>
             {(() => {
-              const presentCount = attendanceHistory.filter((h) => h.status === 'present' || h.status === 'late').length;
+              const presentCount = attendanceHistory.filter((h) => h.status === 'present').length;
               const absentCount = attendanceHistory.filter((h) => h.status === 'absent').length;
-              const leaveCount = attendanceHistory.filter((h) => h.status === 'leave').length;
-              const totalRecords = presentCount + absentCount + leaveCount;
-              const ratePct = totalRecords > 0 ? `${Math.round((presentCount / totalRecords) * 1000) / 10}%` : '0%';
+              const lateCount = attendanceHistory.filter((h) => h.status === 'late').length;
+              const totalRecords = presentCount + absentCount + lateCount;
+              const ratePct = totalRecords > 0 ? `${Math.round(((presentCount + lateCount) / totalRecords) * 1000) / 10}%` : '0%';
               return (
                 <AttendanceDonutChart
                   centerValue={ratePct}
@@ -966,7 +971,7 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
                   segments={[
                     { label: b('উপস্থিত (Present)', 'Present', lang), value: presentCount, color: '#059669' },
                     { label: b('অনুপস্থিত (Absent)', 'Absent', lang), value: absentCount, color: '#DC2626' },
-                    { label: b('ছুটি (Leave)', 'On Leave', lang), value: leaveCount, color: '#D97706' },
+                    { label: b('বিলম্বে (Late)', 'Late', lang), value: lateCount, color: '#D97706' },
                   ]}
                 />
               );
@@ -1280,6 +1285,9 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
         onReissueStudentId={onReissueStudentId}
         onInspectStudent={onInspectStudent}
         onEditStudentPhoto={onEditStudentPhoto}
+        exams={exams}
+        gradingRules={gradingRules}
+        attendanceHistory={attendanceHistory}
       />
     );
   }
@@ -1670,6 +1678,19 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
                 onTogglePublishResult={onTogglePublishResult}
               />
             )}
+
+            <ComprehensiveResultsView
+              lang={lang}
+              role="school_admin"
+              school={ownSchool}
+              exams={exams}
+              students={students}
+              gradingRules={gradingRules}
+              subjectSubmissions={subjectSubmissions}
+              onFinalizeExam={onFinalizeExam}
+              onPublishExam={onPublishExam ?? ((examId) => onTogglePublishResult?.(examId, true))}
+              onHoldExam={(examId) => onToggleExamStatus(examId, 'held', 'Held from Comprehensive Results')}
+            />
 
         {/* Auto Merit List */}
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">

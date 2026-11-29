@@ -139,7 +139,7 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
   const isSchoolAdmin = role === 'school_admin' || role === 'central_admin';
   const teacherCanEdit =
     isSchoolAdmin ||
-    (role === 'teacher' && (teacherPermission?.allowTeachersToManageSubjects ?? false));
+    (role === 'teacher' && Boolean(teacherPermission?.allowAdd || teacherPermission?.allowEdit));
 
   const targetImportClasses = useMemo(
     () =>
@@ -242,14 +242,11 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
   const handleAddSubjectToClassTab = () => {
     if (!subDraftNameBn.trim()) return;
     const draft: ClassSubjectDraftItem = {
-      id: `csd-${Date.now()}`,
       code: subDraftCode.trim() || `SUB-${Math.floor(100 + Math.random() * 900)}`,
       nameBn: subDraftNameBn.trim(),
       nameEn: subDraftNameEn.trim() || subDraftNameBn.trim(),
-      weeklyPeriods: 5,
       fullMarks: 100,
       passMarks: 33,
-      type: 'Compulsory',
     };
 
     if (isUpperSecondaryClass(activeClassTab)) {
@@ -290,7 +287,7 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
       onChangeLockConfigs(
         lockConfigs.map((l) =>
           l.schoolId === schoolId && l.academicYear === academicYear
-            ? { ...l, yearLocked: !l.yearLocked, updatedAt: new Date().toISOString() }
+            ? { ...l, yearLocked: !l.yearLocked }
             : l
         )
       );
@@ -302,7 +299,6 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
           academicYear,
           yearLocked: true,
           lockedClasses: [],
-          updatedAt: new Date().toISOString(),
         },
       ]);
     }
@@ -548,13 +544,13 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
                     {(isUpperSecondaryClass(activeClassTab)
                       ? activeClassConfig?.groupSubjects?.[activeStreamGroup] ?? []
                       : activeClassConfig?.subjects ?? []
-                    ).map((s) => (
-                      <div key={s.id} className="py-2 flex items-center justify-between">
+                    ).map((s, idx) => (
+                      <div key={`${s.code}-${idx}`} className="py-2 flex items-center justify-between">
                         <span>
                           <span className="font-mono text-slate-500 mr-2">{s.code}</span>
                           <span className="font-semibold text-slate-900 dark:text-white">{s.nameBn}</span>
                         </span>
-                        <span className="text-[11px] text-slate-500">{s.weeklyPeriods}p / {s.fullMarks}m</span>
+                        <span className="text-[11px] text-slate-500">{s.fullMarks ?? 100}m</span>
                       </div>
                     ))}
                   </div>
@@ -741,13 +737,15 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
                 <label className="inline-flex items-center gap-2 cursor-pointer">
                   <input
                     type="checkbox"
-                    checked={teacherPermission?.allowTeachersToManageSubjects ?? false}
+                    checked={Boolean(teacherPermission?.allowAdd || teacherPermission?.allowEdit)}
                     onChange={(e) =>
                       onChangeTeacherPermission({
                         schoolId,
-                        allowTeachersToManageSubjects: e.target.checked,
-                        updatedBy: actorName,
-                        updatedAt: new Date().toISOString(),
+                        allowView: true,
+                        allowAdd: e.target.checked,
+                        allowEdit: e.target.checked,
+                        allowArchiveOrDelete: false,
+                        allowLock: false,
                       })
                     }
                   />

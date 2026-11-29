@@ -29,11 +29,14 @@ import {
 } from 'lucide-react';
 import type {
   AuditLogEntry,
+  ExamRecord,
+  GradingRuleItem,
   Language,
   NoticeItem,
   NotificationItem,
   PermissionKey,
   SchoolRecord,
+  StudentAttendanceHistoryEntry,
   StudentChangeRequest,
   StudentRecord,
   StudentStatus,
@@ -88,6 +91,9 @@ interface StudentDirectoryPanelProps {
   onReissueStudentId?: (studentId: string) => void;
   onInspectStudent?: (student: StudentRecord) => void;
   onEditStudentPhoto?: (student: StudentRecord) => void;
+  exams?: ExamRecord[];
+  gradingRules?: GradingRuleItem[];
+  attendanceHistory?: StudentAttendanceHistoryEntry[];
 }
 
 export const StudentDirectoryPanel: React.FC<StudentDirectoryPanelProps> = ({
@@ -114,6 +120,9 @@ export const StudentDirectoryPanel: React.FC<StudentDirectoryPanelProps> = ({
   onReissueStudentId,
   onInspectStudent,
   onEditStudentPhoto,
+  exams = [],
+  gradingRules,
+  attendanceHistory = [],
 }) => {
   const [subView, setSubView] = useState<'directory' | 'statistics' | 'requests'>('directory');
   const [visitingStudentId, setVisitingStudentId] = useState<string | null>(null);
@@ -188,6 +197,9 @@ export const StudentDirectoryPanel: React.FC<StudentDirectoryPanelProps> = ({
           onOpenStudentReport={(st) => setEntityModal({ kind: 'student', mode: 'report', entity: st })}
           onInspectStudent={onInspectStudent}
           onEditStudentPhoto={onEditStudentPhoto}
+          exams={exams}
+          gradingRules={gradingRules}
+          attendanceHistory={attendanceHistory}
         />
 
         <StudentEditModal

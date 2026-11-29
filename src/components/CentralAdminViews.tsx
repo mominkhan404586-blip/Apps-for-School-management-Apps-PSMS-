@@ -917,7 +917,7 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
               {students.length.toLocaleString('en-IN')}
             </div>
             <div className="text-xs text-blue-700 dark:text-blue-400 font-semibold mt-1.5 tabular-nums">
-              Verification Pending: {students.filter((s) => !s.verifiedByCentral).length} · {b('দেখুন', 'View', lang)} →
+              Verification Pending: {students.filter((s) => s.verificationStatus !== 'verified').length} · {b('দেখুন', 'View', lang)} →
             </div>
           </button>
 

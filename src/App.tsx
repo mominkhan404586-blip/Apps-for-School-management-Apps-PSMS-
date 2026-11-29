@@ -11,6 +11,7 @@ import type {
   AdminReviewerRole,
   ApprovalRequest,
   AssignmentItem,
+  AttendanceNotificationDedupRecord,
   AuditLogEntry,
   BdLocationDatabase,
   ClassSectionRoomConfig,
@@ -27,12 +28,14 @@ import type {
   FeeRecord,
   GlobalAcademicSearchResult,
   GradingRuleItem,
+  HolidayPlanRecord,
   KioskScanEvent,
   Language,
   LeaveRequestItem,
   LessonPlanItem,
   LocationNode,
   MasterRoutineRecord,
+  MasterSubjectFrameworkItem,
   NoticeImageAttachment,
   NoticeItem,
   NoticeLifecycleStatus,
@@ -40,36 +43,44 @@ import type {
   NotificationPreferences,
   OfficialDocumentRecord,
   OfficialDocumentTemplate,
+  ParentAccountRecord,
   PermissionKey,
+  PromotionReleaseHistoryEntry,
   QuestionBankItem,
   ResultAuditEntry,
   Role,
   RolePermissionMatrix,
   RoutineSlot,
   SchoolAdminHandoverRecord,
+  SchoolDailyOperationsState,
   SchoolDeactivationRecord,
   SchoolInspectionRecord,
   SchoolRecord,
+  SchoolSetupConfig,
+  SchoolSubjectRecord,
   SchoolSuspensionDetails,
   SchoolTypeCode,
   StudentAttendanceHistoryEntry,
   StudentChangeRequest,
-  StudentImportantFieldKey,
   StudentRecord,
   StudentStatus,
   StudyMaterialItem,
   SubjectResultSubmission,
+  SubjectYearLockConfig,
   SubstitutePermissionRecord,
   SubstituteReason,
   TeacherAttendanceLog,
   TeacherChangeRequest,
+  TeacherLeaveRecord,
   TeacherMessageItem,
   TeacherRecord,
   TeacherSchoolAssignment,
   TeacherSchoolPermissions,
   TeacherStatus,
   TeacherSubjectAssignment,
+  TeacherSubjectPermissionConfig,
   Theme,
+  UserProfileRecord,
 } from './types';
 import {
   AVATARS,
@@ -127,13 +138,31 @@ import {
   buildGlobalAcademicSearchResults,
   cancelClassSlotWithReason,
   canSchoolPublishResult,
+  finalizeExamResult,
   grantSubstitutePermission,
   publishAllEligibleSchoolsResults,
+  publishExamAfterFinalize,
   restoreCancelledClassSlot,
   reviewSubstitutePermission,
   startClassSessionOnSlot,
   submitSubjectResultMarks,
 } from './utils/academicEngine';
+import {
+  INITIAL_GOVERNMENT_SUBJECT_FRAMEWORK,
+  createEmptySchoolSetupConfig,
+} from './utils/centralSubjectAndStructureEngine';
+import {
+  linkChildToParentAccount,
+} from './utils/parentLinkingEngine';
+import {
+  evaluateAttendanceParentNotification,
+} from './utils/schoolOperationsAndScheduleEngine';
+import {
+  getSuggestedAvatarsByGender,
+} from './utils/userAccountProfileEngine';
+import {
+  parseAndValidateStudentQrPayload,
+} from './utils/studentQrGenerator';
 import {
   DEFAULT_NOTIFICATION_PREFERENCES,
   createNoticeRecord,
@@ -182,14 +211,11 @@ import {
   type TeacherWorkflowActionPayload,
 } from './utils/teacherLifecycle';
 import {
-  IMPORTANT_FIELD_LABELS,
-  applyStudentAllowedSelfPatch,
   applyStudentEdit,
   applyStudentTransfer,
   executeStudentStatusChange,
   processStudentChangeRequest,
   verifyStudentDocument,
-  type StudentAllowedSelfPatch,
   type StudentEditPatch,
 } from './utils/studentLifecycle';
 import {
@@ -206,12 +232,13 @@ import { Sidebar } from './components/Sidebar';
 import { CentralAdminViews } from './components/CentralAdminViews';
 import { SchoolAdminViews } from './components/SchoolAdminViews';
 import { GuardianViews } from './components/GuardianViews';
-import { StudentPortalView } from './components/TeacherAndStudentViews';
 import { TeacherAcademicWorkspace } from './components/TeacherAcademicWorkspace';
 import { SchoolRegistrationModal } from './components/SchoolRegistrationModal';
-import { PortalLandingHub, type DemoRolePreset } from './components/PortalLandingHub';
+import { PortalLandingHub } from './components/PortalLandingHub';
 import { ApplicationStatusTrackerModal } from './components/PortalIllustrations';
 import { NewTeacherRegistrationModal } from './components/TeacherGovernanceModals';
+import { ParentRegistrationModal } from './components/ParentRegistrationModal';
+import { UserProfileManagerModal } from './components/UserProfileManagerModal';
 import { ContactAdminModal } from './components/ContactAdminModal';
 import { TeacherStudentAdmissionModal } from './components/TeacherStudentAdmissionModal';
 import { ImageCropModal } from './components/ImageCropModal';
@@ -453,10 +480,9 @@ export default function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
-  // Active School & Student & Teacher Contexts
-  const [activeSchoolAdminSchoolId, setActiveSchoolAdminSchoolId] = useState<string>('GPS-1042');
-  const [activeStudentPortalId, setActiveStudentPortalId] = useState<string>('stu-rahim');
-  const [activeTeacherPortalId, setActiveTeacherPortalId] = useState<string>('tch-2');
+  // Active School & Teacher Contexts (Zero-demo clean boot)
+  const [activeSchoolAdminSchoolId, setActiveSchoolAdminSchoolId] = useState<string>('');
+  const [activeTeacherPortalId, setActiveTeacherPortalId] = useState<string>('');
   const [centralNavVersion, setCentralNavVersion] = useState(0);
 
   // Offline Queue & Sync State
@@ -493,10 +519,15 @@ export default function App() {
   const [teachers, setTeachers] = useState<TeacherRecord[]>(() =>
     mergeDomainRecordsById(INITIAL_TEACHERS, initialPersistedDomain?.teachers)
   );
+  const [registeredParents, setRegisteredParents] = useState<ParentAccountRecord[]>(
+    () => initialPersistedDomain?.parents ?? []
+  );
+  const [activeParentId, setActiveParentId] = useState<string>('');
+  const [extraUserProfiles, setExtraUserProfiles] = useState<UserProfileRecord[]>([]);
   const [teacherSchoolAssignments, setTeacherSchoolAssignments] = useState<TeacherSchoolAssignment[]>(
     INITIAL_TEACHER_SCHOOL_ASSIGNMENTS
   );
-  const [activeTeacherSchoolId, setActiveTeacherSchoolId] = useState<string>('GPS-1042');
+  const [activeTeacherSchoolId, setActiveTeacherSchoolId] = useState<string>('');
   const [officialDocuments, setOfficialDocuments] = useState<OfficialDocumentRecord[]>(
     INITIAL_OFFICIAL_DOCUMENTS
   );
@@ -518,18 +549,33 @@ export default function App() {
     mergeDomainRecordsById(INITIAL_NOTICES, initialPersistedDomain?.notices)
   );
   const [guardianProfile, setGuardianProfile] = useState<GuardianProfileState>(
-    () => initialPersistedDomain?.guardianProfile ?? createDefaultGuardianProfile()
+    () => initialPersistedDomain?.guardianProfile ?? createDefaultGuardianProfile('', '')
   );
   const [notifications, setNotifications] = useState<NotificationItem[]>(INITIAL_NOTIFICATIONS);
   const [notificationPreferences, setNotificationPreferences] = useState<NotificationPreferences>(
     DEFAULT_NOTIFICATION_PREFERENCES
   );
-  const [lastLoginIso, setLastLoginIso] = useState<string>('2026-11-19T09:00:00');
+  const [lastLoginIso, setLastLoginIso] = useState<string>('');
   const [assignments, setAssignments] = useState<AssignmentItem[]>(INITIAL_ASSIGNMENTS);
   const [leaveRequests, setLeaveRequests] = useState<LeaveRequestItem[]>(INITIAL_LEAVE_REQUESTS);
   const [messages, setMessages] = useState<TeacherMessageItem[]>(INITIAL_TEACHER_MESSAGES);
 
-  // Extended Academic Management State
+  // Extended Academic Management, Operations, Structure & Promotion State
+  const [dailyOpsList, setDailyOpsList] = useState<SchoolDailyOperationsState[]>([]);
+  const [holidayPlans, setHolidayPlans] = useState<HolidayPlanRecord[]>([]);
+  const [teacherLeaves, setTeacherLeaves] = useState<TeacherLeaveRecord[]>([]);
+  const [attendanceDedupRecords, setAttendanceDedupRecords] = useState<AttendanceNotificationDedupRecord[]>([]);
+  const [schoolSetupConfigs, setSchoolSetupConfigs] = useState<Record<string, SchoolSetupConfig>>({});
+  const [masterSubjectFramework, setMasterSubjectFramework] = useState<MasterSubjectFrameworkItem[]>(
+    INITIAL_GOVERNMENT_SUBJECT_FRAMEWORK
+  );
+  const [schoolSubjects, setSchoolSubjects] = useState<SchoolSubjectRecord[]>([]);
+  const [subjectLockConfigs, setSubjectLockConfigs] = useState<SubjectYearLockConfig[]>([]);
+  const [teacherSubjectPermissions, setTeacherSubjectPermissions] = useState<
+    Record<string, TeacherSubjectPermissionConfig>
+  >({});
+  const [promotionHistory, setPromotionHistory] = useState<PromotionReleaseHistoryEntry[]>([]);
+
   const [academicYears, setAcademicYears] = useState<AcademicYearRecord[]>(INITIAL_ACADEMIC_YEARS);
   const [calendarEvents, setCalendarEvents] = useState<AcademicCalendarEvent[]>(INITIAL_CALENDAR_EVENTS);
   const [classSections, setClassSections] = useState<ClassSectionRoomConfig[]>(INITIAL_CLASS_SECTIONS);
@@ -567,9 +613,9 @@ export default function App() {
     undefined
   );
 
-  // Guardian Linked Children
-  const [linkedChildIds, setLinkedChildIds] = useState<string[]>(['stu-rahim', 'stu-karim']);
-  const [selectedChildId, setSelectedChildId] = useState<string>('stu-rahim');
+  // Parent Linked Children
+  const [linkedChildIds, setLinkedChildIds] = useState<string[]>([]);
+  const [selectedChildId, setSelectedChildId] = useState<string>('');
 
   // Modals
   const [confirmState, setConfirmState] = useState<ConfirmDialogState | null>(null);
@@ -589,7 +635,8 @@ export default function App() {
   const landingHubOpen = authStatus !== 'authenticated';
   const [statusTrackerOpen, setStatusTrackerOpen] = useState(false);
   const [publicTeacherRegOpen, setPublicTeacherRegOpen] = useState(false);
-  const [publicStudentRegOpen, setPublicStudentRegOpen] = useState(false);
+  const [parentRegModalOpen, setParentRegModalOpen] = useState(false);
+  const [userProfileModalOpen, setUserProfileModalOpen] = useState(false);
   const [portalPasswordOverrides, setPortalPasswordOverrides] = useState<Record<string, string>>(() => {
     try {
       const raw =
@@ -684,10 +731,11 @@ export default function App() {
       teachers,
       students,
       adminAccounts,
+      parents: registeredParents,
       notices,
       guardianProfile,
     });
-  }, [schools, teachers, students, adminAccounts, notices, guardianProfile]);
+  }, [schools, teachers, students, adminAccounts, registeredParents, notices, guardianProfile]);
 
   useEffect(() => {
     let mounted = true;
@@ -913,11 +961,20 @@ export default function App() {
       if (session.teacherId) setActiveTeacherPortalId(session.teacherId);
       if (session.schoolId) setActiveTeacherSchoolId(session.schoolId);
     }
-    if (session.role === 'student' && session.studentId) {
-      setActiveStudentPortalId(session.studentId);
-    }
-    if (session.role === 'guardian' && session.studentId) {
-      setSelectedChildId(session.studentId);
+    if (session.role === 'guardian') {
+      const matchedParent = registeredParents.find(
+        (p) =>
+          p.id === session.uid ||
+          (session.email && p.email?.toLowerCase() === session.email.toLowerCase()) ||
+          (session.guardianMobile && p.mobile === session.guardianMobile)
+      );
+      if (matchedParent) {
+        setActiveParentId(matchedParent.id);
+        setLinkedChildIds(matchedParent.linkedChildIds);
+        setSelectedChildId(matchedParent.linkedChildIds[0] ?? session.studentId ?? '');
+      } else if (session.studentId) {
+        setSelectedChildId(session.studentId);
+      }
     }
     const nav = sanitizeBootstrapNavigation(
       typeof window !== 'undefined' ? window.location.search : '',
@@ -927,7 +984,7 @@ export default function App() {
     setAuthError(null);
     setAuthNotice(null);
     setAuthStatus('authenticated');
-  }, []);
+  }, [registeredParents]);
 
   useEffect(() => {
     let active = true;
@@ -984,8 +1041,8 @@ export default function App() {
             if (pendingRoleSelection) {
               setAuthNotice(
                 b(
-                  'Google অ্যাকাউন্ট যাচাই সম্পন্ন হয়েছে। অনুমোদিত ড্যাশবোর্ডে প্রবেশ করতে আপনার নির্ধারিত রোল পোর্টাল আইডি-পাসওয়ার্ড ব্যবহার করুন অথবা অ্যাডমিনের অনুমোদনের জন্য অপেক্ষা করুন।',
-                  'Google account verified, but no portal role is assigned yet. Please sign in with your School/Teacher/Student/Guardian portal credentials or contact Central Admin.',
+                  'Google অ্যাকাউন্ট যাচাই সম্পন্ন হয়েছে। অনুমোদিত ড্যাশবোর্ডে প্রবেশ করতে আপনার নির্ধারিত School / Teacher / Parent পোর্টাল আইডি-পাসওয়ার্ড ব্যবহার করুন অথবা অ্যাডমিনের অনুমোদনের জন্য অপেক্ষা করুন।',
+                  'Google account verified, but no portal role is assigned yet. Please sign in with your School, Teacher, or Parent portal credentials or contact Central Admin.',
                   lang
                 )
               );
@@ -1729,18 +1786,18 @@ export default function App() {
       schoolId?: string;
       teacherId?: string;
       studentId?: string;
+      parentId?: string;
       guardianMobile?: string;
       linkedStudentIds?: string[];
     }) => {
       if (payload.linkedStudentIds && payload.linkedStudentIds.length > 0) {
         setLinkedChildIds(payload.linkedStudentIds);
       }
-      if (payload.studentId) {
-        if (payload.role === 'guardian') {
-          setSelectedChildId(payload.studentId);
-        } else {
-          setActiveStudentPortalId(payload.studentId);
-        }
+      if (payload.parentId) {
+        setActiveParentId(payload.parentId);
+      }
+      if (payload.studentId && payload.role === 'guardian') {
+        setSelectedChildId(payload.studentId);
       }
       if (payload.role === 'teacher' && payload.teacherId) {
         setActiveTeacherPortalId(payload.teacherId);
@@ -1755,6 +1812,7 @@ export default function App() {
 
       const nextSession: AuthenticatedSession = {
         uid:
+          payload.parentId ||
           payload.teacherId ||
           payload.studentId ||
           payload.schoolId ||
@@ -1789,6 +1847,7 @@ export default function App() {
       schools,
       teachers,
       students,
+      parents: registeredParents,
       passwordOverrides: portalPasswordOverrides,
     });
 
@@ -1799,6 +1858,7 @@ export default function App() {
         schoolId: outcome.schoolId,
         teacherId: outcome.teacherId,
         studentId: outcome.studentId,
+        parentId: outcome.parentId,
         guardianMobile: outcome.guardianMobile,
         linkedStudentIds: outcome.linkedStudentIds,
       });
@@ -1883,6 +1943,7 @@ export default function App() {
       schools,
       teachers,
       students,
+      parents: registeredParents,
       passwordOverrides: portalPasswordOverrides,
     });
 
@@ -1892,11 +1953,9 @@ export default function App() {
           ? outcome.schoolId || cleanId
           : outcome.role === 'teacher'
             ? outcome.teacherId || cleanId
-            : outcome.role === 'student'
-              ? outcome.studentId || cleanId
-              : outcome.guardianMobile || cleanId;
+            : outcome.parentId || outcome.guardianMobile || cleanId;
       const key = buildPasswordOverrideKey(
-        outcome.role as 'school_admin' | 'teacher' | 'student' | 'guardian',
+        outcome.role as 'school_admin' | 'teacher' | 'guardian',
         targetId
       );
       const nextOverrides = { ...portalPasswordOverrides, [key]: newPassword };
@@ -1909,6 +1968,10 @@ export default function App() {
       if (outcome.role === 'school_admin' && outcome.schoolId) {
         setSchools((prev) =>
           prev.map((sc) => (sc.id === outcome.schoolId ? { ...sc, loginPassword: newPassword } : sc))
+        );
+      } else if (outcome.role === 'guardian' && outcome.parentId) {
+        setRegisteredParents((prev) =>
+          prev.map((p) => (p.id === outcome.parentId ? { ...p, password: newPassword } : p))
         );
       }
       return {
@@ -1975,52 +2038,6 @@ export default function App() {
         lang
       ),
     };
-  };
-
-  const handleDemoQuickLogin = (preset: DemoRolePreset) => {
-    if (preset === 'school_admin') {
-      const demoSchool = schools[0];
-      completePortalLoginSession({
-        role: 'school_admin',
-        displayName: demoSchool?.headTeacher || 'School Admin',
-        schoolId: demoSchool?.id || 'GPS-1042',
-      });
-      return;
-    }
-    if (preset === 'teacher') {
-      const demoTeacher = teachers.find((t) => t.id === 'tch-2') ?? teachers[0];
-      completePortalLoginSession({
-        role: 'teacher',
-        displayName: demoTeacher?.nameEn || 'Teacher',
-        schoolId: demoTeacher?.schoolId || 'GPS-1042',
-        teacherId: demoTeacher?.id || 'tch-2',
-      });
-      return;
-    }
-    if (preset === 'student') {
-      const demoStudent = students.find((s) => s.id === 'stu-rahim') ?? students[0];
-      completePortalLoginSession({
-        role: 'student',
-        displayName: demoStudent?.nameEn || 'Student',
-        schoolId: demoStudent?.schoolId || 'GPS-1042',
-        studentId: demoStudent?.id || 'stu-rahim',
-      });
-      return;
-    }
-    const demoStudent = students[0];
-    completePortalLoginSession({
-      role: 'guardian',
-      displayName: guardianProfile.displayName,
-      schoolId: demoStudent?.schoolId || 'GPS-1042',
-      studentId: demoStudent?.id || 'stu-rahim',
-      guardianMobile: guardianProfile.phone || demoStudent?.guardianMobile || '01712345678',
-      linkedStudentIds: students
-        .filter(
-          (st) =>
-            st.guardianMobile === (guardianProfile.phone || demoStudent?.guardianMobile || '01712345678')
-        )
-        .map((st) => st.id),
-    });
   };
 
   const handleLogout = async () => {
@@ -2113,6 +2130,7 @@ export default function App() {
       return;
     }
     if (targetRole === 'school_admin') {
+      if (!schoolAdminOwnSchool) return;
       setCropModalState({
         open: true,
         mode: 'profile',
@@ -2124,6 +2142,7 @@ export default function App() {
       return;
     }
     if (targetRole === 'teacher') {
+      if (!activeTeacherRecord) return;
       setCropModalState({
         open: true,
         mode: 'profile',
@@ -2134,24 +2153,13 @@ export default function App() {
       });
       return;
     }
-    if (targetRole === 'student' && activeStudentRecord) {
-      setCropModalState({
-        open: true,
-        mode: 'profile',
-        entityType: 'student',
-        entityId: activeStudentRecord.id,
-        titleBn: `${activeStudentRecord.nameBn} — শিক্ষার্থী প্রোফাইল ছবি`,
-        currentUrl: activeStudentRecord.photoUrl ?? DEFAULT_PROFILE_AVATARS.student,
-      });
-      return;
-    }
     setCropModalState({
       open: true,
       mode: 'profile',
       entityType: 'guardian',
-      entityId: 'guardian-1',
-      titleBn: b('অভিভাবক প্রোফাইল ছবি', 'Guardian Profile Photo', lang),
-      currentUrl: guardianPhotoUrl ?? DEFAULT_PROFILE_AVATARS.guardian,
+      entityId: activeParentRecord?.id ?? 'guardian-1',
+      titleBn: b('অভিভাবক (Parent) প্রোফাইল ছবি', 'Parent Profile Photo', lang),
+      currentUrl: activeParentRecord?.photoUrl ?? guardianPhotoUrl ?? DEFAULT_PROFILE_AVATARS.guardian,
     });
   };
 
@@ -2162,7 +2170,9 @@ export default function App() {
       entityType: 'student',
       entityId: stu.id,
       titleBn: `${stu.nameBn} — শিক্ষার্থী ছবি ক্রপ ও আপলোড`,
-      currentUrl: stu.photoUrl ?? DEFAULT_PROFILE_AVATARS.student,
+      currentUrl:
+        stu.photoUrl ??
+        getSuggestedAvatarsByGender(stu.gender === 'Female' ? 'Female' : 'Male')[0]?.dataUrl,
     });
   };
 
@@ -2195,8 +2205,8 @@ export default function App() {
     );
     showToast(
       b(
-        'বিদ্যালয়ের কভার ছবি আপডেট হয়েছে — অ্যাডমিন, শিক্ষক, শিক্ষার্থী ও অভিভাবক ড্যাশবোর্ডে প্রদর্শিত হচ্ছে।',
-        'School cover updated across Admin, Teacher, Student & Guardian dashboards.',
+        'বিদ্যালয়ের কভার ছবি আপডেট হয়েছে — অ্যাডমিন, শিক্ষক ও অভিভাবক ড্যাশবোর্ডে প্রদর্শিত হচ্ছে।',
+        'School cover updated across Admin, Teacher & Parent dashboards.',
         lang
       )
     );
@@ -2229,6 +2239,9 @@ export default function App() {
         );
       } else if (entityType === 'guardian') {
         setGuardianPhotoUrl(resolvedUrl);
+        setRegisteredParents((prev) =>
+          prev.map((p) => (p.id === entityId || p.id === activeParentId ? { ...p, photoUrl: resolvedUrl } : p))
+        );
       }
     };
 
@@ -2290,6 +2303,9 @@ export default function App() {
       );
     } else if (entityType === 'guardian') {
       setGuardianPhotoUrl(undefined);
+      setRegisteredParents((prev) =>
+        prev.map((p) => (p.id === entityId || p.id === activeParentId ? { ...p, photoUrl: undefined } : p))
+      );
     }
     showToast(b('ডিফল্ট ছবিতে রিসেট করা হয়েছে।', 'Reset to default photo.', lang));
     setCropModalState(null);
@@ -2317,34 +2333,51 @@ export default function App() {
 
   const schoolAdminStudents = useMemo(
     () =>
-      students.filter((st) =>
-        canAccessStudentData('school_admin', schoolAdminOwnSchool.id, [], st.id, st.schoolId)
-      ),
-    [students, schoolAdminOwnSchool.id]
+      schoolAdminOwnSchool
+        ? students.filter((st) =>
+            canAccessStudentData('school_admin', schoolAdminOwnSchool.id, [], st.id, st.schoolId)
+          )
+        : [],
+    [students, schoolAdminOwnSchool]
   );
 
   const schoolAdminTeachers = useMemo(
     () =>
-      teachers.filter((t) => canAccessSchoolData('school_admin', schoolAdminOwnSchool.id, t.schoolId)),
-    [teachers, schoolAdminOwnSchool.id]
+      schoolAdminOwnSchool
+        ? teachers.filter((t) => canAccessSchoolData('school_admin', schoolAdminOwnSchool.id, t.schoolId))
+        : [],
+    [teachers, schoolAdminOwnSchool]
   );
 
   const schoolAdminStudentRequests = useMemo(
     () =>
-      studentRequests.filter(
-        (r) =>
-          r.schoolId === schoolAdminOwnSchool.id ||
-          r.targetSchoolId === schoolAdminOwnSchool.id
-      ),
-    [studentRequests, schoolAdminOwnSchool.id]
+      schoolAdminOwnSchool
+        ? studentRequests.filter(
+            (r) =>
+              r.schoolId === schoolAdminOwnSchool.id ||
+              r.targetSchoolId === schoolAdminOwnSchool.id
+          )
+        : [],
+    [studentRequests, schoolAdminOwnSchool]
   );
 
   const schoolAdminAuditLogs = useMemo(
     () =>
-      auditLogs.filter(
-        (l) => !l.schoolId || canAccessSchoolData('school_admin', schoolAdminOwnSchool.id, l.schoolId)
-      ),
-    [auditLogs, schoolAdminOwnSchool.id]
+      schoolAdminOwnSchool
+        ? auditLogs.filter(
+            (l) => !l.schoolId || canAccessSchoolData('school_admin', schoolAdminOwnSchool.id, l.schoolId)
+          )
+        : [],
+    [auditLogs, schoolAdminOwnSchool]
+  );
+
+  const activeParentRecord = useMemo(
+    () =>
+      registeredParents.find((p) => p.id === activeParentId) ??
+      (guardianProfile.phone
+        ? registeredParents.find((p) => p.mobile === guardianProfile.phone)
+        : undefined),
+    [registeredParents, activeParentId, guardianProfile.phone]
   );
 
   const guardianChildren = useMemo(
@@ -2358,17 +2391,25 @@ export default function App() {
   const activeGuardianChild =
     guardianChildren.find((c) => c.id === selectedChildId) ?? guardianChildren[0];
 
-  const activeTeacherRecord =
-    teachers.find((t) => t.id === activeTeacherPortalId) ?? teachers[0];
+  const activeTeacherRecord = useMemo(
+    () => teachers.find((t) => t.id === activeTeacherPortalId) ?? teachers[0],
+    [teachers, activeTeacherPortalId]
+  );
 
   const teacherWorkspaceContext = useMemo(
     () =>
-      filterTeacherWorkspaceBySchoolAssignment(
-        activeTeacherRecord.id,
-        teacherSchoolAssignments,
-        activeTeacherSchoolId
-      ),
-    [activeTeacherRecord.id, teacherSchoolAssignments, activeTeacherSchoolId]
+      activeTeacherRecord
+        ? filterTeacherWorkspaceBySchoolAssignment(
+            activeTeacherRecord.id,
+            teacherSchoolAssignments,
+            activeTeacherSchoolId
+          )
+        : {
+            activeAssignment: undefined,
+            approvedSchools: [],
+            scopedSchoolId: activeTeacherSchoolId,
+          },
+    [activeTeacherRecord, teacherSchoolAssignments, activeTeacherSchoolId]
   );
 
   const teacherScopedSchoolId = teacherWorkspaceContext.scopedSchoolId;
@@ -2380,21 +2421,19 @@ export default function App() {
     [schools, teacherScopedSchoolId]
   );
 
-  const activeStudentRecord =
-    students.find((s) => s.id === activeStudentPortalId) ?? students[0];
-
-  const activeStudentChangeRequests = useMemo(
-    () => studentRequests.filter((r) => r.studentId === activeStudentRecord?.id),
-    [studentRequests, activeStudentRecord?.id]
-  );
-
   const schoolAdminRoutineSlots = useMemo(
-    () => routineSlots.filter((r) => !r.schoolId || r.schoolId === schoolAdminOwnSchool.id),
-    [routineSlots, schoolAdminOwnSchool.id]
+    () =>
+      schoolAdminOwnSchool
+        ? routineSlots.filter((r) => !r.schoolId || r.schoolId === schoolAdminOwnSchool.id)
+        : [],
+    [routineSlots, schoolAdminOwnSchool]
   );
   const schoolAdminExams = useMemo(
-    () => getVisibleExamsForRole(exams, { role: 'school_admin', schoolId: schoolAdminOwnSchool.id }),
-    [exams, schoolAdminOwnSchool.id]
+    () =>
+      schoolAdminOwnSchool
+        ? getVisibleExamsForRole(exams, { role: 'school_admin', schoolId: schoolAdminOwnSchool.id })
+        : [],
+    [exams, schoolAdminOwnSchool]
   );
   const teacherRoutineSlots = useMemo(
     () =>
@@ -2433,22 +2472,6 @@ export default function App() {
       }),
     [exams, activeGuardianChild?.schoolId, activeGuardianChild?.className]
   );
-  const studentRoutineSlots = useMemo(
-    () =>
-      activeStudentRecord
-        ? routineSlots.filter((r) => !r.schoolId || r.schoolId === activeStudentRecord.schoolId)
-        : [],
-    [routineSlots, activeStudentRecord]
-  );
-  const studentExams = useMemo(
-    () =>
-      getVisibleExamsForRole(exams, {
-        role: 'student',
-        schoolId: activeStudentRecord?.schoolId,
-        studentClass: activeStudentRecord?.className,
-      }),
-    [exams, activeStudentRecord?.schoolId, activeStudentRecord?.className]
-  );
 
   const globalSearchResults = useMemo(() => {
     const scopedStudents =
@@ -2460,9 +2483,7 @@ export default function App() {
             ? teacherScopedStudents
             : role === 'guardian' && activeGuardianChild
               ? guardianChildren
-              : activeStudentRecord
-                ? [activeStudentRecord]
-                : [];
+              : [];
     const scopedSlots =
       role === 'central_admin'
         ? routineSlots
@@ -2470,9 +2491,7 @@ export default function App() {
           ? schoolAdminRoutineSlots
           : role === 'teacher'
             ? teacherRoutineSlots
-            : role === 'guardian'
-              ? guardianRoutineSlots
-              : studentRoutineSlots;
+            : guardianRoutineSlots;
     const scopedExams =
       role === 'central_admin'
         ? exams
@@ -2480,24 +2499,20 @@ export default function App() {
           ? schoolAdminExams
           : role === 'teacher'
             ? teacherExams
-            : role === 'guardian'
-              ? guardianExams
-              : studentExams;
+            : guardianExams;
     const targetSchoolId =
       role === 'school_admin'
-        ? schoolAdminOwnSchool.id
+        ? schoolAdminOwnSchool?.id
         : role === 'teacher'
-          ? activeTeacherRecord.schoolId
+          ? activeTeacherRecord?.schoolId
           : role === 'guardian'
             ? activeGuardianChild?.schoolId
-            : role === 'student'
-              ? activeStudentRecord?.schoolId
-              : undefined;
+            : undefined;
     const scopedLessons = targetSchoolId
       ? dailyLessons.filter((l) => l.schoolId === targetSchoolId)
       : dailyLessons;
     const scopedTeacherAssignments =
-      role === 'teacher'
+      role === 'teacher' && activeTeacherRecord
         ? teacherAssignments.filter((ta) => ta.teacherId === activeTeacherRecord.id)
         : teacherAssignments;
 
@@ -2515,22 +2530,19 @@ export default function App() {
     role,
     students,
     schoolAdminStudents,
-    activeTeacherRecord.id,
-    activeTeacherRecord.schoolId,
+    teacherScopedStudents,
+    activeTeacherRecord,
     activeGuardianChild,
     guardianChildren,
-    activeStudentRecord,
     routineSlots,
     schoolAdminRoutineSlots,
     teacherRoutineSlots,
     guardianRoutineSlots,
-    studentRoutineSlots,
     exams,
     schoolAdminExams,
     teacherExams,
     guardianExams,
-    studentExams,
-    schoolAdminOwnSchool.id,
+    schoolAdminOwnSchool?.id,
     dailyLessons,
     teacherAssignments,
     assignments,
@@ -3335,8 +3347,8 @@ export default function App() {
         type,
       },
       {
-        id: `nf-stu-st-${stamp + 2}`,
-        roleTarget: 'student',
+        id: `nf-stu-gd-${stamp + 2}`,
+        roleTarget: 'guardian',
         schoolId: student.schoolId,
         studentId: student.id,
         titleBn,
@@ -3380,7 +3392,7 @@ export default function App() {
     }
     const actor =
       actorRole === 'school_admin'
-        ? `${schoolAdminOwnSchool.headTeacher} (School Admin)`
+        ? `${schoolAdminOwnSchool?.headTeacher ?? 'School Admin'} (School Admin)`
         : `${CENTRAL_ADMIN_CREDENTIALS.displayNameBn} (Central Admin)`;
     const updated = executeStudentStatusChange(
       target,
@@ -3425,7 +3437,7 @@ export default function App() {
     if (!target) return;
     const actor =
       actorRole === 'school_admin'
-        ? `${schoolAdminOwnSchool.headTeacher} (School Admin)`
+        ? `${schoolAdminOwnSchool?.headTeacher ?? 'School Admin'} (School Admin)`
         : `${CENTRAL_ADMIN_CREDENTIALS.displayNameBn} (Central Admin)`;
     const { updatedStudent, changedFields } = applyStudentEdit(
       target,
@@ -3468,7 +3480,7 @@ export default function App() {
     if (!target || !destSchool) return;
     const actor =
       actorRole === 'school_admin'
-        ? `${schoolAdminOwnSchool.headTeacher} (School Admin)`
+        ? `${schoolAdminOwnSchool?.headTeacher ?? 'School Admin'} (School Admin)`
         : `${CENTRAL_ADMIN_CREDENTIALS.displayNameBn} (Central Admin)`;
     const prevSchoolId = target.schoolId;
     const { updatedStudent, previousSchoolNameBn } = applyStudentTransfer(
@@ -3542,7 +3554,7 @@ export default function App() {
     if (!target) return;
     const actor =
       actorRole === 'school_admin'
-        ? `${schoolAdminOwnSchool.headTeacher} (School Admin)`
+        ? `${schoolAdminOwnSchool?.headTeacher ?? 'School Admin'} (School Admin)`
         : `${CENTRAL_ADMIN_CREDENTIALS.displayNameBn} (Central Admin)`;
     const updated = verifyStudentDocument(
       target,
@@ -3582,7 +3594,7 @@ export default function App() {
     if (!targetStudent) return;
     const actor =
       actorRole === 'school_admin'
-        ? `${schoolAdminOwnSchool.headTeacher} (School Admin)`
+        ? `${schoolAdminOwnSchool?.headTeacher ?? 'School Admin'} (School Admin)`
         : `${CENTRAL_ADMIN_CREDENTIALS.displayNameBn} (Central Admin)`;
 
     const result = processStudentChangeRequest(
@@ -3630,66 +3642,6 @@ export default function App() {
     );
 
     showToast(b(`${req.id} সিদ্ধান্ত (${decision}) সংরক্ষিত হয়েছে।`, `${req.id} updated to ${decision}.`, lang));
-  };
-
-  const handleSubmitImportantStudentChange = (
-    student: StudentRecord,
-    payload: {
-      fieldKey: StudentImportantFieldKey;
-      currentValue: string;
-      proposedValue: string;
-      reason: string;
-    }
-  ) => {
-    const fieldLabel = IMPORTANT_FIELD_LABELS[payload.fieldKey];
-    const reqId = `SREQ-${Date.now().toString().slice(-4)}`;
-    const newReq: StudentChangeRequest = {
-      id: reqId,
-      studentId: student.id,
-      permanentId: student.permanentId,
-      studentNameBn: student.nameBn,
-      schoolId: student.schoolId,
-      schoolNameBn: student.schoolNameBn,
-      category: 'important_profile_change',
-      titleBn: `গুরুত্বপূর্ণ তথ্য পরিবর্তন (${fieldLabel.labelBn})`,
-      titleEn: `Important Profile Change (${fieldLabel.labelEn})`,
-      requestedBy: `${student.nameBn} (Student Portal)`,
-      requestedByRole: 'student',
-      submittedAt: 'এইমাত্র',
-      status: 'pending',
-      fieldKey: payload.fieldKey,
-      currentValue: payload.currentValue,
-      proposedValue: payload.proposedValue,
-      reason: payload.reason,
-    };
-    setStudentRequests((prev) => [newReq, ...prev]);
-
-    dispatchThreeWayStudentNotifications(
-      student,
-      `নতুন গুরুত্বপূর্ণ প্রোফাইল পরিবর্তনের আবেদন (${reqId})`,
-      `New Important Profile Change Request (${reqId})`,
-      `${student.nameBn} (${student.permanentId}) "${fieldLabel.labelBn}" পরিবর্তনের আবেদন করেছেন: ${payload.currentValue} → ${payload.proposedValue}`,
-      `${student.nameEn} requested ${fieldLabel.labelEn} change: ${payload.currentValue} -> ${payload.proposedValue}`,
-      'warning'
-    );
-    showToast(
-      b(
-        'গুরুত্বপূর্ণ প্রোফাইল পরিবর্তনের আবেদন School Admin ও Central Admin-এর কাছে পাঠানো হয়েছে।',
-        'Important profile change request sent to School Admin & Central Admin.',
-        lang
-      )
-    );
-  };
-
-  const handleStudentAllowedSelfUpdate = (
-    studentId: string,
-    patch: StudentAllowedSelfPatch
-  ) => {
-    const target = students.find((s) => s.id === studentId);
-    if (!target) return;
-    const updated = applyStudentAllowedSelfPatch(target, patch);
-    setStudents((prev) => prev.map((s) => (s.id === studentId ? updated : s)));
-    showToast(b('অনুমোদিত যোগাযোগ তথ্য সফলভাবে হালনাগাদ হয়েছে।', 'Allowed contact info updated.', lang));
   };
 
   const handleToggleAdminStatus = (adminId: string, reason: string) => {
@@ -3812,7 +3764,7 @@ export default function App() {
       return;
     }
     const targetSchool = schools.find((s) => s.id === schoolId);
-    if (!targetSchool) return;
+    if (!targetSchool || !activeTeacherRecord) return;
     const res = createTeacherJoinApplication(
       teacherSchoolAssignments,
       activeTeacherRecord,
@@ -3864,7 +3816,7 @@ export default function App() {
       teacherSchoolAssignments,
       assignmentId,
       decision,
-      schoolAdminOwnSchool.headTeacher,
+      schoolAdminOwnSchool?.headTeacher ?? 'School Admin',
       {
         permissions,
         assignedClasses,
@@ -4482,7 +4434,7 @@ export default function App() {
     if (!target) return;
     const actor =
       role === 'school_admin'
-        ? `${schoolAdminOwnSchool.headTeacher} (School Admin)`
+        ? `${schoolAdminOwnSchool?.headTeacher ?? 'School Admin'} (School Admin)`
         : `${CENTRAL_ADMIN_CREDENTIALS.displayNameBn} (${activeReviewerRole})`;
     const dateStr = new Date().toISOString().slice(0, 10);
     const updated: StudentRecord = {
@@ -4629,7 +4581,7 @@ export default function App() {
     if (!target) return '';
     const actor =
       role === 'school_admin'
-        ? `${schoolAdminOwnSchool.headTeacher} (School Admin)`
+        ? `${schoolAdminOwnSchool?.headTeacher ?? 'School Admin'} (School Admin)`
         : `${CENTRAL_ADMIN_CREDENTIALS.displayNameBn} (${activeReviewerRole})`;
     const dateStr = new Date().toISOString().slice(0, 10);
     const updated = reissueStudentDigitalId(target, actor, dateStr);
@@ -4672,7 +4624,7 @@ export default function App() {
     if (!target) return '';
     const actor =
       role === 'school_admin'
-        ? `${schoolAdminOwnSchool.headTeacher} (School Admin)`
+        ? `${schoolAdminOwnSchool?.headTeacher ?? 'School Admin'} (School Admin)`
         : `${CENTRAL_ADMIN_CREDENTIALS.displayNameBn} (${activeReviewerRole})`;
     const dateStr = new Date().toISOString().slice(0, 10);
     const { updatedStudent, tcNumber } = issueStudentTransferLetter(
@@ -4737,7 +4689,7 @@ export default function App() {
           category: 'new_registration',
           titleBn: 'নতুন শিক্ষার্থীর নিবন্ধন ও ভর্তি আবেদন',
           titleEn: 'New Student Admission Application',
-          requestedBy: `${schoolAdminOwnSchool.headTeacher} (School Intake)`,
+          requestedBy: `${schoolAdminOwnSchool?.headTeacher ?? 'School Admin'} (School Intake)`,
           requestedByRole: 'school_admin',
           submittedAt: 'এইমাত্র',
           status: 'pending',
@@ -4768,7 +4720,7 @@ export default function App() {
       }
     }
     appendAuditLog({
-      who: `${schoolAdminOwnSchool.headTeacher} (School Admin)`,
+      who: `${schoolAdminOwnSchool?.headTeacher ?? 'School Admin'} (School Admin)`,
       role: 'school_admin',
       what: newStudent.status === 'pending' ? 'নতুন শিক্ষার্থী ভর্তি আবেদন জমা' : 'নতুন শিক্ষার্থী ভর্তি',
       targetName: `${newStudent.nameBn} (${newStudent.permanentId})`,
@@ -4820,11 +4772,11 @@ export default function App() {
   const handleToggleExamStatus = (examId: string, status: ExamRecord['status'], reason: string) => {
     setExams((prev) => prev.map((ex) => (ex.id === examId ? { ...ex, status } : ex)));
     appendAuditLog({
-      who: `${schoolAdminOwnSchool.headTeacher} (School Admin)`,
+      who: `${schoolAdminOwnSchool?.headTeacher ?? 'School Admin'} (School Admin)`,
       role: 'school_admin',
       what: status === 'published' ? 'পরীক্ষার ফলাফল প্রকাশ' : 'পরীক্ষার ফলাফল স্থগিত',
       targetName: 'তৃতীয় সাময়িক পরীক্ষা ২০২৬',
-      schoolId: schoolAdminOwnSchool.id,
+      schoolId: schoolAdminOwnSchool?.id ?? '',
       requestId: examId,
       oldValue: status === 'published' ? 'held' : 'published',
       newValue: status,
@@ -4946,7 +4898,7 @@ export default function App() {
   const handleAddClassSection = (cfg: Omit<ClassSectionRoomConfig, 'id'>) => {
     const newCls: ClassSectionRoomConfig = { ...cfg, id: `cs-${Date.now().toString().slice(-4)}` };
     setClassSections((prev) => [...prev, newCls]);
-    if (auth.currentUser?.emailVerified) {
+    if (auth.currentUser?.emailVerified && schoolAdminOwnSchool) {
       void syncClassToFirestore(newCls, schoolAdminOwnSchool.id);
     }
     showToast(b(`শ্রেণি ${cfg.className} (${cfg.section}) যুক্ত হয়েছে।`, `Added ${cfg.className} (${cfg.section}).`, lang));
@@ -4955,7 +4907,7 @@ export default function App() {
   const handleAddSubject = (sub: Omit<AcademicSubjectConfig, 'id'>) => {
     const newSub: AcademicSubjectConfig = { ...sub, id: `sub-${Date.now().toString().slice(-4)}` };
     setAcademicSubjects((prev) => [...prev, newSub]);
-    if (auth.currentUser?.emailVerified) {
+    if (auth.currentUser?.emailVerified && schoolAdminOwnSchool) {
       void syncSubjectToFirestore(newSub, schoolAdminOwnSchool.id);
     }
     showToast(b(`বিষয় "${sub.nameBn}" যুক্ত হয়েছে।`, `Subject "${sub.nameEn}" added.`, lang));
@@ -4971,11 +4923,11 @@ export default function App() {
       ...prev,
     ]);
     appendAuditLog({
-      who: `${schoolAdminOwnSchool.headTeacher} (School Admin)`,
+      who: `${schoolAdminOwnSchool?.headTeacher ?? 'School Admin'} (School Admin)`,
       role: 'school_admin',
       what: 'শিক্ষক-বিষয় দায়িত্ব বণ্টন',
       targetName: `${item.teacherName} → ${item.className} ${item.subjectEn}`,
-      schoolId: schoolAdminOwnSchool.id,
+      schoolId: schoolAdminOwnSchool?.id ?? '',
       requestId: `TSA-${Date.now().toString().slice(-3)}`,
       oldValue: 'Unassigned',
       newValue: `${item.weeklyPeriods} periods/wk`,
@@ -5009,11 +4961,11 @@ export default function App() {
       )
     );
     appendAuditLog({
-      who: `${schoolAdminOwnSchool.headTeacher} (School Admin)`,
+      who: `${schoolAdminOwnSchool?.headTeacher ?? 'School Admin'} (School Admin)`,
       role: 'school_admin',
       what: 'বিকল্প শিক্ষক নির্ধারণ (Substitute)',
       targetName: `${targetSlot?.className ?? ''} ${targetSlot?.subjectEn ?? ''} → ${subTeacher.nameBn}`,
-      schoolId: schoolAdminOwnSchool.id,
+      schoolId: schoolAdminOwnSchool?.id ?? '',
       requestId: slotId,
       oldValue: targetSlot?.teacherName ?? 'Assigned',
       newValue: `${subTeacher.nameBn} (${reason})`,
@@ -5080,7 +5032,7 @@ export default function App() {
   const handleStartClassSession = (slotId: string, lessonTopic: string) => {
     const nowTime = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
     const targetSlot = routineSlots.find((s) => s.id === slotId);
-    if (!targetSlot) return;
+    if (!targetSlot || !activeTeacherRecord) return;
     const classStudents = students.filter(
       (s) => s.schoolId === activeTeacherRecord.schoolId && s.className === targetSlot.className
     );
@@ -5217,7 +5169,7 @@ export default function App() {
   ) => {
     const slot = routineSlots.find((s) => s.id === slotId);
     const subTeacher = teachers.find((t) => t.id === substituteTeacherId);
-    if (!slot || !subTeacher) return;
+    if (!slot || !subTeacher || !activeTeacherRecord) return;
     try {
       const permission = grantSubstitutePermission(
         slot,
@@ -5271,7 +5223,7 @@ export default function App() {
     if (!perm) return;
     const targetSlot = routineSlots.find((s) => s.id === perm.slotId);
     if (!targetSlot) return;
-    const actorName = `${schoolAdminOwnSchool.headTeacher} (School Admin)`;
+    const actorName = `${schoolAdminOwnSchool?.headTeacher ?? 'School Admin'} (School Admin)`;
     const { permission: updatedPerm, slot: updatedSlot } = reviewSubstitutePermission(
       perm,
       targetSlot,
@@ -5327,25 +5279,25 @@ export default function App() {
     isSchoolAdmin = false
   ) => {
     const slot = routineSlots.find((s) => s.id === slotId);
-    if (!slot) return;
+    if (!slot || (!isSchoolAdmin && !activeTeacherRecord)) return;
     try {
       const updated = cancelClassSlotWithReason(
         slot,
-        isSchoolAdmin ? null : activeTeacherRecord.id,
+        isSchoolAdmin ? null : activeTeacherRecord?.id ?? null,
         isSchoolAdmin,
         reason,
         remarks
       );
       setRoutineSlots((prev) => prev.map((s) => (s.id === slotId ? updated : s)));
       const actorName = isSchoolAdmin
-        ? `${schoolAdminOwnSchool.headTeacher} (School Admin)`
-        : activeTeacherRecord.nameBn;
+        ? `${schoolAdminOwnSchool?.headTeacher ?? 'School Admin'} (School Admin)`
+        : activeTeacherRecord?.nameBn ?? 'Teacher';
       appendAuditLog({
         who: actorName,
         role: isSchoolAdmin ? 'school_admin' : 'teacher',
         what: 'ক্লাস বাতিল (Class Cancelled)',
         targetName: `${slot.className} · ${slot.subjectBn} (${slot.timeRange})`,
-        schoolId: slot.schoolId ?? schoolAdminOwnSchool.id,
+        schoolId: slot.schoolId ?? schoolAdminOwnSchool?.id ?? '',
         requestId: slotId,
         oldValue: slot.status,
         newValue: 'cancelled',
@@ -5355,7 +5307,7 @@ export default function App() {
         {
           id: `nt-${Date.now().toString().slice(-5)}`,
           roleTarget: 'all',
-          schoolId: slot.schoolId ?? schoolAdminOwnSchool.id,
+          schoolId: slot.schoolId ?? schoolAdminOwnSchool?.id ?? '',
           titleBn: `ক্লাস স্থগিত/বাতিল: ${slot.className} · ${slot.subjectBn}`,
           titleEn: `Class Cancelled: ${slot.className} · ${slot.subjectEn}`,
           messageBn: `কারণ: ${reason}${remarks ? ` — ${remarks}` : ''}`,
@@ -5384,11 +5336,11 @@ export default function App() {
     const restored = restoreCancelledClassSlot(slot, true);
     setRoutineSlots((prev) => prev.map((s) => (s.id === slotId ? restored : s)));
     appendAuditLog({
-      who: `${schoolAdminOwnSchool.headTeacher} (School Admin)`,
+      who: `${schoolAdminOwnSchool?.headTeacher ?? 'School Admin'} (School Admin)`,
       role: 'school_admin',
       what: 'বাতিল ক্লাস পুনরুদ্ধার (Class Restored)',
       targetName: `${slot.className} · ${slot.subjectBn}`,
-      schoolId: slot.schoolId ?? schoolAdminOwnSchool.id,
+      schoolId: slot.schoolId ?? schoolAdminOwnSchool?.id ?? '',
       requestId: slotId,
       oldValue: 'cancelled',
       newValue: 'pending',
@@ -5434,33 +5386,6 @@ export default function App() {
     );
   };
 
-  const handleToggleStudentLessonStatus = (
-    lessonId: string,
-    studentId: string,
-    status: DailyLessonStatus
-  ) => {
-    setDailyLessons((prev) =>
-      prev.map((item) =>
-        item.id === lessonId
-          ? {
-              ...item,
-              studentStates: {
-                ...item.studentStates,
-                [studentId]: status,
-              },
-            }
-          : item
-      )
-    );
-    showToast(
-      status === 'completed'
-        ? b('আজকের পড়া Completed হিসেবে চিহ্নিত হয়েছে।', 'Marked as completed.', lang)
-        : status === 'submitted'
-          ? b('Homework জমা সম্পন্ন হয়েছে।', 'Homework marked as submitted.', lang)
-          : b('অবস্থা হালনাগাদ হয়েছে।', 'Lesson status updated.', lang)
-    );
-  };
-
   const handleSubmitSubjectMarks = (
     examId: string,
     className: string,
@@ -5468,7 +5393,7 @@ export default function App() {
     subjectEn: string
   ) => {
     const exam = exams.find((e) => e.id === examId);
-    if (!exam) return;
+    if (!exam || !activeTeacherRecord) return;
     const timestamp = 'এইমাত্র (' + new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }) + ')';
     try {
       const { submissions: nextSubmissions, auditEntry } = submitSubjectResultMarks(
@@ -5510,6 +5435,7 @@ export default function App() {
     subjectEn: string,
     note: string
   ) => {
+    if (!activeTeacherRecord) return;
     const timestamp = 'এইমাত্র';
     setSubjectSubmissions((prev) =>
       prev.map((s) =>
@@ -5557,6 +5483,7 @@ export default function App() {
     subjectBn: string,
     channel: 'notice' | 'message'
   ) => {
+    if (!schoolAdminOwnSchool) return;
     setNotifications((prev) => [
       {
         id: `nt-${Date.now().toString().slice(-5)}`,
@@ -5587,7 +5514,7 @@ export default function App() {
 
   const handleTogglePublishResult = (examId: string, publish: boolean) => {
     const exam = exams.find((e) => e.id === examId);
-    if (!exam) return;
+    if (!exam || !schoolAdminOwnSchool) return;
     if (publish) {
       const eligibility = canSchoolPublishResult(schoolAdminOwnSchool, exam, subjectSubmissions);
       if (!eligibility.allowed) {
@@ -5614,6 +5541,73 @@ export default function App() {
       note: publish ? 'ফলাফল আনুষ্ঠানিকভাবে প্রকাশিত।' : 'ফলাফল সাময়িকভাবে স্থগিত।',
     };
     setResultAuditLogs((prev) => [auditEntry, ...prev]);
+  };
+
+  const handleFinalizeExam = (examId: string): { allowed: boolean; message: string } => {
+    const exam = exams.find((e) => e.id === examId);
+    if (!exam) {
+      return { allowed: false, message: b('পরীক্ষা খুঁজে পাওয়া যায়নি।', 'Exam not found.', lang) };
+    }
+    const actorName = schoolAdminOwnSchool?.headTeacher ?? 'School Admin';
+    const timestamp = new Date().toISOString();
+    const res = finalizeExamResult(exam, subjectSubmissions, schoolAdminOwnSchool, actorName, timestamp);
+    if (!res.allowed) {
+      const msg = b(res.reasonBn, res.reasonEn, lang);
+      showToast(msg);
+      return { allowed: false, message: msg };
+    }
+    setExams((prev) => prev.map((e) => (e.id === examId ? res.exam : e)));
+    setResultAuditLogs((prev) => [
+      {
+        id: `raud-${Date.now().toString().slice(-5)}`,
+        schoolId: schoolAdminOwnSchool?.id ?? exam.schoolId ?? '',
+        examId,
+        className: exam.className,
+        subjectEn: 'All Subjects',
+        actorName,
+        actorRole: 'school_admin',
+        action: 'verified',
+        timestamp: 'এইমাত্র',
+        note: 'ফলাফল চূড়ান্ত (Finalized) ও লক করা হয়েছে।',
+      },
+      ...prev,
+    ]);
+    const okMsg = b(res.reasonBn, res.reasonEn, lang);
+    showToast(okMsg);
+    return { allowed: true, message: okMsg };
+  };
+
+  const handlePublishExam = (examId: string): { allowed: boolean; message: string } => {
+    const exam = exams.find((e) => e.id === examId);
+    if (!exam) {
+      return { allowed: false, message: b('পরীক্ষা খুঁজে পাওয়া যায়নি।', 'Exam not found.', lang) };
+    }
+    const timestamp = new Date().toISOString();
+    const res = publishExamAfterFinalize(exam, schoolAdminOwnSchool, subjectSubmissions, timestamp);
+    if (!res.allowed) {
+      const msg = b(res.reasonBn, res.reasonEn, lang);
+      showToast(msg);
+      return { allowed: false, message: msg };
+    }
+    setExams((prev) => prev.map((e) => (e.id === examId ? res.exam : e)));
+    setResultAuditLogs((prev) => [
+      {
+        id: `raud-${Date.now().toString().slice(-5)}`,
+        schoolId: schoolAdminOwnSchool?.id ?? exam.schoolId ?? '',
+        examId,
+        className: exam.className,
+        subjectEn: 'All Subjects',
+        actorName: schoolAdminOwnSchool?.headTeacher ?? 'School Admin',
+        actorRole: 'school_admin',
+        action: 'published',
+        timestamp: 'এইমাত্র',
+        note: 'চূড়ান্ত ফলাফল অভিভাবক পোর্টালে প্রকাশিত।',
+      },
+      ...prev,
+    ]);
+    const okMsg = b(res.reasonBn, res.reasonEn, lang);
+    showToast(okMsg);
+    return { allowed: true, message: okMsg };
   };
 
   const handleToggleSchoolPublishPermission = (schoolId: string, allow: boolean) => {
@@ -5686,16 +5680,45 @@ export default function App() {
     showToast(b(`ফি আদায় সম্পন্ন (${method} · Ref: ${ref})`, `Fee collected via ${method}`, lang));
   };
 
-  // Guardian Handlers
+  // Parent Handlers
   const handleLinkChildByCode = (schoolCode: string, studentIdOrGlc: string): string | null => {
+    if (activeParentRecord) {
+      const res = linkChildToParentAccount({
+        parentAccount: activeParentRecord,
+        schoolQuery: schoolCode,
+        studentQuery: studentIdOrGlc,
+        schools,
+        students,
+      });
+      if (!res.ok || !res.parent || !res.linkedStudent) {
+        return b(
+          res.errorBn ?? 'সঠিক স্কুল কোড ও Student ID / Username পাওয়া যায়নি।',
+          res.errorEn ?? 'No matching student found.',
+          lang
+        );
+      }
+      setRegisteredParents((prev) =>
+        prev.map((p) => (p.id === activeParentRecord.id ? res.parent! : p))
+      );
+      if (res.students) setStudents(res.students);
+      setLinkedChildIds(res.parent.linkedChildIds);
+      setSelectedChildId(res.linkedStudent.id);
+      return b(
+        res.successBn ?? `${res.linkedStudent.nameBn} সফলভাবে সংযুক্ত হয়েছেন!`,
+        res.successEn ?? `${res.linkedStudent.nameEn} linked to your account!`,
+        lang
+      );
+    }
+
     const found = students.find(
       (s) =>
         s.schoolId.toUpperCase() === schoolCode.trim().toUpperCase() &&
         (s.permanentId.toUpperCase() === studentIdOrGlc.trim().toUpperCase() ||
+          (s.username ?? '').toUpperCase() === studentIdOrGlc.trim().toUpperCase() ||
           s.guardianLinkCode.toUpperCase() === studentIdOrGlc.trim().toUpperCase())
     );
     if (!found) {
-      return b('সঠিক স্কুল কোড ও Student ID / GLC পাওয়া যায়নি।', 'No matching student found for that School Code and ID/GLC.', lang);
+      return b('সঠিক স্কুল কোড ও Student ID / Username পাওয়া যায়নি।', 'No matching student found for that School Code and Student ID/Username.', lang);
     }
     if (!linkedChildIds.includes(found.id)) {
       setLinkedChildIds((prev) => [...prev, found.id]);
@@ -5740,12 +5763,12 @@ export default function App() {
       notice.audienceGroup === 'teachers'
         ? ['teacher']
         : notice.audienceGroup === 'students'
-          ? ['student', 'guardian']
+          ? ['guardian']
           : notice.audienceGroup === 'guardians'
             ? ['guardian']
             : notice.audienceGroup === 'class_group'
-              ? ['teacher', 'student', 'guardian']
-              : ['school_admin', 'teacher', 'student', 'guardian'];
+              ? ['teacher', 'guardian']
+              : ['school_admin', 'teacher', 'guardian'];
 
     const nowIso = '2026-11-19T12:15:00';
     const created: NotificationItem[] = rolesToNotify.map((r, idx) => ({
@@ -5810,8 +5833,8 @@ export default function App() {
       role === 'central_admin'
         ? CENTRAL_ADMIN_CREDENTIALS.displayNameBn
         : role === 'school_admin'
-          ? schoolAdminOwnSchool.headTeacher
-          : activeTeacherRecord.nameBn;
+          ? schoolAdminOwnSchool?.headTeacher ?? 'School Admin'
+          : activeTeacherRecord?.nameBn ?? 'Teacher';
     setNotices((prev) =>
       prev.map((n) => (n.id === noticeId ? editNoticeRecord(n, patch, actorName) : n))
     );
@@ -5828,8 +5851,8 @@ export default function App() {
       role === 'central_admin'
         ? CENTRAL_ADMIN_CREDENTIALS.displayNameBn
         : role === 'school_admin'
-          ? schoolAdminOwnSchool.headTeacher
-          : activeTeacherRecord.nameBn;
+          ? schoolAdminOwnSchool?.headTeacher ?? 'School Admin'
+          : activeTeacherRecord?.nameBn ?? 'Teacher';
     setNotices((prev) =>
       prev.map((n) =>
         n.id === noticeId
@@ -5845,8 +5868,8 @@ export default function App() {
       role === 'central_admin'
         ? CENTRAL_ADMIN_CREDENTIALS.displayNameBn
         : role === 'school_admin'
-          ? schoolAdminOwnSchool.headTeacher
-          : activeTeacherRecord.nameBn;
+          ? schoolAdminOwnSchool?.headTeacher ?? 'School Admin'
+          : activeTeacherRecord?.nameBn ?? 'Teacher';
     const existing = notices.find((n) => n.id === noticeId);
     setNotices((prev) =>
       prev.map((n) => (n.id === noticeId ? transitionNoticeStatus(n, nextStatus, actorName) : n))
@@ -6066,7 +6089,10 @@ export default function App() {
     setAttendanceHistory((prev) => [...absEntries, ...prev]);
     setNotifications((prev) => [...alerts, ...prev]);
     appendAuditLog({
-      who: role === 'teacher' ? activeTeacherRecord.nameBn : schoolAdminOwnSchool.headTeacher,
+      who:
+        role === 'teacher'
+          ? activeTeacherRecord?.nameBn ?? 'Teacher'
+          : schoolAdminOwnSchool?.headTeacher ?? 'School Admin',
       role,
       what: 'অনুপস্থিত শিক্ষার্থীদের অভিভাবকদের সতর্কবার্তা প্রেরণ',
       targetName: `${absentStudents.length} জন অনুপস্থিত শিক্ষার্থী`,
@@ -6128,7 +6154,7 @@ export default function App() {
     if (auth.currentUser?.emailVerified) {
       void syncExamToFirestore(created);
     }
-    const localNotifs: NotificationItem[] = (['school_admin', 'student', 'guardian'] as Role[]).map(
+    const localNotifs: NotificationItem[] = (['school_admin', 'guardian'] as Role[]).map(
       (r, idx) => ({
         id: `nt-local-exm-${Date.now()}-${idx}`,
         roleTarget: r,
@@ -6140,7 +6166,7 @@ export default function App() {
         createdAtIso: '2026-11-19T12:20:00',
         dateLabel: '2026-11-19',
         read: false,
-        targetTab: r === 'school_admin' ? 'exams' : r === 'guardian' ? 'exams' : 'assessment',
+        targetTab: 'exams',
         titleBn: `নতুন পরীক্ষা ঘোষিত: ${created.titleBn}`,
         titleEn: `New Test Scheduled: ${created.titleEn}`,
         messageBn: `${created.className} · ${created.subjectBn} (${created.fullMarks} নম্বর) — তারিখ: ${created.dateRange}`,
@@ -6171,7 +6197,7 @@ export default function App() {
     setMasterRoutines(nextRoutines);
     if (newlyActivated.length > 0) {
       const pubNotifs: NotificationItem[] = newlyActivated.flatMap((rt, rIdx) =>
-        (['teacher', 'student', 'guardian'] as Role[]).map((targetRole, idx) => ({
+        (['teacher', 'guardian'] as Role[]).map((targetRole, idx) => ({
           id: `nt-mrout-${Date.now()}-${rIdx}-${idx}`,
           roleTarget: targetRole,
           schoolId: rt.schoolId,
@@ -6192,7 +6218,7 @@ export default function App() {
       setNotifications((prev) => [...pubNotifs, ...prev]);
       newlyActivated.forEach((rt) => {
         appendAuditLog({
-          who: `${schoolAdminOwnSchool.headTeacher} (School Admin)`,
+          who: `${schoolAdminOwnSchool?.headTeacher ?? 'School Admin'} (School Admin)`,
           role: 'school_admin',
           what: `রুটিন প্রকাশ / সক্রিয় (${rt.routineType} v${rt.version})`,
           targetName: `${rt.titleBn} · ${rt.className} (${rt.section})`,
@@ -6208,6 +6234,425 @@ export default function App() {
     }
   };
 
+  const handleRecordEntryExitScan = (params: {
+    rawCode: string;
+    schoolId: string;
+    mode: 'entry' | 'exit';
+    dateIso: string;
+    timeText: string;
+    allowedClasses?: string[];
+  }): {
+    ok: boolean;
+    status: 'recorded' | 'duplicate' | 'not_found' | 'wrong_school' | 'unauthorized_class' | 'invalid_qr';
+    messageBn: string;
+    messageEn: string;
+    student?: StudentRecord;
+    parentNotified?: boolean;
+  } => {
+    const parsed = parseAndValidateStudentQrPayload(params.rawCode, params.schoolId || undefined);
+    if (!parsed.valid || !parsed.permanentId) {
+      const msgBn = parsed.reason ? `অকার্যকর QR কোড (${parsed.reason})` : 'সঠিক শিক্ষার্থী QR বা ID পাওয়া যায়নি।';
+      const msgEn = parsed.reason || 'Invalid QR code or Student ID.';
+      return {
+        ok: false,
+        status: parsed.schoolId && params.schoolId && parsed.schoolId !== params.schoolId ? 'wrong_school' : 'invalid_qr',
+        messageBn: msgBn,
+        messageEn: msgEn,
+      };
+    }
+
+    const matchedStudent = students.find(
+      (s) =>
+        s.permanentId.toLowerCase() === parsed.permanentId!.toLowerCase() ||
+        s.id.toLowerCase() === parsed.permanentId!.toLowerCase() ||
+        (s.digitalIdSerial ?? '').toLowerCase() === parsed.permanentId!.toLowerCase()
+    );
+
+    if (!matchedStudent) {
+      return {
+        ok: false,
+        status: 'not_found',
+        messageBn: `"${parsed.permanentId}" আইডি নম্বরের কোনো শিক্ষার্থী খুঁজে পাওয়া যায়নি।`,
+        messageEn: `No student found matching "${parsed.permanentId}".`,
+      };
+    }
+
+    if (params.schoolId && matchedStudent.schoolId !== params.schoolId) {
+      return {
+        ok: false,
+        status: 'wrong_school',
+        student: matchedStudent,
+        messageBn: `${matchedStudent.nameBn} অন্য বিদ্যালয়ের শিক্ষার্থী (${matchedStudent.schoolNameBn})।`,
+        messageEn: `${matchedStudent.nameEn} belongs to a different school (${matchedStudent.schoolNameBn}).`,
+      };
+    }
+
+    if (
+      params.allowedClasses &&
+      params.allowedClasses.length > 0 &&
+      !params.allowedClasses.includes(matchedStudent.className)
+    ) {
+      return {
+        ok: false,
+        status: 'unauthorized_class',
+        student: matchedStudent,
+        messageBn: `আপনি ${matchedStudent.className}-এর উপস্থিতি স্ক্যান করার জন্য অনুমোদিত নন।`,
+        messageEn: `You are not assigned to take attendance for ${matchedStudent.className}.`,
+      };
+    }
+
+    const dedup = evaluateAttendanceParentNotification({
+      student: matchedStudent,
+      schoolId: matchedStudent.schoolId,
+      dateIso: params.dateIso,
+      timeText: params.timeText,
+      mode: params.mode,
+      existingRecords: attendanceDedupRecords,
+    });
+
+    if (dedup.duplicatePrevented) {
+      const msgBn =
+        params.mode === 'entry'
+          ? `${matchedStudent.nameBn}-এর আজকের প্রবেশ (Entry) ইতোমধ্যে রেকর্ড হয়েছে।`
+          : `${matchedStudent.nameBn}-এর আজকের প্রস্থান (Exit) ইতোমধ্যে রেকর্ড হয়েছে।`;
+      const msgEn =
+        params.mode === 'entry'
+          ? `${matchedStudent.nameEn} entry is already recorded today.`
+          : `${matchedStudent.nameEn} exit is already recorded today.`;
+      showToast(b(msgBn, msgEn, lang));
+      return {
+        ok: false,
+        status: 'duplicate',
+        student: matchedStudent,
+        parentNotified: false,
+        messageBn: msgBn,
+        messageEn: msgEn,
+      };
+    }
+
+    setAttendanceDedupRecords(dedup.nextDedupRecords);
+    const historyEntry: StudentAttendanceHistoryEntry = {
+      id: `ah-qr-${Date.now()}-${matchedStudent.id}`,
+      studentId: matchedStudent.id,
+      schoolId: matchedStudent.schoolId,
+      dateIso: params.dateIso,
+      status: 'present',
+      scanTime: params.timeText,
+      source: 'auto_camera',
+      guardianNotified: dedup.shouldNotifyParent,
+    };
+    setKioskScans((prev) => [
+      {
+        id: `k-qr-${Date.now()}`,
+        studentId: matchedStudent.id,
+        studentName: matchedStudent.nameBn,
+        className: matchedStudent.className,
+        roll: matchedStudent.roll,
+        scanTime: params.timeText,
+        type: params.mode,
+        attendanceState: 'present',
+        schoolId: matchedStudent.schoolId,
+        dateIso: params.dateIso,
+        source: 'auto_camera',
+        guardianNotified: dedup.shouldNotifyParent,
+      },
+      ...prev,
+    ]);
+    setAttendanceHistory((prev) => [
+      historyEntry,
+      ...prev.filter((h) => !(h.studentId === matchedStudent.id && h.dateIso === params.dateIso)),
+    ]);
+
+    if (dedup.shouldNotifyParent) {
+      setNotifications((prev) => [
+        {
+          id: `nt-qr-${Date.now()}-${matchedStudent.id}`,
+          roleTarget: 'guardian',
+          schoolId: matchedStudent.schoolId,
+          studentId: matchedStudent.id,
+          category: 'account',
+          priority: 'important',
+          type: 'success',
+          time: 'এইমাত্র',
+          createdAtIso: new Date().toISOString().slice(0, 19),
+          dateLabel: params.dateIso,
+          read: false,
+          targetTab: 'attendance',
+          titleBn:
+            params.mode === 'entry'
+              ? `স্কুলে প্রবেশ নিশ্চিত: ${matchedStudent.nameBn}`
+              : `স্কুল ত্যাগ নিশ্চিত: ${matchedStudent.nameBn}`,
+          titleEn:
+            params.mode === 'entry'
+              ? `School Entry Confirmed: ${matchedStudent.nameEn}`
+              : `School Exit Confirmed: ${matchedStudent.nameEn}`,
+          messageBn: dedup.messageBn ?? '',
+          messageEn: dedup.messageEn ?? '',
+        },
+        ...prev,
+      ]);
+    }
+
+    if (auth.currentUser?.emailVerified) {
+      void syncAttendanceToFirestore(historyEntry);
+    }
+
+    const okMsgBn =
+      params.mode === 'entry'
+        ? `${matchedStudent.nameBn} — প্রবেশ (${params.timeText}) রেকর্ড হয়েছে ও অভিভাবককে জানানো হয়েছে।`
+        : `${matchedStudent.nameBn} — প্রস্থান (${params.timeText}) রেকর্ড হয়েছে ও অভিভাবককে জানানো হয়েছে।`;
+    const okMsgEn =
+      params.mode === 'entry'
+        ? `${matchedStudent.nameEn} entry (${params.timeText}) recorded & parent notified.`
+        : `${matchedStudent.nameEn} exit (${params.timeText}) recorded & parent notified.`;
+    showToast(b(okMsgBn, okMsgEn, lang));
+    return {
+      ok: true,
+      status: 'recorded',
+      student: matchedStudent,
+      parentNotified: dedup.shouldNotifyParent,
+      messageBn: okMsgBn,
+      messageEn: okMsgEn,
+    };
+  };
+
+  const handleCommitPromotionOrRelease = (
+    nextStudents: StudentRecord[],
+    historyEntry: PromotionReleaseHistoryEntry
+  ) => {
+    setStudents(nextStudents);
+    setPromotionHistory((prev) => [historyEntry, ...prev]);
+    appendAuditLog({
+      who: historyEntry.actorName,
+      role: role === 'central_admin' || role === 'school_admin' || role === 'teacher' ? role : 'school_admin',
+      what:
+        historyEntry.actionType === 'promote'
+          ? `শ্রেণি উন্নয়ন (${historyEntry.sourceClassName} → ${historyEntry.targetClassName})`
+          : `শ্রেণি রিলিজ / সমাপ্তি (${historyEntry.sourceClassName})`,
+      targetName: `${historyEntry.studentIds.length} জন শিক্ষার্থী`,
+      schoolId: historyEntry.schoolId,
+      requestId: historyEntry.id,
+      oldValue: `${historyEntry.sourceClassName} (${historyEntry.sourceAcademicYear})`,
+      newValue:
+        historyEntry.actionType === 'promote'
+          ? `${historyEntry.targetClassName} (${historyEntry.targetAcademicYear ?? ''})`
+          : 'Released',
+      reason: historyEntry.note,
+    });
+    showToast(
+      historyEntry.actionType === 'promote'
+        ? b(
+            `${historyEntry.studentIds.length} জন শিক্ষার্থী পরবর্তী শ্রেণিতে উন্নীত হয়েছে।`,
+            `${historyEntry.studentIds.length} student(s) promoted.`,
+            lang
+          )
+        : b(
+            `${historyEntry.studentIds.length} জন শিক্ষার্থী রিলিজড (Released) হিসেবে সংরক্ষিত হয়েছে।`,
+            `${historyEntry.studentIds.length} student(s) released.`,
+            lang
+          )
+    );
+  };
+
+  const currentUserProfileRecord = useMemo<UserProfileRecord | null>(() => {
+    const activeRole = role === 'central_admin' || role === 'school_admin' || role === 'teacher' || role === 'guardian'
+      ? role
+      : 'guardian';
+    if (activeRole === 'central_admin') {
+      const entityId = activeCentralAdmin?.id ?? 'adm-1';
+      const override = extraUserProfiles.find((p) => p.entityId === entityId);
+      if (override) return override;
+      return {
+        entityId,
+        role: 'central_admin',
+        displayName: activeCentralAdmin?.name ?? CENTRAL_ADMIN_CREDENTIALS.displayNameBn,
+        username: activeCentralAdmin?.username ?? 'main-owner',
+        uniqueIdCode: activeCentralAdmin?.uniqueIdCode ?? 'CA-001',
+        gender: activeCentralAdmin?.gender ?? 'Male',
+        email: activeCentralAdmin?.email ?? CENTRAL_ADMIN_CREDENTIALS.email,
+        mobile: activeCentralAdmin?.mobile ?? systemSettings.accountRecoveryPhone,
+        photoUrl: activeCentralAdmin?.photoUrl,
+        verificationStatus: 'verified',
+        lastUpdatedAt: new Date().toISOString(),
+      };
+    }
+    if (activeRole === 'school_admin' && schoolAdminOwnSchool) {
+      const override = extraUserProfiles.find((p) => p.entityId === schoolAdminOwnSchool.id);
+      if (override) return override;
+      return {
+        entityId: schoolAdminOwnSchool.id,
+        role: 'school_admin',
+        displayName: schoolAdminOwnSchool.headTeacher,
+        username: schoolAdminOwnSchool.adminUsername,
+        uniqueIdCode: schoolAdminOwnSchool.uniqueIdCode ?? schoolAdminOwnSchool.code,
+        gender: 'Male',
+        email: schoolAdminOwnSchool.email,
+        mobile: schoolAdminOwnSchool.mobile,
+        photoUrl: schoolAdminOwnSchool.headTeacherPhotoUrl,
+        verificationStatus: schoolAdminOwnSchool.verificationStatus === 'verified' ? 'verified' : 'pending',
+        lastUpdatedAt: new Date().toISOString(),
+      };
+    }
+    if (activeRole === 'teacher' && activeTeacherRecord) {
+      const override = extraUserProfiles.find((p) => p.entityId === activeTeacherRecord.id);
+      if (override) return override;
+      return {
+        entityId: activeTeacherRecord.id,
+        role: 'teacher',
+        displayName: activeTeacherRecord.nameBn,
+        username: activeTeacherRecord.username ?? activeTeacherRecord.teacherCode.toLowerCase(),
+        uniqueIdCode: activeTeacherRecord.uniqueIdCode ?? activeTeacherRecord.teacherCode,
+        gender: activeTeacherRecord.gender === 'Female' ? 'Female' : 'Male',
+        email: activeTeacherRecord.email ?? '',
+        mobile: activeTeacherRecord.mobile,
+        photoUrl: activeTeacherRecord.photoUrl,
+        verificationStatus: activeTeacherRecord.verificationStatus === 'verified' ? 'verified' : 'pending',
+        lastUpdatedAt: new Date().toISOString(),
+      };
+    }
+    if (activeParentRecord) {
+      const override = extraUserProfiles.find((p) => p.entityId === activeParentRecord.id);
+      if (override) return override;
+      return {
+        entityId: activeParentRecord.id,
+        role: 'guardian',
+        displayName: activeParentRecord.name,
+        username: activeParentRecord.username,
+        uniqueIdCode: activeParentRecord.uniqueIdCode,
+        gender: activeParentRecord.gender,
+        email: activeParentRecord.email ?? '',
+        mobile: activeParentRecord.mobile,
+        photoUrl: activeParentRecord.photoUrl,
+        verificationStatus: activeParentRecord.verificationStatus,
+        lastUpdatedAt: activeParentRecord.updatedAt ?? activeParentRecord.createdAt,
+      };
+    }
+    return {
+      entityId: 'guardian-1',
+      role: 'guardian',
+      displayName: guardianProfile.displayName || 'Parent',
+      username: 'parent-user',
+      uniqueIdCode: 'PAR-001',
+      gender: 'Male',
+      email: guardianProfile.email || '',
+      mobile: guardianProfile.phone || '',
+      photoUrl: guardianPhotoUrl,
+      verificationStatus: 'pending',
+      lastUpdatedAt: new Date().toISOString(),
+    };
+  }, [
+    role,
+    activeCentralAdmin,
+    schoolAdminOwnSchool,
+    activeTeacherRecord,
+    activeParentRecord,
+    guardianProfile,
+    guardianPhotoUrl,
+    systemSettings.accountRecoveryPhone,
+    extraUserProfiles,
+  ]);
+
+  const handleSaveUserProfile = (updated: UserProfileRecord) => {
+    setExtraUserProfiles((prev) => [
+      updated,
+      ...prev.filter((p) => p.entityId !== updated.entityId),
+    ]);
+    if (updated.role === 'central_admin') {
+      setAdminAccounts((prev) =>
+        prev.map((a) =>
+          a.id === updated.entityId
+            ? {
+                ...a,
+                name: updated.displayName,
+                username: updated.username,
+                uniqueIdCode: updated.uniqueIdCode,
+                gender: updated.gender,
+                email: updated.email,
+                mobile: updated.mobile,
+                photoUrl: updated.photoUrl,
+              }
+            : a
+        )
+      );
+    } else if (updated.role === 'school_admin') {
+      setSchools((prev) =>
+        prev.map((s) =>
+          s.id === updated.entityId
+            ? {
+                ...s,
+                headTeacher: updated.displayName,
+                adminUsername: updated.username,
+                uniqueIdCode: updated.uniqueIdCode,
+                email: updated.email,
+                mobile: updated.mobile,
+                headTeacherPhotoUrl: updated.photoUrl,
+              }
+            : s
+        )
+      );
+    } else if (updated.role === 'teacher') {
+      setTeachers((prev) =>
+        prev.map((t) =>
+          t.id === updated.entityId
+            ? {
+                ...t,
+                nameBn: updated.displayName,
+                nameEn: updated.displayName,
+                username: updated.username,
+                uniqueIdCode: updated.uniqueIdCode,
+                gender: updated.gender,
+                email: updated.email,
+                mobile: updated.mobile,
+                photoUrl: updated.photoUrl,
+              }
+            : t
+        )
+      );
+    } else if (updated.role === 'guardian') {
+      setGuardianProfile((prev) => ({
+        ...prev,
+        displayName: updated.displayName,
+        email: updated.email,
+        phone: updated.mobile,
+        photoUrl: updated.photoUrl,
+      }));
+      setRegisteredParents((prev) =>
+        prev.map((p) =>
+          p.id === updated.entityId
+            ? {
+                ...p,
+                name: updated.displayName,
+                username: updated.username,
+                uniqueIdCode: updated.uniqueIdCode,
+                gender: updated.gender,
+                email: updated.email,
+                mobile: updated.mobile,
+                photoUrl: updated.photoUrl,
+                verificationStatus: updated.verificationStatus,
+                updatedAt: updated.lastUpdatedAt,
+              }
+            : p
+        )
+      );
+    }
+    setAuthenticatedSession((prev) => {
+      if (!prev) return prev;
+      const nextSession: AuthenticatedSession = {
+        ...prev,
+        displayName: updated.displayName,
+        email: updated.email || prev.email,
+        phone: updated.mobile || prev.phone,
+      };
+      persistPortalSession(nextSession);
+      return nextSession;
+    });
+    showToast(
+      updated.verificationStatus === 'reverification_required'
+        ? b('প্রোফাইল সংরক্ষিত হয়েছে — পুনরায় যাচাই (Re-verification) প্রয়োজন।', 'Profile updated — re-verification required.', lang)
+        : b('প্রোফাইল সফলভাবে হালনাগাদ হয়েছে।', 'Profile updated successfully.', lang)
+    );
+  };
+
   const settingsCenterElement = (
     <SettingsCenterView
       role={role}
@@ -6218,55 +6663,47 @@ export default function App() {
         role === 'central_admin'
           ? activeCentralAdmin?.name ?? CENTRAL_ADMIN_CREDENTIALS.displayNameBn
           : role === 'school_admin'
-            ? schoolAdminOwnSchool.headTeacher
+            ? schoolAdminOwnSchool?.headTeacher ?? 'School Admin'
             : role === 'teacher'
-              ? activeTeacherRecord.nameBn
-              : role === 'student'
-                ? activeStudentRecord?.nameBn ?? 'Student'
-                : guardianProfile.displayName
+              ? activeTeacherRecord?.nameBn ?? 'Teacher'
+              : activeParentRecord?.name || guardianProfile.displayName || 'Parent'
       }
       actorId={
         role === 'central_admin'
           ? activeCentralAdmin?.username ?? 'main-owner'
           : role === 'school_admin'
-            ? schoolAdminOwnSchool.code
+            ? schoolAdminOwnSchool?.code ?? 'SCH'
             : role === 'teacher'
-              ? activeTeacherRecord.teacherCode
-              : role === 'student'
-                ? activeStudentRecord?.permanentId ?? 'STD'
-                : 'GRD-2026-01'
+              ? activeTeacherRecord?.teacherCode ?? 'TCH'
+              : activeParentRecord?.uniqueIdCode ?? 'PAR-001'
       }
       actorEmail={
         authenticatedSession?.email ||
         (role === 'central_admin'
           ? activeCentralAdmin?.email ?? CENTRAL_ADMIN_CREDENTIALS.email
           : role === 'school_admin'
-            ? schoolAdminOwnSchool.email
+            ? schoolAdminOwnSchool?.email ?? ''
             : role === 'teacher'
-              ? activeTeacherRecord.email
-              : guardianProfile.email || systemSettings.accountRecoveryEmail || 'user@psms.gov.bd')
+              ? activeTeacherRecord?.email ?? ''
+              : activeParentRecord?.email || guardianProfile.email || systemSettings.accountRecoveryEmail || 'user@psms.gov.bd')
       }
       actorPhone={
         role === 'central_admin'
           ? activeCentralAdmin?.mobile ?? systemSettings.accountRecoveryPhone
           : role === 'school_admin'
-            ? schoolAdminOwnSchool.mobile
+            ? schoolAdminOwnSchool?.mobile ?? ''
             : role === 'teacher'
-              ? activeTeacherRecord.mobile
-              : role === 'student'
-                ? activeStudentRecord?.guardianMobile ?? systemSettings.accountRecoveryPhone
-                : guardianProfile.phone || systemSettings.accountRecoveryPhone
+              ? activeTeacherRecord?.mobile ?? ''
+              : activeParentRecord?.mobile || guardianProfile.phone || systemSettings.accountRecoveryPhone
       }
       actorAvatarUrl={
         role === 'central_admin'
           ? activeCentralAdmin?.photoUrl
           : role === 'school_admin'
-            ? schoolAdminOwnSchool.headTeacherPhotoUrl
+            ? schoolAdminOwnSchool?.headTeacherPhotoUrl
             : role === 'teacher'
-              ? activeTeacherRecord.photoUrl
-              : role === 'student'
-                ? activeStudentRecord?.photoUrl
-                : guardianPhotoUrl
+              ? activeTeacherRecord?.photoUrl
+              : activeParentRecord?.photoUrl ?? guardianPhotoUrl
       }
       activeSchool={schoolAdminOwnSchool}
       schools={schools}
@@ -6319,7 +6756,7 @@ export default function App() {
                 : adm
             )
           );
-        } else if (role === 'school_admin') {
+        } else if (role === 'school_admin' && schoolAdminOwnSchool) {
           const updatedSchool: SchoolRecord = {
             ...schoolAdminOwnSchool,
             headTeacher: patch.displayName,
@@ -6332,7 +6769,7 @@ export default function App() {
           if (auth.currentUser?.emailVerified) {
             void syncSchoolToFirestore(updatedSchool);
           }
-        } else if (role === 'teacher') {
+        } else if (role === 'teacher' && activeTeacherRecord) {
           const updatedTeacher: TeacherRecord = {
             ...activeTeacherRecord,
             nameBn: patch.displayName,
@@ -6346,19 +6783,6 @@ export default function App() {
           if (auth.currentUser?.emailVerified) {
             void syncTeacherToFirestore(updatedTeacher);
           }
-        } else if (role === 'student' && activeStudentRecord) {
-          const updatedStudent: StudentRecord = {
-            ...activeStudentRecord,
-            nameBn: patch.displayName,
-            nameEn: patch.displayName,
-            guardianMobile: patch.phone,
-          };
-          setStudents((prev) =>
-            prev.map((st) => (st.id === activeStudentRecord.id ? updatedStudent : st))
-          );
-          if (auth.currentUser?.emailVerified) {
-            void syncStudentToFirestore(updatedStudent);
-          }
         } else if (role === 'guardian') {
           setGuardianProfile((prev) => ({
             ...prev,
@@ -6366,6 +6790,15 @@ export default function App() {
             email: patch.email,
             phone: patch.phone,
           }));
+          if (activeParentRecord) {
+            setRegisteredParents((prev) =>
+              prev.map((p) =>
+                p.id === activeParentRecord.id
+                  ? { ...p, name: patch.displayName, email: patch.email, mobile: patch.phone }
+                  : p
+              )
+            );
+          }
         }
         if (auth.currentUser?.emailVerified && !options?.skipCloudUserSync) {
           setRtdbSyncStatus('syncing');
@@ -6381,7 +6814,9 @@ export default function App() {
         }
       }}
       onOpenCoverGallery={() => setCoverGalleryOpen(true)}
-      onOpenBannerCrop={() => openBannerCropEditor(schoolAdminOwnSchool)}
+      onOpenBannerCrop={() => {
+        if (schoolAdminOwnSchool) openBannerCropEditor(schoolAdminOwnSchool);
+      }}
       onOpenAppDownloadAndShare={() => setAppDownloadShareModalOpen(true)}
     />
   );
@@ -6436,7 +6871,6 @@ export default function App() {
                 onSelectChild={(id) => setSelectedChildId(id)}
                 activeSchool={schoolAdminOwnSchool}
                 activeTeacher={activeTeacherRecord}
-                activeStudent={activeStudentRecord}
                 pendingTeacherCount={pendingTeacherCount}
                 onOpenLoginModal={() => {
                   setLoginPresetMode('teacher');
@@ -6455,10 +6889,11 @@ export default function App() {
                 onOpenContactAdmin={() => setContactAdminModalOpen(true)}
                 onOpenAppDownloadAndShare={() => setAppDownloadShareModalOpen(true)}
                 centralAdminPhotoUrl={activeCentralAdmin?.photoUrl}
-                guardianPhotoUrl={guardianPhotoUrl}
+                guardianPhotoUrl={activeParentRecord?.photoUrl ?? guardianPhotoUrl}
                 centralAdminName={activeCentralAdmin?.name}
-                guardianName={guardianProfile.displayName}
+                guardianName={activeParentRecord?.name || guardianProfile.displayName || 'Parent'}
                 onOpenPhotoEditor={() => openProfilePhotoEditorForRole(protectedRole)}
+                onOpenUserProfileManager={() => setUserProfileModalOpen(true)}
                 isSchoolLoginLocked={Boolean(authenticatedSchoolLockId)}
                 onUnlockSchoolLogin={() => {
                   setAuthenticatedSchoolLockId(null);
@@ -6482,7 +6917,6 @@ export default function App() {
                   mobileOpen={mobileSidebarOpen}
                   onCloseMobile={() => setMobileSidebarOpen(false)}
                   activeSchool={schoolAdminOwnSchool}
-                  activeStudent={activeStudentRecord}
                   activeGuardianChild={activeGuardianChild}
                   activeTeacher={activeTeacherRecord}
                   onOpenContactAdmin={() => setContactAdminModalOpen(true)}
@@ -6640,6 +7074,28 @@ export default function App() {
               onEditTeacherPhoto={openTeacherPhotoEditor}
               onEditSchoolCover={openBannerCropEditor}
               settingsCenterElement={settingsCenterElement}
+              masterFramework={masterSubjectFramework}
+              onChangeMasterFramework={setMasterSubjectFramework}
+              schoolSetupConfigs={schoolSetupConfigs}
+              schoolSubjects={schoolSubjects}
+              lockConfigs={subjectLockConfigs}
+              teacherSubjectPermissions={teacherSubjectPermissions}
+              onSaveSchoolSetup={(next) =>
+                setSchoolSetupConfigs((prev) => ({ ...prev, [next.schoolId]: next }))
+              }
+              onChangeSchoolSubjects={setSchoolSubjects}
+              onChangeLockConfigs={setSubjectLockConfigs}
+              onChangeTeacherPermission={(next) =>
+                setTeacherSubjectPermissions((prev) => ({ ...prev, [next.schoolId]: next }))
+              }
+              dailyOps={dailyOpsList}
+              holidays={holidayPlans}
+              teacherLeaves={teacherLeaves}
+              onChangeDailyOps={setDailyOpsList}
+              onChangeHolidays={setHolidayPlans}
+              onChangeTeacherLeaves={setTeacherLeaves}
+              promotionHistory={promotionHistory}
+              onCommitPromotionOrRelease={handleCommitPromotionOrRelease}
               onRtdbUserUpdated={(rtdbUser) => {
                 if (rtdbUser.role === 'central_admin') {
                   setAdminAccounts((prev) =>
@@ -6682,19 +7138,6 @@ export default function App() {
                         : t
                     )
                   );
-                } else if (rtdbUser.role === 'student' && rtdbUser.studentId) {
-                  setStudents((prev) =>
-                    prev.map((st) =>
-                      st.id === rtdbUser.studentId
-                        ? {
-                            ...st,
-                            nameBn: rtdbUser.displayName || st.nameBn,
-                            nameEn: rtdbUser.displayName || st.nameEn,
-                            guardianMobile: rtdbUser.phone || st.guardianMobile,
-                          }
-                        : st
-                    )
-                  );
                 } else if (rtdbUser.role === 'guardian') {
                   setGuardianProfile((prev) => ({
                     ...prev,
@@ -6702,6 +7145,19 @@ export default function App() {
                     email: rtdbUser.email || prev.email,
                     phone: rtdbUser.phone || prev.phone,
                   }));
+                  setRegisteredParents((prev) =>
+                    prev.map((p) =>
+                      (rtdbUser.email && (p.email ?? '').toLowerCase() === rtdbUser.email.toLowerCase()) ||
+                      (rtdbUser.phone && p.mobile === rtdbUser.phone)
+                        ? {
+                            ...p,
+                            name: rtdbUser.displayName || p.name,
+                            email: rtdbUser.email || p.email,
+                            mobile: rtdbUser.phone || p.mobile,
+                          }
+                        : p
+                    )
+                  );
                 }
                 triggerRtdbSyncPulse('synced');
               }}
@@ -6731,7 +7187,9 @@ export default function App() {
               }}
               isSchoolLoginLocked={Boolean(authenticatedSchoolLockId)}
               onOpenCoverGallery={() => setCoverGalleryOpen(true)}
-              onOpenBannerCrop={() => openBannerCropEditor(schoolAdminOwnSchool)}
+              onOpenBannerCrop={() => {
+                if (schoolAdminOwnSchool) openBannerCropEditor(schoolAdminOwnSchool);
+              }}
               onOpenPhotoEditor={() => openProfilePhotoEditorForRole('school_admin')}
               onEditStudentPhoto={openStudentPhotoEditor}
               onEditTeacherPhoto={openTeacherPhotoEditor}
@@ -6873,6 +7331,37 @@ export default function App() {
               onUpdateNoticeImages={handleUpdateNoticeImages}
               rtdbSyncTick={rtdbSyncTick}
               settingsCenterElement={settingsCenterElement}
+              onFinalizeExam={handleFinalizeExam}
+              onPublishExam={handlePublishExam}
+              dailyOps={dailyOpsList}
+              holidays={holidayPlans}
+              teacherLeaves={teacherLeaves}
+              onChangeDailyOps={setDailyOpsList}
+              onChangeHolidays={setHolidayPlans}
+              onChangeTeacherLeaves={setTeacherLeaves}
+              schoolSetup={
+                schoolAdminOwnSchool
+                  ? schoolSetupConfigs[schoolAdminOwnSchool.id] ??
+                    createEmptySchoolSetupConfig(schoolAdminOwnSchool.id)
+                  : createEmptySchoolSetupConfig('')
+              }
+              masterFramework={masterSubjectFramework}
+              schoolSubjects={schoolSubjects}
+              lockConfigs={subjectLockConfigs}
+              teacherPermission={
+                schoolAdminOwnSchool ? teacherSubjectPermissions[schoolAdminOwnSchool.id] : undefined
+              }
+              onSaveSchoolSetup={(next) =>
+                setSchoolSetupConfigs((prev) => ({ ...prev, [next.schoolId]: next }))
+              }
+              onChangeSchoolSubjects={setSchoolSubjects}
+              onChangeLockConfigs={setSubjectLockConfigs}
+              onChangeTeacherPermission={(next) =>
+                setTeacherSubjectPermissions((prev) => ({ ...prev, [next.schoolId]: next }))
+              }
+              promotionHistory={promotionHistory}
+              onCommitPromotionOrRelease={handleCommitPromotionOrRelease}
+              onRecordEntryExitScan={handleRecordEntryExitScan}
             />
           )}
 
@@ -6912,7 +7401,7 @@ export default function App() {
               onRequestSubstitute={(slotId, reason) => {
                 handleUpdateRoutineSlot(slotId, {
                   status: 'sub_requested',
-                  substituteTeacher: `${activeTeacherRecord.nameBn} (${reason})`,
+                  substituteTeacher: `${activeTeacherRecord?.nameBn ?? 'Teacher'} (${reason})`,
                   substituteReason: reason,
                 });
                 showToast(b('বিকল্প শিক্ষকের অনুরোধ প্রধান শিক্ষকের কাছে পাঠানো হয়েছে।', 'Substitute request sent.', lang));
@@ -6980,10 +7469,40 @@ export default function App() {
               onOpenPhotoEditor={() => openProfilePhotoEditorForRole('teacher')}
               rtdbSyncTick={rtdbSyncTick}
               settingsCenterElement={settingsCenterElement}
+              subjects={academicSubjects}
+              dailyOps={dailyOpsList}
+              holidays={holidayPlans}
+              teacherLeaves={teacherLeaves}
+              onChangeDailyOps={setDailyOpsList}
+              onChangeHolidays={setHolidayPlans}
+              onChangeTeacherLeaves={setTeacherLeaves}
+              schoolSetup={
+                teacherScopedSchoolId
+                  ? schoolSetupConfigs[teacherScopedSchoolId] ??
+                    createEmptySchoolSetupConfig(teacherScopedSchoolId)
+                  : undefined
+              }
+              masterFramework={masterSubjectFramework}
+              schoolSubjects={schoolSubjects}
+              lockConfigs={subjectLockConfigs}
+              teacherPermission={
+                teacherScopedSchoolId ? teacherSubjectPermissions[teacherScopedSchoolId] : undefined
+              }
+              onSaveSchoolSetup={(next) =>
+                setSchoolSetupConfigs((prev) => ({ ...prev, [next.schoolId]: next }))
+              }
+              onChangeSchoolSubjects={setSchoolSubjects}
+              onChangeLockConfigs={setSubjectLockConfigs}
+              onChangeTeacherPermission={(next) =>
+                setTeacherSubjectPermissions((prev) => ({ ...prev, [next.schoolId]: next }))
+              }
+              promotionHistory={promotionHistory}
+              onCommitPromotionOrRelease={handleCommitPromotionOrRelease}
+              onRecordEntryExitScan={handleRecordEntryExitScan}
             />
           )}
 
-          {protectedRole === 'guardian' && activeGuardianChild && (
+          {protectedRole === 'guardian' && (
             <GuardianViews
               activeTab={protectedTab}
               onSelectTab={setActiveTab}
@@ -6991,6 +7510,9 @@ export default function App() {
               child={activeGuardianChild}
               allChildren={guardianChildren}
               onSelectChild={(id) => setSelectedChildId(id)}
+              guardianName={activeParentRecord?.name || guardianProfile.displayName || 'Parent'}
+              guardianUsername={activeParentRecord?.username}
+              guardianUniqueId={activeParentRecord?.uniqueIdCode}
               assignments={assignments}
               onToggleAssignmentSubmit={(asgId) =>
                 setAssignments((prev) =>
@@ -7015,20 +7537,27 @@ export default function App() {
               }}
               messages={messages}
               onSendMessage={(text) => {
+                if (!activeGuardianChild) return;
                 setMessages((prev) => [
                   ...prev,
                   {
                     id: `msg-${Date.now()}`,
                     studentId: activeGuardianChild.id,
                     sender: 'guardian',
-                    senderName: 'মোঃ জামাল উদ্দিন (অভিভাবক)',
+                    senderName: `${activeParentRecord?.name || guardianProfile.displayName || 'Parent'} (Parent)`,
                     text,
                     time: 'এইমাত্র',
                   },
                 ]);
               }}
               onLinkChildByCode={handleLinkChildByCode}
-              school={schools.find((s) => s.id === activeGuardianChild.schoolId) ?? schools[0]}
+              school={
+                activeGuardianChild
+                  ? schools.find((s) => s.id === activeGuardianChild.schoolId) ?? schools[0]
+                  : schools[0]
+              }
+              schoolDailyOps={dailyOpsList}
+              holidayPlans={holidayPlans}
               classworks={classworks}
               curriculumUnits={curriculumUnits}
               studyMaterials={studyMaterials}
@@ -7050,49 +7579,9 @@ export default function App() {
               officialDocuments={officialDocuments}
               documentTemplates={documentTemplates}
               teachers={teachers}
-              guardianPhotoUrl={guardianPhotoUrl ?? DEFAULT_PROFILE_AVATARS.guardian}
+              guardianPhotoUrl={activeParentRecord?.photoUrl ?? guardianPhotoUrl ?? DEFAULT_PROFILE_AVATARS.guardian}
               onOpenPhotoEditor={() => openProfilePhotoEditorForRole('guardian')}
-              rtdbSyncTick={rtdbSyncTick}
-              settingsCenterElement={settingsCenterElement}
-            />
-          )}
-
-          {protectedRole === 'student' && activeStudentRecord && (
-            <StudentPortalView
-              activeTab={protectedTab}
-              onSelectTab={setActiveTab}
-              lang={lang}
-              student={activeStudentRecord}
-              school={schools.find((s) => s.id === activeStudentRecord.schoolId) ?? schools[0]}
-              routineSlots={studentRoutineSlots}
-              assignments={assignments}
-              classworks={classworks}
-              studyMaterials={studyMaterials}
-              gradingRules={gradingRules}
-              exams={studentExams}
-              notices={notices}
-              notifications={notifications}
-              notificationPreferences={notificationPreferences}
-              lastLoginIso={lastLoginIso}
-              attendanceHistory={attendanceHistory}
-              onUpdateNotificationPreferences={setNotificationPreferences}
-              onMarkNotificationRead={handleMarkNotificationRead}
-              onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
-              onTogglePinNotification={handleTogglePinNotification}
-              onNavigateFromNotification={handleNavigateFromNotification}
-              onResetLastVisitIso={handleResetLastVisitIso}
-              onMarkNoticeRead={handleMarkNoticeRead}
-              myChangeRequests={activeStudentChangeRequests}
-              dailyLessons={dailyLessons}
-              onToggleStudentLessonStatus={handleToggleStudentLessonStatus}
-              onUpdateAllowedSelfProfile={handleStudentAllowedSelfUpdate}
-              onSubmitImportantChangeRequest={handleSubmitImportantStudentChange}
-              masterRoutines={masterRoutines}
-              examRoutines={examRoutines}
-              officialDocuments={officialDocuments}
-              documentTemplates={documentTemplates}
-              teachers={teachers}
-              onOpenPhotoEditor={() => openProfilePhotoEditorForRole('student')}
+              onOpenUserProfileManager={() => setUserProfileModalOpen(true)}
               rtdbSyncTick={rtdbSyncTick}
               settingsCenterElement={settingsCenterElement}
             />
@@ -7187,10 +7676,9 @@ export default function App() {
           onUnifiedLoginSubmit={handleUnifiedLoginSubmit}
           onChangePasswordSubmit={handleChangePasswordSubmit}
           onForgotPasswordSubmit={handleForgotPasswordSubmit}
-          onDemoQuickLogin={handleDemoQuickLogin}
           onOpenSchoolRegistration={() => setSchoolRegModal({ open: true, mode: 'ONLINE' })}
           onOpenTeacherRegistration={() => setPublicTeacherRegOpen(true)}
-          onOpenStudentRegistration={() => setPublicStudentRegOpen(true)}
+          onOpenParentRegistration={() => setParentRegModalOpen(true)}
           onOpenStatusTracker={() => setStatusTrackerOpen(true)}
           onOpenContactAdmin={() => setContactAdminModalOpen(true)}
           onOpenAppDownloadAndShare={() => setAppDownloadShareModalOpen(true)}
@@ -7270,57 +7758,48 @@ export default function App() {
             onEditStudentPhoto={openStudentPhotoEditor}
           />
 
-          <AddStudentModal
-            open={addStudentOpen}
-            lang={lang}
-            schoolId={schoolAdminOwnSchool.id}
-            schoolNameBn={schoolAdminOwnSchool.nameBn}
-            allowedClasses={
-              getSchoolTypeConfig(schoolAdminOwnSchool.schoolType, schoolAdminOwnSchool.approvedClasses)
-                .defaultClasses
-            }
-            nextSerial={students.length + 50}
-            onClose={() => setAddStudentOpen(false)}
-            onAddStudent={handleAddStudent}
-          />
+          {schoolAdminOwnSchool && (
+            <AddStudentModal
+              open={addStudentOpen}
+              lang={lang}
+              schoolId={schoolAdminOwnSchool.id}
+              schoolNameBn={schoolAdminOwnSchool.nameBn}
+              allowedClasses={
+                getSchoolTypeConfig(schoolAdminOwnSchool.schoolType, schoolAdminOwnSchool.approvedClasses)
+                  .defaultClasses
+              }
+              nextSerial={students.length + 50}
+              onClose={() => setAddStudentOpen(false)}
+              onAddStudent={handleAddStudent}
+            />
+          )}
 
-          <TeacherStudentAdmissionModal
-            open={teacherStudentAdmissionOpen}
-            lang={lang}
-            school={
-              admissionActorRole === 'teacher'
-                ? teacherActiveSchool ?? schoolAdminOwnSchool
-                : schoolAdminOwnSchool
-            }
-            students={students}
-            admittedByTeacherId={admissionActorRole === 'teacher' ? activeTeacherRecord.id : undefined}
-            admittedByTeacherName={
-              admissionActorRole === 'teacher'
-                ? activeTeacherRecord.nameBn
-                : admissionActorRole === 'central_admin'
-                  ? sanitizeActorDisplayForRole(CENTRAL_ADMIN_CREDENTIALS.displayNameBn, 'school_admin')
-                  : schoolAdminOwnSchool.headTeacher
-            }
-            autoActivate={admissionActorRole !== 'teacher'}
-            onClose={() => setTeacherStudentAdmissionOpen(false)}
-            onStudentAdmitted={handleAddStudent}
-          />
+          {(admissionActorRole === 'teacher' ? teacherActiveSchool ?? schoolAdminOwnSchool : schoolAdminOwnSchool) && (
+            <TeacherStudentAdmissionModal
+              open={teacherStudentAdmissionOpen}
+              lang={lang}
+              school={
+                (admissionActorRole === 'teacher'
+                  ? teacherActiveSchool ?? schoolAdminOwnSchool
+                  : schoolAdminOwnSchool)!
+              }
+              students={students}
+              admittedByTeacherId={
+                admissionActorRole === 'teacher' ? activeTeacherRecord?.id : undefined
+              }
+              admittedByTeacherName={
+                admissionActorRole === 'teacher'
+                  ? activeTeacherRecord?.nameBn ?? 'Teacher'
+                  : admissionActorRole === 'central_admin'
+                    ? sanitizeActorDisplayForRole(CENTRAL_ADMIN_CREDENTIALS.displayNameBn, 'school_admin')
+                    : schoolAdminOwnSchool?.headTeacher ?? 'School Admin'
+              }
+              autoActivate={admissionActorRole !== 'teacher'}
+              onClose={() => setTeacherStudentAdmissionOpen(false)}
+              onStudentAdmitted={handleAddStudent}
+            />
+          )}
         </>
-      )}
-
-      {publicStudentRegOpen && (
-        <TeacherStudentAdmissionModal
-          open={publicStudentRegOpen}
-          lang={lang}
-          school={schools[0]}
-          schools={schools}
-          allowSchoolSelection={true}
-          students={students}
-          admittedByTeacherName={b('অনলাইন শিক্ষার্থী আবেদন', 'Online Student Application', lang)}
-          autoActivate={false}
-          onClose={() => setPublicStudentRegOpen(false)}
-          onStudentAdmitted={handleAddStudent}
-        />
       )}
 
       <SchoolRegistrationModal
@@ -7380,25 +7859,21 @@ export default function App() {
           landingHubOpen
             ? ''
             : role === 'school_admin'
-              ? schoolAdminOwnSchool.headTeacher
+              ? schoolAdminOwnSchool?.headTeacher ?? 'School Admin'
               : role === 'teacher'
-                ? activeTeacherRecord.nameBn
-                : role === 'student'
-                  ? activeStudentRecord?.nameBn ?? ''
-                  : role === 'guardian'
-                    ? 'মোঃ জামাল উদ্দিন (অভিভাবক)'
-                    : 'Central Support'
+                ? activeTeacherRecord?.nameBn ?? 'Teacher'
+                : role === 'guardian'
+                  ? activeParentRecord?.name || guardianProfile.displayName || 'Parent'
+                  : 'Central Support'
         }
         schoolId={
           role === 'school_admin'
-            ? schoolAdminOwnSchool.id
+            ? schoolAdminOwnSchool?.id
             : role === 'teacher'
               ? teacherScopedSchoolId
-              : role === 'student'
-                ? activeStudentRecord?.schoolId
-                : role === 'guardian'
-                  ? activeGuardianChild?.schoolId
-                  : undefined
+              : role === 'guardian'
+                ? activeGuardianChild?.schoolId
+                : undefined
         }
         onClose={() => setContactAdminModalOpen(false)}
         onNavigateToNotices={() => {
@@ -7456,9 +7931,11 @@ export default function App() {
         students={students}
         schools={schools}
         teachers={teachers}
+        registeredParents={registeredParents}
         initialMode={loginPresetMode}
         onClose={() => setLoginModalOpen(false)}
         onOpenTeacherRegistration={() => setPublicTeacherRegOpen(true)}
+        onOpenParentRegistration={() => setParentRegModalOpen(true)}
         onGoogleSignIn={handleGoogleSignIn}
         googleSigningIn={googleSigningIn}
         onSuperAdminFirebaseSignIn={handleSuperAdminFirebaseSignIn}
@@ -7475,12 +7952,12 @@ export default function App() {
           }
           const resolvedStudentId = studentId ?? extra?.linkedStudentIds?.[0];
           const resolvedTeacherId = extra?.teacherId;
-          if (resolvedStudentId) {
-            if (targetRole === 'guardian') {
-              setSelectedChildId(resolvedStudentId);
-            } else {
-              setActiveStudentPortalId(resolvedStudentId);
-            }
+          const resolvedParentId = extra?.parentId;
+          if (resolvedParentId) {
+            setActiveParentId(resolvedParentId);
+          }
+          if (resolvedStudentId && targetRole === 'guardian') {
+            setSelectedChildId(resolvedStudentId);
           }
           if (targetRole === 'teacher' && resolvedTeacherId) {
             setActiveTeacherPortalId(resolvedTeacherId);
@@ -7493,6 +7970,9 @@ export default function App() {
             setAuthenticatedSchoolLockId(null);
           }
 
+          const matchedParent = resolvedParentId
+            ? registeredParents.find((p) => p.id === resolvedParentId)
+            : undefined;
           const displayName =
             targetRole === 'central_admin'
               ? CENTRAL_ADMIN_CREDENTIALS.displayNameEn
@@ -7500,26 +7980,22 @@ export default function App() {
                 ? schools.find((s) => s.id === schoolId)?.headTeacher || 'School Admin'
                 : targetRole === 'teacher'
                   ? teachers.find((t) => t.id === resolvedTeacherId)?.nameEn || 'Teacher'
-                  : targetRole === 'student'
-                    ? students.find((s) => s.id === resolvedStudentId)?.nameEn || 'Student'
-                    : 'Guardian';
+                  : matchedParent?.name || 'Parent';
 
           const nextSession: AuthenticatedSession = {
             uid:
+              resolvedParentId ||
               resolvedTeacherId ||
               resolvedStudentId ||
               schoolId ||
               extra?.guardianMobile ||
               `portal-${targetRole}`,
-            role: targetRole,
+            role: targetRole === 'student' ? 'guardian' : targetRole,
             displayName,
             provider: 'institutional_portal',
-            schoolId:
-              schoolId ||
-              (targetRole === 'student'
-                ? students.find((s) => s.id === resolvedStudentId)?.schoolId
-                : undefined),
+            schoolId,
             teacherId: resolvedTeacherId,
+            parentId: resolvedParentId,
             studentId: resolvedStudentId,
             guardianMobile: extra?.guardianMobile,
             signedInAtIso: new Date().toISOString(),
@@ -7530,22 +8006,67 @@ export default function App() {
         }}
       />
 
+      <ParentRegistrationModal
+        open={parentRegModalOpen}
+        onClose={() => setParentRegModalOpen(false)}
+        lang={lang}
+        schools={schools}
+        teachers={teachers}
+        admins={adminAccounts}
+        students={students}
+        existingParents={registeredParents}
+        onRegistered={(parent, updatedStudents, autoLogin) => {
+          setRegisteredParents((prev) => [parent, ...prev]);
+          setStudents(updatedStudents);
+          showToast(b('Parent অ্যাকাউন্ট সফলভাবে নিবন্ধিত হয়েছে!', 'Parent account registered successfully!', lang));
+          if (autoLogin) {
+            completePortalLoginSession({
+              role: 'guardian',
+              displayName: parent.name,
+              parentId: parent.id,
+              guardianMobile: parent.mobile,
+              studentId: parent.linkedChildIds[0],
+              linkedStudentIds: parent.linkedChildIds,
+            });
+          }
+        }}
+      />
+
+      {currentUserProfileRecord && (
+        <UserProfileManagerModal
+          open={userProfileModalOpen}
+          onClose={() => setUserProfileModalOpen(false)}
+          lang={lang}
+          currentRole={protectedRole ?? role}
+          currentProfile={currentUserProfileRecord}
+          admins={adminAccounts}
+          schools={schools}
+          teachers={teachers}
+          parents={registeredParents}
+          students={students}
+          extraProfiles={extraUserProfiles}
+          onSaveProfile={handleSaveUserProfile}
+        />
+      )}
+
       {!isProtectedBlocked && (
         <>
-          <CoverGalleryModal
-            isOpen={coverGalleryOpen}
-            currentCoverUrl={schoolAdminOwnSchool.coverImageUrl}
-            schoolNameBn={schoolAdminOwnSchool.nameBn}
-            onSelectCover={(url) => handleUpdateSchoolCover(schoolAdminOwnSchool.id, url)}
-            onOpenCustomCrop={() => {
-              setCoverGalleryOpen(false);
-              openBannerCropEditor(schoolAdminOwnSchool);
-            }}
-            onResetDefault={() =>
-              handleUpdateSchoolCover(schoolAdminOwnSchool.id, RECOMMENDED_SCHOOL_COVERS[0].url)
-            }
-            onClose={() => setCoverGalleryOpen(false)}
-          />
+          {schoolAdminOwnSchool && (
+            <CoverGalleryModal
+              isOpen={coverGalleryOpen}
+              currentCoverUrl={schoolAdminOwnSchool.coverImageUrl}
+              schoolNameBn={schoolAdminOwnSchool.nameBn}
+              onSelectCover={(url) => handleUpdateSchoolCover(schoolAdminOwnSchool.id, url)}
+              onOpenCustomCrop={() => {
+                setCoverGalleryOpen(false);
+                openBannerCropEditor(schoolAdminOwnSchool);
+              }}
+              onResetDefault={() =>
+                handleUpdateSchoolCover(schoolAdminOwnSchool.id, RECOMMENDED_SCHOOL_COVERS[0].url)
+              }
+              onClose={() => setCoverGalleryOpen(false)}
+            />
+          )}
 
           {cropModalState && (
             <ImageCropModal

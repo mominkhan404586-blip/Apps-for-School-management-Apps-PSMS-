@@ -739,7 +739,11 @@ export interface ExamRecord {
   className: string;
   section?: string;
   dateRange: string;
-  status: 'scheduled' | 'marks_entry' | 'published' | 'held';
+  status: 'draft' | 'finalized' | 'scheduled' | 'marks_entry' | 'published' | 'held';
+  finalizedAt?: string;
+  finalizedBy?: string;
+  publishedAt?: string;
+  previousExamId?: string;
   examCategory?: ExamCategoryType;
   isCentralControlled?: boolean;
   centralApproved?: boolean;
@@ -1733,6 +1737,7 @@ export interface ClassStructureConfig {
 
 export interface SchoolSetupConfig {
   schoolId: string;
+  academicYear?: string;
   schoolType: SchoolSetupType | null;
   schoolTypeLocked: boolean;
   selectedClasses: string[];

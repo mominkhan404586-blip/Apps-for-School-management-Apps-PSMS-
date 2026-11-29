@@ -210,10 +210,10 @@ export const SchoolOperationsLeavePanel: React.FC<SchoolOperationsLeavePanelProp
                 id: `hol-${Date.now()}`,
                 schoolId,
                 nameBn: holidayNameBn.trim(),
+                holidayType: 'Other',
                 startDateTime: holidayStart,
                 endDateTime: holidayEnd,
-                note: holidayNote.trim() || undefined,
-                autoResume: true,
+                description: holidayNote.trim() || holidayNameBn.trim(),
                 createdBy: actorName,
                 createdAt: nowIso,
               };

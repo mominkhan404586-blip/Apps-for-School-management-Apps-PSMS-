@@ -10,6 +10,7 @@ import {
   canTeacherPublishDailyLesson,
   computeAcademicReportsBundle,
   computeClassworkStats,
+  computeComprehensiveResultViews,
   computeResultCompletionProgress,
   computeStudentAcademicProgress,
   computeSubjectAndOverallPositions,
@@ -17,9 +18,11 @@ import {
   computeTeacherPerformanceMetrics,
   computeTeacherWorkload,
   filterDailyLessonsForRole,
+  finalizeExamResult,
   getAllowedSecondaryActions,
   grantSubstitutePermission,
   publishAllEligibleSchoolsResults,
+  publishExamAfterFinalize,
   restoreCancelledClassSlot,
   reviewSubstitutePermission,
   startClassSessionOnSlot,
@@ -296,4 +299,145 @@ test('Academic Delete Policy prohibits deleting protected records and Global Sea
   assert.ok(searchRes.length > 0);
   assert.ok(searchRes.some((r) => r.category === 'lesson' || r.category === 'teacher_assignment'));
 });
+
+test('Draft -> Finalize -> Publish workflow enforces completion and confirmation order', () => {
+  const gpsSchool = INITIAL_SCHOOLS.find((s) => s.id === 'GPS-1042')!;
+  const tanjinaTeacher = INITIAL_TEACHERS.find((t) => t.id === 'tch-4')!;
+  const draftExam = { ...INITIAL_EXAMS[0], status: 'draft' as const };
+
+  // Cannot publish directly from draft
+  const pubFromDraft = publishExamAfterFinalize(draftExam, gpsSchool, INITIAL_RESULT_SUBMISSIONS, '2026-11-29');
+  assert.equal(pubFromDraft.allowed, false);
+
+  // Cannot finalize while Science marks submission is pending
+  const finIncomplete = finalizeExamResult(draftExam, INITIAL_RESULT_SUBMISSIONS, gpsSchool, 'Head Teacher', '2026-11-29');
+  assert.equal(finIncomplete.allowed, false);
+
+  // Complete remaining Science submission
+  const { submissions: allDone } = submitSubjectResultMarks(
+    INITIAL_RESULT_SUBMISSIONS,
+    tanjinaTeacher,
+    INITIAL_TEACHER_ASSIGNMENTS,
+    draftExam,
+    'Class 4',
+    'বিজ্ঞান',
+    'Science',
+    '2026-11-29'
+  );
+
+  const finDone = finalizeExamResult(draftExam, allDone, gpsSchool, 'Head Teacher', '2026-11-29');
+  assert.equal(finDone.allowed, true);
+  assert.equal(finDone.exam.status, 'finalized');
+  assert.equal(finDone.exam.finalizedBy, 'Head Teacher');
+
+  const pubDone = publishExamAfterFinalize(finDone.exam, gpsSchool, allDone, '2026-11-29');
+  assert.equal(pubDone.allowed, true);
+  assert.equal(pubDone.exam.status, 'published');
+});
+
+test('computeComprehensiveResultViews generates all 5 result modes with gender pass stats and previousRank -> currentRank', () => {
+  const rahim = INITIAL_STUDENTS.find((s) => s.id === 'stu-rahim')!;
+  const tasnim = INITIAL_STUDENTS.find((s) => s.id === 'stu-tasnim')!;
+  const publishedExam = INITIAL_EXAMS[0];
+
+  // Previous exam where rahim was rank 1 and tasnim was rank 2
+  const prevExam = {
+    ...publishedExam,
+    id: 'exam-prev-1',
+    entries: publishedExam.entries.map((e) => ({
+      ...e,
+      written: e.studentId === rahim.id ? 78 : 55,
+      mcq: 0,
+      oral: 10,
+      continuous: 10,
+    })),
+  };
+
+  // Add a Class 2 failed student (female) + passed student (male) to test multi-class & gender pass counts
+  const extraEntries = [
+    ...publishedExam.entries,
+    {
+      studentId: 'stu-karim',
+      studentName: 'মোঃ করিম উদ্দিন',
+      roll: 1,
+      className: 'Class 2',
+      subjectBn: 'বাংলা',
+      subjectEn: 'Bangla',
+      written: 65,
+      oral: 8,
+      continuous: 8,
+      fullMarks: 100,
+      passMarks: 33,
+    },
+    {
+      studentId: 'stu-nabila-c2',
+      studentName: 'নাবিলা ইসলাম',
+      roll: 2,
+      className: 'Class 2',
+      subjectBn: 'বাংলা',
+      subjectEn: 'Bangla',
+      written: 12,
+      oral: 5,
+      continuous: 5,
+      fullMarks: 100,
+      passMarks: 33,
+    },
+  ];
+  const extraStudents = [
+    ...INITIAL_STUDENTS,
+    {
+      ...tasnim,
+      id: 'stu-nabila-c2',
+      nameBn: 'নাবিলা ইসলাম',
+      nameEn: 'Nabila Islam',
+      className: 'Class 2',
+      roll: 2,
+      gender: 'Female' as const,
+    },
+  ];
+
+  const multiClassExam = { ...publishedExam, entries: extraEntries };
+  const bundle = computeComprehensiveResultViews(multiClassExam, extraStudents, undefined, prevExam);
+
+  // Mode 1: Summary Class
+  const c4Summary = bundle.summaryByClass.find((c) => c.className === 'Class 4')!;
+  assert.equal(c4Summary.totalStudents, 2);
+  assert.equal(c4Summary.passedCount, 2);
+  assert.equal(c4Summary.passPct, 100);
+  assert.ok(c4Summary.highestMarks >= c4Summary.lowestMarks);
+
+  // Mode 2: Detailed Class with previousRank -> currentRank
+  const c4Detailed = bundle.detailedByClass.find((c) => c.className === 'Class 4')!;
+  const rahimDetailed = c4Detailed.rows.find((r) => r.studentId === rahim.id)!;
+  const tasnimDetailed = c4Detailed.rows.find((r) => r.studentId === tasnim.id)!;
+  assert.equal(rahimDetailed.previousRank, 1);
+  assert.equal(rahimDetailed.currentRank, 2);
+  assert.equal(tasnimDetailed.previousRank, 2);
+  assert.equal(tasnimDetailed.currentRank, 1);
+  assert.equal(rahimDetailed.subjectResults.length, 4);
+
+  // Mode 3: Own Result (only when published)
+  const ownTasnim = bundle.getOwnResult(tasnim)!;
+  assert.equal(ownTasnim.isPublished, true);
+  assert.equal(ownTasnim.currentRank, 1);
+  assert.equal(ownTasnim.previousRank, 2);
+  const draftBundle = computeComprehensiveResultViews({ ...multiClassExam, status: 'draft' }, extraStudents);
+  assert.equal(draftBundle.getOwnResult(tasnim)?.isPublished, false);
+
+  // Mode 4: Class-wise breakdown with Boys/Girls pass disaggregation
+  const c2Stats = bundle.classWiseBreakdown.find((c) => c.className === 'Class 2')!;
+  assert.equal(c2Stats.boysCount, 1);
+  assert.equal(c2Stats.boysPassed, 1);
+  assert.equal(c2Stats.girlsCount, 1);
+  assert.equal(c2Stats.girlsPassed, 0);
+  assert.equal(c2Stats.passPct, 50);
+
+  // Mode 5: Whole Institution summary
+  assert.equal(bundle.wholeInstitution.classes.length, 2);
+  assert.equal(bundle.wholeInstitution.totalStudents, 4);
+  assert.equal(bundle.wholeInstitution.totalPassed, 3);
+  assert.equal(bundle.wholeInstitution.highestScoringClass, 'Class 4');
+  assert.equal(bundle.wholeInstitution.topMeritList.length, 4);
+});
+
 

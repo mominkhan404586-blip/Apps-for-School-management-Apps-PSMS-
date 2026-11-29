@@ -101,6 +101,7 @@ import { SchoolOperationsLeavePanel } from './SchoolOperationsLeavePanel';
 import { SchoolClassSubjectWorkspace } from './SchoolClassSubjectWorkspace';
 import { ClassPromotionReleasePanel } from './ClassPromotionReleasePanel';
 import { StudentAttendanceQr } from './StudentAttendanceQr';
+import { ComprehensiveResultsView } from './ComprehensiveResultsView';
 
 interface TeacherAcademicWorkspaceProps {
   activeTab: string;
@@ -438,9 +439,8 @@ export const TeacherAcademicWorkspace: React.FC<TeacherAcademicWorkspaceProps> =
         mobile: '',
         email: '',
         status: 'pending',
-        joinDate: todayIso,
+        joiningDate: todayIso,
         qualification: '',
-        attendanceScore: 0,
         performanceScore: 0,
       },
     [teacher, scopedSchoolId, todayIso]
@@ -981,6 +981,15 @@ export const TeacherAcademicWorkspace: React.FC<TeacherAcademicWorkspaceProps> =
           onUpdateAssignedMark={onUpdateAssignedMark}
           onSubmitSubjectMarks={onSubmitSubjectMarks ?? (() => {})}
           onRequestResultCorrection={onRequestResultCorrection ?? (() => {})}
+        />
+        <ComprehensiveResultsView
+          lang={lang}
+          role="teacher"
+          school={activeSchool}
+          exams={exams}
+          students={students}
+          gradingRules={gradingRules}
+          subjectSubmissions={subjectSubmissions}
         />
       </div>
     );

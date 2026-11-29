@@ -64,7 +64,7 @@ export function computeStudentMeritList(entries: ExamMarkEntry[]): StudentMeritS
     let anyFailed = false;
 
     for (const item of group.items) {
-      const sum = item.written + item.oral + item.continuous;
+      const sum = item.written + (item.mcq ?? 0) + item.oral + item.continuous;
       const grade = calculateBDGradeAndGPA(sum, item.fullMarks, item.passMarks);
       totalObtained += grade.totalObtained;
       totalFull += item.fullMarks;

@@ -193,7 +193,7 @@ export const StudentQrIdCardPanel: React.FC<StudentQrIdCardPanelProps> = ({
                 <div>
                   <div className="text-base font-bold">{school?.nameBn ?? student.schoolNameBn}</div>
                   <div className="text-xs text-slate-600">
-                    {school?.nameEn ?? student.schoolNameEn ?? ''} · Code: {school?.code ?? student.schoolId}
+                    {school?.nameEn ?? student.schoolNameBn ?? ''} · Code: {school?.code ?? student.schoolId}
                   </div>
                 </div>
                 <div className="text-right text-xs font-mono text-slate-600">
@@ -226,7 +226,7 @@ export const StudentQrIdCardPanel: React.FC<StudentQrIdCardPanelProps> = ({
                     <div>Blood: <strong className="text-red-700">{student.bloodGroup}</strong></div>
                   </div>
                   <div className="text-[10px] text-slate-600">
-                    Parent: {student.guardianName} ({student.guardianPhone})
+                    Parent: {student.fatherName || student.motherName} ({student.guardianMobile})
                   </div>
                 </div>
               </div>

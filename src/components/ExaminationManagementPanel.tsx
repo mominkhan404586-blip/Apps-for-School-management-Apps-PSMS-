@@ -102,18 +102,19 @@ export const ExaminationManagementPanel: React.FC<ExaminationManagementPanelProp
   const [section, setSection] = useState('ক (A)');
   const availableSubjects = useMemo(() => {
     const resolvedYear = academicYear ?? String(new Date().getFullYear());
-    const fromRegistry = getActiveSubjectsForDropdown(
-      schoolSubjects.filter((s) => !schoolId || s.schoolId === schoolId),
-      resolvedYear,
-      className
-    );
+    const fromRegistry = getActiveSubjectsForDropdown({
+      schoolSubjects,
+      schoolId: schoolId || '',
+      academicYear: resolvedYear,
+      className,
+    });
     if (fromRegistry.length > 0) {
-      return fromRegistry.map((s) => ({ code: s.subjectCode, nameBn: s.nameBn, nameEn: s.nameEn }));
+      return fromRegistry.map((s) => ({ code: s.code, nameBn: s.nameBn, nameEn: s.nameEn }));
     }
     if (subjects.length > 0) {
       return subjects.map((s) => ({ code: s.code, nameBn: s.nameBn, nameEn: s.nameEn }));
     }
-    return masterFramework.map((s) => ({ code: s.subjectCode, nameBn: s.nameBn, nameEn: s.nameEn }));
+    return masterFramework.map((s) => ({ code: s.code, nameBn: s.nameBn, nameEn: s.nameEn }));
   }, [schoolSubjects, schoolId, academicYear, className, subjects, masterFramework]);
 
   const [subjectEn, setSubjectEn] = useState('');

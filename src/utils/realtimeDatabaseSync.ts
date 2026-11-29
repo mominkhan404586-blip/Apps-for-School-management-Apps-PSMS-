@@ -446,7 +446,7 @@ const UR = `${U}.child('role').val()`;
 const US = `${U}.child('schoolId').val()`;
 const S_MEM = `${ACT}&&${US}==$schoolId`;
 const S_STAFF = `(${UR}=='school_admin'||${UR}=='teacher')`;
-const S_FAM = `(${UR}=='student'||${UR}=='guardian')`;
+const S_FAM = `${UR}=='guardian'`;
 const KEEP_SCH = `data.child('schoolId').val()==newData.child('schoolId').val()`;
 const KEEP_TCH = `data.child('teacherId').val()==newData.child('teacherId').val()`;
 const KEEP_STU = `data.child('studentId').val()==newData.child('studentId').val()`;
@@ -481,7 +481,7 @@ export const REALTIME_DATABASE_RULES_OBJECT = {
       $uid: {
         '.read': v(`auth.uid==$uid||(${ACT}&&${UR}=='school_admin'&&data.child('schoolId').val()==${US})`),
         '.write': v(
-          `${SA}||(newData.exists()&&((${ACT}&&${UR}=='school_admin'&&(!data.exists()||data.child('schoolId').val()==${US})&&newData.child('schoolId').val()==${US}&&(newData.child('role').val()=='teacher'||newData.child('role').val()=='student'||newData.child('role').val()=='guardian'))||(auth.uid==$uid&&((!data.exists()&&newData.child('role').val()=='pending'&&newData.child('status').val()=='pending')||(data.exists()&&newData.child('role').val()==data.child('role').val()&&newData.child('status').val()==data.child('status').val()&&${KEEP_SCH}&&${KEEP_TCH}&&${KEEP_STU})))))`
+          `${SA}||(newData.exists()&&((${ACT}&&${UR}=='school_admin'&&(!data.exists()||data.child('schoolId').val()==${US})&&newData.child('schoolId').val()==${US}&&(newData.child('role').val()=='teacher'||newData.child('role').val()=='guardian'))||(auth.uid==$uid&&((!data.exists()&&newData.child('role').val()=='pending'&&newData.child('status').val()=='pending')||(data.exists()&&newData.child('role').val()==data.child('role').val()&&newData.child('status').val()==data.child('status').val()&&${KEEP_SCH}&&${KEEP_TCH}&&${KEEP_STU})))))`
         ),
         '.validate': "newData.hasChildren(['uid','email','displayName','role','status','updatedAt'])",
         uid: { '.validate': 'newData.isString()&&newData.val()==$uid' },
@@ -491,7 +491,7 @@ export const REALTIME_DATABASE_RULES_OBJECT = {
         recoveryEmail: { '.validate': `newData.isString()&&(newData.val()==''||(newData.val().length<=254&&newData.val().matches(${EMAIL_RX})))` },
         recoveryPhone: { '.validate': `newData.isString()&&(newData.val()==''||newData.val().matches(${PHONE_RX}))` },
         role: {
-          '.validate': "newData.val()=='central_admin'||newData.val()=='school_admin'||newData.val()=='teacher'||newData.val()=='guardian'||newData.val()=='student'||newData.val()=='pending'",
+          '.validate': "newData.val()=='central_admin'||newData.val()=='school_admin'||newData.val()=='teacher'||newData.val()=='guardian'||newData.val()=='pending'",
         },
         status: {
           '.validate': "newData.val()=='active'||newData.val()=='pending'||newData.val()=='suspended'||newData.val()=='rejected'||newData.val()=='deactivated'",
@@ -537,7 +537,7 @@ export const REALTIME_DATABASE_RULES_OBJECT = {
           '.read': v(`${S_MEM}&&${S_STAFF}`),
           $studentId: {
             '.read': v(`${S_MEM}&&${S_FAM}&&${U}.child('studentId').val()==$studentId`),
-            '.write': v(`${S_MEM}&&(${S_STAFF}||(${S_FAM}&&${U}.child('studentId').val()==$studentId&&data.exists()&&newData.child('status').val()==data.child('status').val()))`),
+            '.write': v(`${S_MEM}&&${S_STAFF}`),
             '.validate': "newData.hasChildren(['studentId','schoolId','nameBn','status','updatedAt'])",
             studentId: { '.validate': 'newData.val()==$studentId' },
             schoolId: { '.validate': 'newData.val()==$schoolId' },

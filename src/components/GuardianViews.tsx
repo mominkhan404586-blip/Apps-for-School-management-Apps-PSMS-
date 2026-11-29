@@ -70,6 +70,7 @@ import { ExamRoutineSystem } from './ExamRoutineSystem';
 import { OfficialDocumentSystem } from './OfficialDocumentSystem';
 import { SchoolCoverBanner } from './SchoolCoverBanner';
 import { StudentQrIdCardPanel } from './StudentQrIdCardPanel';
+import { ComprehensiveResultsView } from './ComprehensiveResultsView';
 import { useSyncEffect } from '../hooks/useSyncEffect';
 
 interface GuardianViewsProps {
@@ -260,7 +261,7 @@ export const GuardianViews: React.FC<GuardianViewsProps> = ({
     }
     if (publishedExam) {
       return {
-        dateLabel: publishedExam.date || '—',
+        dateLabel: publishedExam.examDate || publishedExam.dateRange || '—',
         title: b(publishedExam.titleBn, publishedExam.titleEn, lang),
       };
     }
@@ -420,15 +421,13 @@ export const GuardianViews: React.FC<GuardianViewsProps> = ({
     const presentCount = childAttendanceHistory.filter((h) => h.status === 'present').length;
     const absentCount = childAttendanceHistory.filter((h) => h.status === 'absent').length;
     const lateCount = childAttendanceHistory.filter((h) => h.status === 'late').length;
-    const leaveCount = childAttendanceHistory.filter((h) => h.status === 'leave').length;
-    if (presentCount + absentCount + lateCount + leaveCount === 0) {
+    if (presentCount + absentCount + lateCount === 0) {
       return [];
     }
     return [
       { label: 'Present', value: presentCount, color: '#059669' },
       { label: 'Absent', value: absentCount, color: '#DC2626' },
       { label: 'Late', value: lateCount, color: '#D97706' },
-      { label: 'Leave', value: leaveCount, color: '#2563EB' },
     ];
   })();
 
@@ -1005,7 +1004,6 @@ export const GuardianViews: React.FC<GuardianViewsProps> = ({
               lang={lang}
               student={child}
               school={school}
-              attendanceHistory={childAttendanceHistory}
             />
           </div>
 
@@ -1391,6 +1389,15 @@ export const GuardianViews: React.FC<GuardianViewsProps> = ({
                   {b('মার্কশিট দেখুন', 'View Marksheet', lang)}
                 </button>
               </div>
+              <ComprehensiveResultsView
+                lang={lang}
+                role="guardian"
+                school={school}
+                exams={exams}
+                students={[child]}
+                gradingRules={gradingRules}
+                lockedStudent={child}
+              />
               {school && (
                 <AcademicCertificatesDocsPanel
                   lang={lang}

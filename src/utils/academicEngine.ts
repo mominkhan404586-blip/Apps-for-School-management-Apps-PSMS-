@@ -1327,3 +1327,541 @@ export function buildGlobalAcademicSearchResults(
   return results.slice(0, 12);
 }
 
+// === 6. Result Workflow (Draft -> Finalize -> Publish) & 5 Result Viewing Modes ===
+
+export function finalizeExamResult(
+  exam: ExamRecord,
+  submissions: SubjectResultSubmission[],
+  school: SchoolRecord | undefined,
+  actorName: string,
+  timestamp: string
+): { allowed: boolean; exam: ExamRecord; reasonBn: string; reasonEn: string } {
+  if (exam.entries.length === 0) {
+    return {
+      allowed: false,
+      exam,
+      reasonBn: 'কোনো শিক্ষার্থীর নম্বর এন্ট্রি না থাকায় ফলাফল চূড়ান্ত (Finalize) করা যাচ্ছে না।',
+      reasonEn: 'Cannot finalize exam with zero mark entries.',
+    };
+  }
+  const schoolId = school?.id ?? exam.schoolId ?? '';
+  if (schoolId) {
+    const progress = computeResultCompletionProgress(submissions, schoolId, exam.id);
+    if (progress.totalCount > 0 && !progress.allCompleted) {
+      return {
+        allowed: false,
+        exam,
+        reasonBn: `সকল বিষয়ের নম্বর জমা না হওয়া পর্যন্ত চূড়ান্ত (Finalize) করা যাবে না (${progress.completedCount}/${progress.totalCount})।`,
+        reasonEn: `All subject submissions must be completed before finalizing (${progress.completedCount}/${progress.totalCount}).`,
+      };
+    }
+  }
+  return {
+    allowed: true,
+    exam: {
+      ...exam,
+      status: 'finalized',
+      finalizedAt: timestamp,
+      finalizedBy: actorName,
+    },
+    reasonBn: 'ফলাফল সফলভাবে চূড়ান্ত (Finalized) হয়েছে। এখন প্রকাশ (Publish) করতে পারবেন।',
+    reasonEn: 'Exam result finalized and locked. Ready for publication.',
+  };
+}
+
+export function publishExamAfterFinalize(
+  exam: ExamRecord,
+  school: SchoolRecord | undefined,
+  submissions: SubjectResultSubmission[],
+  timestamp: string
+): { allowed: boolean; exam: ExamRecord; reasonBn: string; reasonEn: string } {
+  if (exam.status !== 'finalized' && exam.status !== 'held') {
+    return {
+      allowed: false,
+      exam,
+      reasonBn: 'প্রকাশ করার আগে ফলাফল অবশ্যই চূড়ান্ত (Finalize) করতে হবে।',
+      reasonEn: 'Exam result must be finalized before publishing.',
+    };
+  }
+  if (school) {
+    const check = canSchoolPublishResult(school, exam, submissions);
+    if (!check.allowed) {
+      return {
+        allowed: false,
+        exam,
+        reasonBn: check.reasonBn,
+        reasonEn: check.reasonEn,
+      };
+    }
+  }
+  return {
+    allowed: true,
+    exam: {
+      ...exam,
+      status: 'published',
+      publishedAt: timestamp,
+    },
+    reasonBn: 'ফলাফল সফলভাবে প্রকাশিত হয়েছে।',
+    reasonEn: 'Exam result published successfully.',
+  };
+}
+
+export interface ComprehensiveStudentSummaryRow {
+  studentId: string;
+  studentName: string;
+  roll: number;
+  section: string;
+  gender: 'Male' | 'Female';
+  className: string;
+  totalObtained: number;
+  totalFull: number;
+  avgPct: number;
+  letterGrade: string;
+  gpa: number;
+  rank: number;
+  previousRank: number | null;
+  passed: boolean;
+}
+
+export interface ComprehensiveClassSummaryReport {
+  className: string;
+  totalStudents: number;
+  passedCount: number;
+  failedCount: number;
+  passPct: number;
+  failPct: number;
+  highestMarks: number;
+  lowestMarks: number;
+  rows: ComprehensiveStudentSummaryRow[];
+}
+
+export interface ComprehensiveDetailedSubjectCell {
+  subjectBn: string;
+  subjectEn: string;
+  written: number;
+  mcq: number;
+  oral: number;
+  continuous: number;
+  total: number;
+  fullMarks: number;
+  letterGrade: string;
+  gpa: number;
+  passed: boolean;
+}
+
+export interface ComprehensiveDetailedStudentRow extends ComprehensiveStudentSummaryRow {
+  currentRank: number;
+  subjectResults: ComprehensiveDetailedSubjectCell[];
+}
+
+export interface ComprehensiveDetailedClassReport {
+  className: string;
+  subjectsList: Array<{ subjectBn: string; subjectEn: string }>;
+  rows: ComprehensiveDetailedStudentRow[];
+}
+
+export interface ComprehensiveClassWiseGenderRow {
+  className: string;
+  totalStudents: number;
+  boysCount: number;
+  girlsCount: number;
+  boysPassed: number;
+  girlsPassed: number;
+  totalPassed: number;
+  totalFailed: number;
+  passPct: number;
+  failPct: number;
+  highestScorerName: string;
+  highestMarks: number;
+}
+
+export interface ComprehensiveWholeInstitutionReport {
+  classes: ComprehensiveClassWiseGenderRow[];
+  totalStudents: number;
+  totalBoys: number;
+  totalGirls: number;
+  boysPassed: number;
+  girlsPassed: number;
+  totalPassed: number;
+  totalFailed: number;
+  passPct: number;
+  failPct: number;
+  highestScoringClass: string;
+  topMeritList: ComprehensiveStudentSummaryRow[];
+}
+
+export interface OwnResultReport {
+  studentId: string;
+  studentName: string;
+  roll: number;
+  className: string;
+  section: string;
+  isPublished: boolean;
+  subjects: ComprehensiveDetailedSubjectCell[];
+  totalObtained: number;
+  totalFull: number;
+  avgPct: number;
+  gpa: number;
+  letterGrade: string;
+  previousRank: number | null;
+  currentRank: number;
+  totalClassStudents: number;
+  passed: boolean;
+}
+
+export interface ComprehensiveResultBundle {
+  summaryByClass: ComprehensiveClassSummaryReport[];
+  detailedByClass: ComprehensiveDetailedClassReport[];
+  classWiseBreakdown: ComprehensiveClassWiseGenderRow[];
+  wholeInstitution: ComprehensiveWholeInstitutionReport;
+  getOwnResult: (student: StudentRecord) => OwnResultReport | null;
+}
+
+function rankEntriesByClass(
+  entries: ExamMarkEntry[],
+  fallbackClassName: string,
+  students: StudentRecord[],
+  gradingRules: GradingRuleItem[],
+  usePreviousTotals = false
+): Map<string, Map<string, number>> {
+  const byClass = new Map<string, ExamMarkEntry[]>();
+  for (const entry of entries) {
+    if (usePreviousTotals && typeof entry.previousTotal !== 'number') continue;
+    const stu = students.find((s) => s.id === entry.studentId);
+    const cls = entry.className ?? stu?.className ?? fallbackClassName;
+    const list = byClass.get(cls) ?? [];
+    list.push(entry);
+    byClass.set(cls, list);
+  }
+
+  const classRankMap = new Map<string, Map<string, number>>();
+  for (const [cls, clsEntries] of byClass.entries()) {
+    const byStudent = new Map<string, { roll: number; totalObtained: number; gpaSum: number; count: number; anyFailed: boolean }>();
+    for (const e of clsEntries) {
+      const total = usePreviousTotals ? (e.previousTotal ?? 0) : computeEntryTotalMarks(e);
+      const gr = calculateCustomGradeAndGPA(total, e.fullMarks, e.passMarks, gradingRules);
+      const cur = byStudent.get(e.studentId) ?? {
+        roll: e.roll,
+        totalObtained: 0,
+        gpaSum: 0,
+        count: 0,
+        anyFailed: false,
+      };
+      cur.totalObtained += gr.totalObtained;
+      cur.gpaSum += gr.gpa;
+      cur.count += 1;
+      if (!gr.passed) cur.anyFailed = true;
+      byStudent.set(e.studentId, cur);
+    }
+
+    const sorted = Array.from(byStudent.entries())
+      .map(([studentId, st]) => ({
+        studentId,
+        roll: st.roll,
+        totalObtained: st.totalObtained,
+        gpa: st.anyFailed ? 0 : Number((st.gpaSum / Math.max(1, st.count)).toFixed(2)),
+        passed: !st.anyFailed,
+      }))
+      .sort((a, b) => {
+        if (a.passed !== b.passed) return a.passed ? -1 : 1;
+        if (b.gpa !== a.gpa) return b.gpa - a.gpa;
+        if (b.totalObtained !== a.totalObtained) return b.totalObtained - a.totalObtained;
+        return a.roll - b.roll;
+      });
+
+    const rankLookup = new Map<string, number>();
+    sorted.forEach((item, idx) => rankLookup.set(item.studentId, idx + 1));
+    classRankMap.set(cls, rankLookup);
+  }
+  return classRankMap;
+}
+
+export function computeComprehensiveResultViews(
+  exam: ExamRecord,
+  students: StudentRecord[],
+  gradingRules: GradingRuleItem[] = DEFAULT_NCTB_GRADING_RULES,
+  previousExam?: ExamRecord
+): ComprehensiveResultBundle {
+  const prevRanksByClass = previousExam
+    ? rankEntriesByClass(previousExam.entries, previousExam.className, students, gradingRules, false)
+    : rankEntriesByClass(exam.entries, exam.className, students, gradingRules, true);
+
+  const entriesByClass = new Map<string, ExamMarkEntry[]>();
+  for (const entry of exam.entries) {
+    const stu = students.find((s) => s.id === entry.studentId);
+    const cls = entry.className ?? stu?.className ?? exam.className;
+    const arr = entriesByClass.get(cls) ?? [];
+    arr.push(entry);
+    entriesByClass.set(cls, arr);
+  }
+
+  const classNames = Array.from(entriesByClass.keys()).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+
+  const summaryByClass: ComprehensiveClassSummaryReport[] = [];
+  const detailedByClass: ComprehensiveDetailedClassReport[] = [];
+  const classWiseBreakdown: ComprehensiveClassWiseGenderRow[] = [];
+
+  for (const cls of classNames) {
+    const clsEntries = entriesByClass.get(cls) ?? [];
+    const subjectMap = new Map<string, { subjectBn: string; subjectEn: string }>();
+    const studentMap = new Map<string, { student?: StudentRecord; entries: ExamMarkEntry[] }>();
+
+    for (const e of clsEntries) {
+      if (!subjectMap.has(e.subjectEn)) {
+        subjectMap.set(e.subjectEn, { subjectBn: e.subjectBn, subjectEn: e.subjectEn });
+      }
+      const existing = studentMap.get(e.studentId) ?? {
+        student: students.find((s) => s.id === e.studentId),
+        entries: [],
+      };
+      existing.entries.push(e);
+      studentMap.set(e.studentId, existing);
+    }
+
+    const subjectsList = Array.from(subjectMap.values());
+    const prevLookup = prevRanksByClass.get(cls);
+
+    const interimRows = Array.from(studentMap.entries()).map(([studentId, group]) => {
+      let totalObtained = 0;
+      let totalFull = 0;
+      let gpaSum = 0;
+      let anyFailed = false;
+
+      const subjectResults: ComprehensiveDetailedSubjectCell[] = group.entries.map((entry) => {
+        const total = computeEntryTotalMarks(entry);
+        const grade = calculateCustomGradeAndGPA(total, entry.fullMarks, entry.passMarks, gradingRules);
+        totalObtained += grade.totalObtained;
+        totalFull += entry.fullMarks;
+        gpaSum += grade.gpa;
+        if (!grade.passed) anyFailed = true;
+        return {
+          subjectBn: entry.subjectBn,
+          subjectEn: entry.subjectEn,
+          written: entry.written,
+          mcq: entry.mcq ?? 0,
+          oral: entry.oral,
+          continuous: entry.continuous,
+          total: grade.totalObtained,
+          fullMarks: entry.fullMarks,
+          letterGrade: grade.letterGrade,
+          gpa: grade.gpa,
+          passed: grade.passed,
+        };
+      });
+
+      const avgPct = totalFull > 0 ? Number(((totalObtained / totalFull) * 100).toFixed(1)) : 0;
+      const gpa = anyFailed ? 0.0 : Number((gpaSum / Math.max(1, group.entries.length)).toFixed(2));
+      const overallGradeObj = anyFailed
+        ? { letterGrade: 'F' }
+        : calculateCustomGradeAndGPA(avgPct, 100, 33, gradingRules);
+
+      const firstEntry = group.entries[0];
+      return {
+        studentId,
+        studentName: group.student?.nameBn ?? firstEntry.studentName,
+        roll: group.student?.roll ?? firstEntry.roll,
+        section: group.student?.section ?? 'ক',
+        gender: (group.student?.gender ?? 'Male') as 'Male' | 'Female',
+        className: cls,
+        totalObtained,
+        totalFull,
+        avgPct,
+        letterGrade: overallGradeObj.letterGrade,
+        gpa,
+        previousRank: prevLookup?.get(studentId) ?? null,
+        passed: !anyFailed,
+        subjectResults,
+      };
+    });
+
+    // Rank by Pass -> GPA desc -> Total Obtained desc -> Roll asc
+    const ranked = [...interimRows].sort((a, b) => {
+      if (a.passed !== b.passed) return a.passed ? -1 : 1;
+      if (b.gpa !== a.gpa) return b.gpa - a.gpa;
+      if (b.totalObtained !== a.totalObtained) return b.totalObtained - a.totalObtained;
+      return a.roll - b.roll;
+    });
+
+    const summaryRows: ComprehensiveStudentSummaryRow[] = ranked.map((r, idx) => ({
+      studentId: r.studentId,
+      studentName: r.studentName,
+      roll: r.roll,
+      section: r.section,
+      gender: r.gender,
+      className: r.className,
+      totalObtained: r.totalObtained,
+      totalFull: r.totalFull,
+      avgPct: r.avgPct,
+      letterGrade: r.letterGrade,
+      gpa: r.gpa,
+      rank: idx + 1,
+      previousRank: r.previousRank,
+      passed: r.passed,
+    }));
+
+    const detailedRows: ComprehensiveDetailedStudentRow[] = ranked.map((r, idx) => ({
+      studentId: r.studentId,
+      studentName: r.studentName,
+      roll: r.roll,
+      section: r.section,
+      gender: r.gender,
+      className: r.className,
+      totalObtained: r.totalObtained,
+      totalFull: r.totalFull,
+      avgPct: r.avgPct,
+      letterGrade: r.letterGrade,
+      gpa: r.gpa,
+      rank: idx + 1,
+      currentRank: idx + 1,
+      previousRank: r.previousRank,
+      passed: r.passed,
+      subjectResults: r.subjectResults,
+    }));
+
+    const totalStudents = summaryRows.length;
+    const passedCount = summaryRows.filter((r) => r.passed).length;
+    const failedCount = totalStudents - passedCount;
+    const passPct = totalStudents > 0 ? Number(((passedCount / totalStudents) * 100).toFixed(1)) : 0;
+    const failPct = totalStudents > 0 ? Number(((failedCount / totalStudents) * 100).toFixed(1)) : 0;
+    const highestMarks = totalStudents > 0 ? Math.max(...summaryRows.map((r) => r.totalObtained)) : 0;
+    const lowestMarks = totalStudents > 0 ? Math.min(...summaryRows.map((r) => r.totalObtained)) : 0;
+
+    summaryByClass.push({
+      className: cls,
+      totalStudents,
+      passedCount,
+      failedCount,
+      passPct,
+      failPct,
+      highestMarks,
+      lowestMarks,
+      rows: summaryRows,
+    });
+
+    detailedByClass.push({
+      className: cls,
+      subjectsList,
+      rows: detailedRows,
+    });
+
+    const boys = summaryRows.filter((r) => r.gender === 'Male');
+    const girls = summaryRows.filter((r) => r.gender === 'Female');
+    const boysPassed = boys.filter((r) => r.passed).length;
+    const girlsPassed = girls.filter((r) => r.passed).length;
+    const topScorer = [...summaryRows].sort((a, b) => b.totalObtained - a.totalObtained)[0];
+
+    classWiseBreakdown.push({
+      className: cls,
+      totalStudents,
+      boysCount: boys.length,
+      girlsCount: girls.length,
+      boysPassed,
+      girlsPassed,
+      totalPassed: passedCount,
+      totalFailed: failedCount,
+      passPct,
+      failPct,
+      highestScorerName: topScorer?.studentName ?? '—',
+      highestMarks: topScorer?.totalObtained ?? 0,
+    });
+  }
+
+  const allRows = summaryByClass.flatMap((c) => c.rows);
+  const totalStudents = allRows.length;
+  const totalBoys = allRows.filter((r) => r.gender === 'Male').length;
+  const totalGirls = allRows.filter((r) => r.gender === 'Female').length;
+  const boysPassed = allRows.filter((r) => r.gender === 'Male' && r.passed).length;
+  const girlsPassed = allRows.filter((r) => r.gender === 'Female' && r.passed).length;
+  const totalPassed = allRows.filter((r) => r.passed).length;
+  const totalFailed = totalStudents - totalPassed;
+  const passPct = totalStudents > 0 ? Number(((totalPassed / totalStudents) * 100).toFixed(1)) : 0;
+  const failPct = totalStudents > 0 ? Number(((totalFailed / totalStudents) * 100).toFixed(1)) : 0;
+
+  const bestClass = [...classWiseBreakdown].sort((a, b) => {
+    if (b.passPct !== a.passPct) return b.passPct - a.passPct;
+    return b.highestMarks - a.highestMarks;
+  })[0];
+
+  const topMeritList = [...allRows]
+    .sort((a, b) => {
+      if (a.passed !== b.passed) return a.passed ? -1 : 1;
+      if (b.gpa !== a.gpa) return b.gpa - a.gpa;
+      if (b.avgPct !== a.avgPct) return b.avgPct - a.avgPct;
+      return b.totalObtained - a.totalObtained;
+    })
+    .map((item, idx) => ({ ...item, rank: idx + 1 }));
+
+  const wholeInstitution: ComprehensiveWholeInstitutionReport = {
+    classes: classWiseBreakdown,
+    totalStudents,
+    totalBoys,
+    totalGirls,
+    boysPassed,
+    girlsPassed,
+    totalPassed,
+    totalFailed,
+    passPct,
+    failPct,
+    highestScoringClass: bestClass?.className ?? '—',
+    topMeritList,
+  };
+
+  const getOwnResult = (student: StudentRecord): OwnResultReport | null => {
+    if (exam.schoolId && exam.schoolId !== student.schoolId) {
+      return null;
+    }
+    if (exam.status !== 'published') {
+      return {
+        studentId: student.id,
+        studentName: student.nameBn,
+        roll: student.roll,
+        className: student.className,
+        section: student.section,
+        isPublished: false,
+        subjects: [],
+        totalObtained: 0,
+        totalFull: 0,
+        avgPct: 0,
+        gpa: 0,
+        letterGrade: '—',
+        previousRank: null,
+        currentRank: 0,
+        totalClassStudents: 0,
+        passed: false,
+      };
+    }
+
+    const clsDetail = detailedByClass.find((d) => d.className === student.className);
+    const row = clsDetail?.rows.find((r) => r.studentId === student.id);
+    if (!row) return null;
+
+    return {
+      studentId: student.id,
+      studentName: student.nameBn,
+      roll: student.roll,
+      className: student.className,
+      section: student.section,
+      isPublished: true,
+      subjects: row.subjectResults,
+      totalObtained: row.totalObtained,
+      totalFull: row.totalFull,
+      avgPct: row.avgPct,
+      gpa: row.gpa,
+      letterGrade: row.letterGrade,
+      previousRank: row.previousRank,
+      currentRank: row.currentRank,
+      totalClassStudents: clsDetail?.rows.length ?? 1,
+      passed: row.passed,
+    };
+  };
+
+  return {
+    summaryByClass,
+    detailedByClass,
+    classWiseBreakdown,
+    wholeInstitution,
+    getOwnResult,
+  };
+}
+
+
