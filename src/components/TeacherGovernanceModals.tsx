@@ -854,7 +854,7 @@ export const NewTeacherRegistrationModal: React.FC<{
                     required
                     value={nameBn}
                     onChange={(e) => setNameBn(e.target.value)}
-                    placeholder={b('যেমন: মোঃ কামরুল ইসলাম', 'e.g. Md. Kamrul Islam', lang)}
+                    placeholder={b('শিক্ষকের পূর্ণ নাম (বাংলায়)', 'Teacher full name in Bangla', lang)}
                     className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
                   />
                 </div>

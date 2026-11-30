@@ -210,6 +210,7 @@ interface CentralAdminViewsProps {
   onVerifyManualAddress: (schoolId: string, reason: string) => void;
   onDeleteSchool: (schoolId: string, reason: string) => void;
   onUpdateStudentStatus: (studentId: string, status: StudentStatus, reason: string) => void;
+  onDeleteStudent?: (studentId: string, reason: string) => void;
   studentRequests: StudentChangeRequest[];
   onEditStudent: (studentId: string, patch: StudentEditPatch) => void;
   onTransferStudent: (studentId: string, targetSchoolId: string, reason: string) => void;
@@ -240,6 +241,7 @@ interface CentralAdminViewsProps {
   onEditTeacherInfo: (teacherId: string, patch: TeacherEditPatch) => void;
   onTeacherWorkflowAction: (teacherId: string, payload: TeacherWorkflowActionPayload) => void;
   onUpdateTeacherStatus: (teacherId: string, status: TeacherStatus, reason: string) => void;
+  onDeleteTeacher?: (teacherId: string, reason: string) => void;
   onSendTeacherNotice: (teacher: TeacherRecord, notice: NoticeItem) => void;
   onProcessTeacherRequest: (reqId: string, decision: 'approved' | 'rejected' | 'under_review', note: string) => void;
   onVisitTeacherDashboard: (teacher: TeacherRecord) => void;
@@ -381,6 +383,7 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
   onVerifyManualAddress,
   onDeleteSchool,
   onUpdateStudentStatus,
+  onDeleteStudent,
   studentRequests,
   onEditStudent,
   onTransferStudent,
@@ -407,6 +410,7 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
   onEditTeacherInfo,
   onTeacherWorkflowAction,
   onUpdateTeacherStatus,
+  onDeleteTeacher,
   onSendTeacherNotice,
   onProcessTeacherRequest,
   onVisitTeacherDashboard,
@@ -443,7 +447,7 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
   onToggleSchoolPublishPermission,
   onPublishAllEligibleResults,
   notificationPreferences = DEFAULT_NOTIFICATION_PREFERENCES,
-  lastLoginIso = '2026-11-19T09:00:00',
+  lastLoginIso = '',
   onUpdateNotificationPreferences,
   onMarkNotificationRead,
   onMarkAllNotificationsRead,
@@ -756,6 +760,7 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
             setWorkflowTeacherState({ teacher: t, category })
           }
           onUpdateTeacherStatus={onUpdateTeacherStatus}
+          onDeleteTeacher={onDeleteTeacher}
           onVerifyTeacher={onVerifyTeacher}
           onReissueTeacherId={onReissueTeacherId}
           onOpenTeacherReport={(t) => setEntityModal({ kind: 'teacher', mode: 'report', entity: t })}
@@ -1847,6 +1852,7 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
         onEditStudent={onEditStudent}
         onTransferStudent={onTransferStudent}
         onUpdateStudentStatus={onUpdateStudentStatus}
+        onDeleteStudent={onDeleteStudent}
         onSendStudentNotice={onSendStudentNotice}
         onVerifyStudentDocument={onVerifyStudentDocument}
         onProcessStudentRequest={onProcessStudentRequest}
@@ -2388,15 +2394,34 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
                                       <span>{b('তথ্য যাচাই (Verify)', 'Verify Teacher', lang)}</span>
                                     </button>
                                   )}
-                                  {can('teacher:approve') && t.status !== 'active' && t.status !== 'suspended' && t.status !== 'deactivated' && t.status !== 'archived' && (
+                                  {(can('teacher:approve') || can('teacher:restore')) && t.status !== 'pending' && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setOpenMoreTeacherId(null);
+                                        onOpenConfirm({
+                                          title: b('শিক্ষককে অপেক্ষমাণ (Pending) তালিকায় নিন', 'Set Teacher Pending', lang),
+                                          message: b(`"${t.nameBn}"-কে অপেক্ষমাণ (Pending) অবস্থায় নিতে চান?`, `Move "${t.nameEn}" to pending?`, lang),
+                                          confirmLabel: b('অপেক্ষমাণ করুন', 'Set Pending', lang),
+                                          requireReason: true,
+                                          onConfirm: (reason) => onUpdateTeacherStatus(t.id, 'pending', reason),
+                                        });
+                                      }}
+                                      className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-amber-700 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/30 font-semibold cursor-pointer"
+                                    >
+                                      <History className="w-3.5 h-3.5 shrink-0" />
+                                      <span>{b('অপেক্ষমাণ (Pending)', 'Set Pending', lang)}</span>
+                                    </button>
+                                  )}
+                                  {(can('teacher:approve') || can('teacher:restore')) && t.status !== 'active' && (
                                     <button
                                       type="button"
                                       onClick={() => {
                                         setOpenMoreTeacherId(null);
                                         onOpenConfirm({
                                           title: b('শিক্ষক অনুমোদন ও সক্রিয় করুন', 'Approve & Activate Teacher', lang),
-                                          message: b(`"${t.nameBn}"-কে অনুমোদন ও সক্রিয় (Active) করতে চান?`, `Approve "${t.nameEn}"?`, lang),
-                                          confirmLabel: b('অনুমোদন করুন', 'Approve', lang),
+                                          message: b(`"${t.nameBn}"-কে অনুমোদিত ও সক্রিয় (Active) করতে চান?`, `Approve and activate "${t.nameEn}"?`, lang),
+                                          confirmLabel: b('অনুমোদিত করুন', 'Approve', lang),
                                           requireReason: true,
                                           onConfirm: (reason) => onUpdateTeacherStatus(t.id, 'active', reason),
                                         });
@@ -2404,26 +2429,7 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
                                       className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 font-semibold cursor-pointer"
                                     >
                                       <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                                      <span>{b('অনুমোদন করুন (Approve)', 'Approve Teacher', lang)}</span>
-                                    </button>
-                                  )}
-                                  {can('teacher:restore') && (t.status === 'suspended' || t.status === 'deactivated' || t.status === 'archived') && (
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setOpenMoreTeacherId(null);
-                                        onOpenConfirm({
-                                          title: b('শিক্ষক পুনরুদ্ধার / পুনর্বহাল', 'Restore Teacher', lang),
-                                          message: b(`"${t.nameBn}"-কে পুনরায় সক্রিয় (Active) করতে চান?`, `Restore "${t.nameEn}" to active?`, lang),
-                                          confirmLabel: b('পুনরুদ্ধার করুন', 'Restore', lang),
-                                          requireReason: true,
-                                          onConfirm: (reason) => onUpdateTeacherStatus(t.id, 'active', reason),
-                                        });
-                                      }}
-                                      className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 font-semibold cursor-pointer"
-                                    >
-                                      <Play className="w-3.5 h-3.5 shrink-0" />
-                                      <span>{b('পুনরুদ্ধার (Restore)', 'Restore Teacher', lang)}</span>
+                                      <span>{b('অনুমোদিত / সক্রিয় (Approve)', 'Approve / Active', lang)}</span>
                                     </button>
                                   )}
                                   {can('teacher:transfer') && (
@@ -2465,15 +2471,15 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
                                       <span>{b('১৮টি ওয়ার্কফ্লো কার্যক্রম', '18 Workflow Actions', lang)}</span>
                                     </button>
                                   )}
-                                  {can('teacher:suspend') && t.status !== 'suspended' && t.status !== 'deactivated' && t.status !== 'archived' && (
+                                  {can('teacher:suspend') && t.status !== 'suspended' && (
                                     <button
                                       type="button"
                                       onClick={() => {
                                         setOpenMoreTeacherId(null);
                                         onOpenConfirm({
-                                          title: b('শিক্ষক সাময়িক স্থগিত (Suspend)', 'Suspend Teacher', lang),
-                                          message: b(`"${t.nameBn}"-কে সাময়িক স্থগিত করার কারণ উল্লেখ করুন:`, `Provide reason to suspend "${t.nameEn}":`, lang),
-                                          confirmLabel: b('স্থগিত করুন', 'Suspend', lang),
+                                          title: b('শিক্ষক বহিষ্কৃত / সাসপেন্ড করুন', 'Suspend Teacher', lang),
+                                          message: b(`"${t.nameBn}"-কে বহিষ্কৃত / সাময়িক সাসপেন্ড করার কারণ উল্লেখ করুন:`, `Provide reason to suspend "${t.nameEn}":`, lang),
+                                          confirmLabel: b('সাসপেন্ড করুন', 'Suspend', lang),
                                           danger: true,
                                           requireReason: true,
                                           onConfirm: (reason) => onUpdateTeacherStatus(t.id, 'suspended', reason),
@@ -2482,51 +2488,57 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
                                       className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-amber-700 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/30 font-semibold cursor-pointer"
                                     >
                                       <PauseCircle className="w-3.5 h-3.5 shrink-0" />
-                                      <span>{b('সাময়িক স্থগিত (Suspend)', 'Suspend Teacher', lang)}</span>
+                                      <span>{b('বহিষ্কৃত / সাসপেন্ড', 'Suspend Teacher', lang)}</span>
                                     </button>
                                   )}
-                                  {can('teacher:deactivate') && t.status !== 'deactivated' && t.status !== 'archived' && (
+                                  {can('teacher:deactivate') && t.status !== 'deactivated' && (
                                     <button
                                       type="button"
                                       onClick={() => {
                                         setOpenMoreTeacherId(null);
                                         onOpenConfirm({
-                                          title: b('শিক্ষক নিষ্ক্রিয় করুন (Deactivate)', 'Deactivate Teacher', lang),
-                                          message: b(`"${t.nameBn}"-কে নিষ্ক্রিয় করার কারণ লিখুন:`, `Reason to deactivate "${t.nameEn}":`, lang),
-                                          confirmLabel: b('নিষ্ক্রিয় করুন', 'Deactivate', lang),
+                                          title: b('শিক্ষকের নিষেধাজ্ঞা / বাতিল করুন', 'Ban / Deactivate Teacher', lang),
+                                          message: b(`"${t.nameBn}"-কে নিষেধাজ্ঞা / বাতিল করার কারণ লিখুন:`, `Reason to ban/deactivate "${t.nameEn}":`, lang),
+                                          confirmLabel: b('নিষেধাজ্ঞা / বাতিল করুন', 'Ban / Deactivate', lang),
                                           danger: true,
                                           requireReason: true,
                                           onConfirm: (reason) => onUpdateTeacherStatus(t.id, 'deactivated', reason),
                                         });
                                       }}
-                                      className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 font-semibold cursor-pointer"
+                                      className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 font-semibold cursor-pointer"
                                     >
                                       <Ban className="w-3.5 h-3.5 shrink-0" />
-                                      <span>{b('নিষ্ক্রিয় (Deactivate)', 'Deactivate Teacher', lang)}</span>
+                                      <span>{b('নিষেধাজ্ঞা / বাতিল', 'Ban / Deactivate', lang)}</span>
                                     </button>
                                   )}
-                                  {can('teacher:delete_archive') && t.status !== 'archived' && (
+                                  {can('teacher:delete_archive') && (
                                     <button
                                       type="button"
                                       onClick={() => {
                                         setOpenMoreTeacherId(null);
                                         onOpenConfirm({
-                                          title: b('শিক্ষক আর্কাইভ / অপসারণ (Delete/Archive)', 'Delete / Archive Teacher', lang),
+                                          title: b('শিক্ষক স্থায়ীভাবে ডিলিট করুন', 'Delete Teacher Permanently', lang),
                                           message: b(
-                                            `"${t.nameBn}"-কে আর্কাইভ করলে পূর্বের Approval History ও অডিট লগ অক্ষত থাকবে এবং প্রয়োজনে Restore করা যাবে।`,
-                                            `Archiving "${t.nameEn}" preserves audit history and allows restoration.`,
+                                            `"${t.nameBn}"-কে তালিকা থেকে স্থায়ীভাবে ডিলিট করতে চান? এই কাজটি আর ফিরিয়ে আনা যাবে না।`,
+                                            `Permanently delete "${t.nameEn}"? This removes the teacher and their assignments.`,
                                             lang
                                           ),
-                                          confirmLabel: b('আর্কাইভ করুন', 'Delete / Archive', lang),
+                                          confirmLabel: b('ডিলিট করুন', 'Delete', lang),
                                           danger: true,
                                           requireReason: true,
-                                          onConfirm: (reason) => onUpdateTeacherStatus(t.id, 'archived', reason),
+                                          onConfirm: (reason) => {
+                                            if (onDeleteTeacher) {
+                                              onDeleteTeacher(t.id, reason);
+                                            } else {
+                                              onUpdateTeacherStatus(t.id, 'archived', reason);
+                                            }
+                                          },
                                         });
                                       }}
                                       className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 font-semibold cursor-pointer"
                                     >
                                       <Trash2 className="w-3.5 h-3.5 shrink-0" />
-                                      <span>{b('আর্কাইভ / অপসারণ (Delete)', 'Delete / Archive', lang)}</span>
+                                      <span>{b('ডিলিট (Delete)', 'Delete Teacher', lang)}</span>
                                     </button>
                                   )}
                                   {can('teacher:activity_history') && (
@@ -3793,6 +3805,7 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
           schools={schools}
           students={students}
           exams={exams}
+          gradingRules={gradingRules}
           onCreateLocalExam={onCreateLocalExam ?? (() => {})}
           onToggleCentralTermPublish={onToggleCentralTermPublish ?? (() => {})}
           onUpdateExamMark={onUpdateExamMark ?? (() => {})}

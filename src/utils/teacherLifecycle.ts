@@ -1,9 +1,13 @@
 import type {
   ApprovalStatus,
+  Role,
   TeacherApprovalCategory,
   TeacherApprovalHistoryItem,
+  TeacherChangeRequest,
   TeacherRecord,
+  TeacherSchoolAssignment,
   TeacherStatus,
+  TeacherSubjectAssignment,
 } from '../types';
 
 export interface TeacherCategoryMeta {
@@ -556,8 +560,94 @@ export function executeTeacherStatusChange(
     ...teacher,
     status: newStatus,
     approvalStatus: nextAppStatus,
-    suspensionReason: newStatus === 'suspended' ? reason : newStatus === 'active' ? undefined : teacher.suspensionReason,
-    deactivationReason: newStatus === 'deactivated' ? reason : newStatus === 'active' ? undefined : teacher.deactivationReason,
+    suspensionReason:
+      newStatus === 'suspended'
+        ? reason
+        : newStatus === 'active' || newStatus === 'pending' || newStatus === 'rejected' || newStatus === 'deactivated'
+          ? undefined
+          : teacher.suspensionReason,
+    deactivationReason:
+      newStatus === 'deactivated' || newStatus === 'rejected'
+        ? reason
+        : newStatus === 'active' || newStatus === 'pending' || newStatus === 'suspended'
+          ? undefined
+          : teacher.deactivationReason,
     approvalHistory: [historyItem, ...(teacher.approvalHistory ?? [])],
+  };
+}
+
+export function canActorManageTeacher(
+  actorRole: Role,
+  targetSchoolId: string,
+  actorSchoolId?: string
+): boolean {
+  if (actorRole === 'central_admin') return true;
+  if (actorRole === 'school_admin') {
+    return !actorSchoolId || targetSchoolId === actorSchoolId;
+  }
+  return false;
+}
+
+export function transitionTeacherStatusSafely(input: {
+  teacher: TeacherRecord;
+  newStatus: TeacherStatus;
+  reason: string;
+  actor: string;
+  actorRole: Role;
+  dateIso: string;
+  actorSchoolId?: string;
+}): {
+  allowed: boolean;
+  changed: boolean;
+  updatedTeacher: TeacherRecord;
+  errorBn?: string;
+  errorEn?: string;
+} {
+  if (!canActorManageTeacher(input.actorRole, input.teacher.schoolId, input.actorSchoolId)) {
+    return {
+      allowed: false,
+      changed: false,
+      updatedTeacher: input.teacher,
+      errorBn: 'এই শিক্ষকের অবস্থা পরিবর্তন করার অনুমতি আপনার নেই।',
+      errorEn: 'You are not authorized to change status for this teacher.',
+    };
+  }
+  if (input.teacher.status === input.newStatus) {
+    return {
+      allowed: true,
+      changed: false,
+      updatedTeacher: input.teacher,
+    };
+  }
+  return {
+    allowed: true,
+    changed: true,
+    updatedTeacher: executeTeacherStatusChange(
+      input.teacher,
+      input.newStatus,
+      input.reason,
+      input.actor,
+      input.dateIso
+    ),
+  };
+}
+
+export function removeTeacherFromCollections(input: {
+  teacherId: string;
+  teachers: TeacherRecord[];
+  teacherRequests: TeacherChangeRequest[];
+  teacherSchoolAssignments: TeacherSchoolAssignment[];
+  teacherAssignments: TeacherSubjectAssignment[];
+}): {
+  teachers: TeacherRecord[];
+  teacherRequests: TeacherChangeRequest[];
+  teacherSchoolAssignments: TeacherSchoolAssignment[];
+  teacherAssignments: TeacherSubjectAssignment[];
+} {
+  return {
+    teachers: input.teachers.filter((t) => t.id !== input.teacherId),
+    teacherRequests: input.teacherRequests.filter((r) => r.teacherId !== input.teacherId),
+    teacherSchoolAssignments: input.teacherSchoolAssignments.filter((a) => a.teacherId !== input.teacherId),
+    teacherAssignments: input.teacherAssignments.filter((a) => a.teacherId !== input.teacherId),
   };
 }

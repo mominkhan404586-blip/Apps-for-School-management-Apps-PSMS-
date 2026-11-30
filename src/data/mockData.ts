@@ -24,10 +24,13 @@ import type {
   TeacherSchoolAssignment,
 } from '../types';
 
+export const NEUTRAL_USER_AVATAR =
+  "data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 96 96' fill='none'%3E%3Crect width='96' height='96' rx='20' fill='%23E2E8F0'/%3E%3Ccircle cx='48' cy='36' r='16' fill='%2394A3B8'/%3E%3Cpath d='M20 80c0-14.359 12.536-26 28-26s28 11.641 28 26' fill='%2394A3B8'/%3E%3C/svg%3E";
+
 export const AVATARS = {
   centralAdmin: '/src/assets/images/avatar_central_admin_1794948103951.jpg',
-  headTeacher: '/src/assets/images/avatar_head_teacher_1794948103808.jpg',
-  studentRahim: '/src/assets/images/avatar_student_rahim_1794948104743.jpg',
+  headTeacher: NEUTRAL_USER_AVATAR,
+  neutralUser: NEUTRAL_USER_AVATAR,
 };
 
 export interface RecommendedCoverPreset {
@@ -71,9 +74,9 @@ export const RECOMMENDED_SCHOOL_COVERS: RecommendedCoverPreset[] = [
 
 export const DEFAULT_PROFILE_AVATARS = {
   central_admin: AVATARS.centralAdmin,
-  school_admin: AVATARS.headTeacher,
-  teacher: AVATARS.headTeacher,
-  guardian: AVATARS.headTeacher,
+  school_admin: NEUTRAL_USER_AVATAR,
+  teacher: NEUTRAL_USER_AVATAR,
+  guardian: NEUTRAL_USER_AVATAR,
 } as const;
 
 export const CENTRAL_ADMIN_CREDENTIALS = {

@@ -203,3 +203,22 @@ test('buildExamPdfReportData filters to a single student marksheet while preserv
   assert.equal(report.totalStudents, 2);
   assert.equal(report.passedCount, 1);
 });
+
+test('buildExamPdfReportData evaluates custom gradingRules and avoids fractional A+ bump', () => {
+  const strictRules = [
+    { id: 'r1', letterGrade: 'A+', minPercent: 90, maxPercent: 100, gradePoint: 5.0, remarkBn: 'A+', remarkEn: 'Top' },
+    { id: 'r2', letterGrade: 'A', minPercent: 80, maxPercent: 89, gradePoint: 4.0, remarkBn: 'A', remarkEn: 'Very Good' },
+    { id: 'r3', letterGrade: 'F', minPercent: 0, maxPercent: 79, gradePoint: 0.0, remarkBn: 'F', remarkEn: 'Fail' },
+  ];
+  const report = buildExamPdfReportData({
+    exam: sampleExam,
+    school: sampleSchool,
+    students: sampleStudents,
+    gradingRules: strictRules,
+  });
+  const topRow = report.rows[0];
+  // stu-1 has 174/200 = 87% -> under strictRules should be A (4.0), not A+ (5.0)
+  assert.equal(topRow.gpa, 4);
+  assert.equal(topRow.letterGrade, 'A');
+});
+

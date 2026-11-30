@@ -12,6 +12,7 @@ import {
   Eye,
   FileBarChart2,
   FileCheck2,
+  FileSpreadsheet,
   History,
   Info,
   MapPin,
@@ -62,6 +63,7 @@ import {
 } from './StudentGovernanceModals';
 import { EntityReportAndActivityModal, type EntityModalTarget } from './EntityReportAndActivityModal';
 import { QrStickerPrintModal } from './QrStickerPrintModal';
+import { BulkStudentImportModal } from './BulkStudentImportModal';
 
 interface StudentDirectoryPanelProps {
   actorRole: 'central_admin' | 'school_admin';
@@ -77,9 +79,11 @@ interface StudentDirectoryPanelProps {
   senderLabel: string;
   hasPermission?: (key: PermissionKey) => boolean;
   onOpenAddStudent?: () => void;
+  onBulkImportStudents?: (students: StudentRecord[]) => void;
   onEditStudent: (studentId: string, patch: StudentEditPatch) => void;
   onTransferStudent: (studentId: string, targetSchoolId: string, reason: string) => void;
   onUpdateStudentStatus: (studentId: string, status: StudentStatus, reason: string) => void;
+  onDeleteStudent?: (studentId: string, reason: string) => void;
   onSendStudentNotice: (student: StudentRecord, notice: NoticeItem) => void;
   onVerifyStudentDocument: (studentId: string, docId: string, verified: boolean) => void;
   onProcessStudentRequest: (
@@ -110,9 +114,11 @@ export const StudentDirectoryPanel: React.FC<StudentDirectoryPanelProps> = ({
   senderLabel,
   hasPermission,
   onOpenAddStudent,
+  onBulkImportStudents,
   onEditStudent,
   onTransferStudent,
   onUpdateStudentStatus,
+  onDeleteStudent,
   onSendStudentNotice,
   onVerifyStudentDocument,
   onProcessStudentRequest,
@@ -148,6 +154,9 @@ export const StudentDirectoryPanel: React.FC<StudentDirectoryPanelProps> = ({
     student: StudentRecord;
     mode: 'suspend' | 'deactivate';
   } | null>(null);
+  const [deleteTargetStudent, setDeleteTargetStudent] = useState<StudentRecord | null>(null);
+  const [deleteReasonInput, setDeleteReasonInput] = useState('');
+  const [bulkImportOpen, setBulkImportOpen] = useState(false);
   const [qrStickersOpen, setQrStickersOpen] = useState(false);
 
   const can = (k: PermissionKey) => (hasPermission ? hasPermission(k) : true);
@@ -190,6 +199,10 @@ export const StudentDirectoryPanel: React.FC<StudentDirectoryPanelProps> = ({
             setStatusModalState({ student: visitingStudent, mode })
           }
           onUpdateStatus={onUpdateStudentStatus}
+          onRequestDeleteStudent={(st) => {
+            setDeleteReasonInput('');
+            setDeleteTargetStudent(st);
+          }}
           onVerifyDocument={onVerifyStudentDocument}
           onProcessRequest={onProcessStudentRequest}
           onVerifyStudent={onVerifyStudent}
@@ -234,6 +247,55 @@ export const StudentDirectoryPanel: React.FC<StudentDirectoryPanelProps> = ({
           auditLogs={auditLogs}
           onClose={() => setEntityModal(null)}
         />
+        {deleteTargetStudent && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4" role="dialog" aria-modal="true">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl p-5 max-w-md w-full space-y-4 shadow-xl">
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                {b('শিক্ষার্থী স্থায়ীভাবে ডিলিট করুন', 'Delete Student Permanently', lang)}
+              </h3>
+              <p className="text-xs text-slate-600 dark:text-slate-300">
+                {b(
+                  `"${deleteTargetStudent.nameBn}" (${deleteTargetStudent.permanentId})-কে তালিকা থেকে স্থায়ীভাবে ডিলিট করতে চান?`,
+                  `Permanently delete "${deleteTargetStudent.nameEn}" (${deleteTargetStudent.permanentId})?`,
+                  lang
+                )}
+              </p>
+              <input
+                type="text"
+                value={deleteReasonInput}
+                onChange={(e) => setDeleteReasonInput(e.target.value)}
+                placeholder={b('ডিলিট করার কারণ লিখুন...', 'Enter deletion reason...', lang)}
+                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-white"
+              />
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDeleteTargetStudent(null)}
+                  className="px-3.5 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200"
+                >
+                  {b('বাতিল', 'Cancel', lang)}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const reason = deleteReasonInput.trim() || b('প্রশাসনিক অপসারণ', 'Administrative removal', lang);
+                    const idToDelete = deleteTargetStudent.id;
+                    setDeleteTargetStudent(null);
+                    setVisitingStudentId(null);
+                    if (onDeleteStudent) {
+                      onDeleteStudent(idToDelete, reason);
+                    } else {
+                      onUpdateStudentStatus(idToDelete, 'archived', reason);
+                    }
+                  }}
+                  className="px-3.5 py-1.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold"
+                >
+                  {b('ডিলিট করুন', 'Delete Permanently', lang)}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </>
     );
   }
@@ -367,6 +429,17 @@ export const StudentDirectoryPanel: React.FC<StudentDirectoryPanelProps> = ({
             <Download className="w-3.5 h-3.5" />
             {tr('exportCsv', lang)}
           </button>
+          {actorRole === 'school_admin' && onBulkImportStudents && ownSchool && (
+            <button
+              type="button"
+              data-testid="open-bulk-student-import-btn"
+              onClick={() => setBulkImportOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-teal-600/40 bg-teal-50 dark:bg-teal-950/40 hover:bg-teal-100 dark:hover:bg-teal-900/50 text-teal-800 dark:text-teal-300 whitespace-nowrap cursor-pointer"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              {b('বাল্ক ইম্পোর্ট (CSV/JSON)', 'Bulk Import', lang)}
+            </button>
+          )}
           {actorRole === 'school_admin' && onOpenAddStudent && (
             <button
               type="button"
@@ -670,7 +743,7 @@ export const StudentDirectoryPanel: React.FC<StudentDirectoryPanelProps> = ({
                           <td className="py-3 px-3">
                             <div className="flex items-center gap-2.5">
                               <img
-                                src={st.photoUrl ?? AVATARS.studentRahim}
+                                src={st.photoUrl ?? AVATARS.neutralUser}
                                 alt={st.nameEn}
                                 referrerPolicy="no-referrer"
                                 className="w-8 h-8 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
@@ -879,35 +952,46 @@ export const StudentDirectoryPanel: React.FC<StudentDirectoryPanelProps> = ({
                                       </button>
                                     )}
                                     <div className="border-t border-slate-100 dark:border-slate-800 my-1" />
-                                    {(st.status === 'suspended' || st.status === 'deactivated' || st.status === 'archived') &&
-                                    (can('student:restore') || can('student:approve')) ? (
+                                    {(can('student:approve') || can('student:restore')) && st.status !== 'pending' && (
                                       <button
                                         type="button"
                                         onClick={() => {
-                                          onUpdateStudentStatus(st.id, 'active', b('পুনরায় সক্রিয় / Restore', 'Restored to active', lang));
+                                          onUpdateStudentStatus(st.id, 'pending', b('অপেক্ষমাণ (Pending) তালিকায় স্থানান্তরিত', 'Moved to pending queue', lang));
+                                          setOpenMoreId(null);
+                                        }}
+                                        className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg hover:bg-amber-50 dark:hover:bg-amber-950/30 text-amber-700 dark:text-amber-400 font-medium cursor-pointer"
+                                      >
+                                        <History className="w-3.5 h-3.5 shrink-0" />
+                                        <span>{b('অপেক্ষমাণ (Pending)', 'Set Pending', lang)}</span>
+                                      </button>
+                                    )}
+                                    {(can('student:restore') || can('student:approve')) && st.status !== 'active' && !isCentralPendingAdmission && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          onUpdateStudentStatus(st.id, 'active', b('অনুমোদিত ও সক্রিয় করা হয়েছে', 'Approved & activated', lang));
                                           setOpenMoreId(null);
                                         }}
                                         className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg hover:bg-emerald-50 dark:hover:bg-emerald-950/30 text-emerald-700 dark:text-emerald-400 font-medium cursor-pointer"
                                       >
                                         <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-                                        <span>{b('Restore — পুনরায় সক্রিয় করুন', 'Restore Student', lang)}</span>
+                                        <span>{b('অনুমোদিত / সক্রিয়', 'Approve / Active', lang)}</span>
                                       </button>
-                                    ) : (
-                                      can('student:suspend') && st.status !== 'deactivated' && st.status !== 'archived' && (
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            setStatusModalState({ student: st, mode: 'suspend' });
-                                            setOpenMoreId(null);
-                                          }}
-                                          className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg hover:bg-amber-50 dark:hover:bg-amber-950/30 text-amber-700 dark:text-amber-400 font-medium cursor-pointer"
-                                        >
-                                          <PauseCircle className="w-3.5 h-3.5 shrink-0" />
-                                          <span>{b('Suspend — সাময়িকভাবে স্থগিত', 'Suspend — Temporary Suspend', lang)}</span>
-                                        </button>
-                                      )
                                     )}
-                                    {can('student:deactivate') && st.status !== 'deactivated' && st.status !== 'archived' && (
+                                    {can('student:suspend') && st.status !== 'suspended' && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setStatusModalState({ student: st, mode: 'suspend' });
+                                          setOpenMoreId(null);
+                                        }}
+                                        className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg hover:bg-amber-50 dark:hover:bg-amber-950/30 text-amber-700 dark:text-amber-400 font-medium cursor-pointer"
+                                      >
+                                        <PauseCircle className="w-3.5 h-3.5 shrink-0" />
+                                        <span>{b('বহিষ্কৃত / সাসপেন্ড', 'Suspend Student', lang)}</span>
+                                      </button>
+                                    )}
+                                    {can('student:deactivate') && st.status !== 'deactivated' && (
                                       <button
                                         type="button"
                                         onClick={() => {
@@ -917,20 +1001,21 @@ export const StudentDirectoryPanel: React.FC<StudentDirectoryPanelProps> = ({
                                         className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg hover:bg-red-50 dark:hover:bg-red-950/30 text-red-700 dark:text-red-400 font-medium cursor-pointer"
                                       >
                                         <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
-                                        <span>{b('Deactivate — স্থায়ীভাবে নিষ্ক্রিয়', 'Deactivate — Permanent Deactivate', lang)}</span>
+                                        <span>{b('নিষেধাজ্ঞা / বাতিল', 'Ban / Deactivate', lang)}</span>
                                       </button>
                                     )}
-                                    {can('student:delete_archive') && st.status !== 'archived' && (
+                                    {can('student:delete_archive') && (
                                       <button
                                         type="button"
                                         onClick={() => {
-                                          onUpdateStudentStatus(st.id, 'archived', b('আর্কাইভ / অপসারণকৃত (Restore-যোগ্য)', 'Archived (recoverable)', lang));
+                                          setDeleteReasonInput('');
+                                          setDeleteTargetStudent(st);
                                           setOpenMoreId(null);
                                         }}
                                         className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg hover:bg-red-50 dark:hover:bg-red-950/30 text-red-700 dark:text-red-400 font-medium cursor-pointer"
                                       >
                                         <Trash2 className="w-3.5 h-3.5 shrink-0" />
-                                        <span>{b('Delete / Archive — আর্কাইভ করুন', 'Delete / Archive', lang)}</span>
+                                        <span>{b('ডিলিট (Delete)', 'Delete Permanently', lang)}</span>
                                       </button>
                                     )}
                                   </div>
@@ -1255,6 +1340,64 @@ export const StudentDirectoryPanel: React.FC<StudentDirectoryPanelProps> = ({
         initialClassFilter={classFilter === 'ALL' ? 'All' : classFilter}
         onClose={() => setQrStickersOpen(false)}
       />
+      {ownSchool && onBulkImportStudents && (
+        <BulkStudentImportModal
+          open={bulkImportOpen}
+          onClose={() => setBulkImportOpen(false)}
+          lang={lang}
+          school={ownSchool}
+          existingStudents={students}
+          onImportStudents={onBulkImportStudents}
+        />
+      )}
+      {deleteTargetStudent && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4" role="dialog" aria-modal="true">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl p-5 max-w-md w-full space-y-4 shadow-xl">
+            <h3 className="text-base font-bold text-slate-900 dark:text-white">
+              {b('শিক্ষার্থী স্থায়ীভাবে ডিলিট করুন', 'Delete Student Permanently', lang)}
+            </h3>
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              {b(
+                `"${deleteTargetStudent.nameBn}" (${deleteTargetStudent.permanentId})-কে তালিকা থেকে স্থায়ীভাবে ডিলিট করতে চান?`,
+                `Permanently delete "${deleteTargetStudent.nameEn}" (${deleteTargetStudent.permanentId})?`,
+                lang
+              )}
+            </p>
+            <input
+              type="text"
+              value={deleteReasonInput}
+              onChange={(e) => setDeleteReasonInput(e.target.value)}
+              placeholder={b('ডিলিট করার কারণ লিখুন...', 'Enter deletion reason...', lang)}
+              className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-white"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeleteTargetStudent(null)}
+                className="px-3.5 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200"
+              >
+                {b('বাতিল', 'Cancel', lang)}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const reason = deleteReasonInput.trim() || b('প্রশাসনিক অপসারণ', 'Administrative removal', lang);
+                  const idToDelete = deleteTargetStudent.id;
+                  setDeleteTargetStudent(null);
+                  if (onDeleteStudent) {
+                    onDeleteStudent(idToDelete, reason);
+                  } else {
+                    onUpdateStudentStatus(idToDelete, 'archived', reason);
+                  }
+                }}
+                className="px-3.5 py-1.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold"
+              >
+                {b('ডিলিট করুন', 'Delete Permanently', lang)}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -894,7 +894,7 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
                     text: b(`${registryClassFilter}-এ নতুন বিষয় যুক্ত হয়েছে।`, `Subject added to ${registryClassFilter}.`, lang),
                   });
                 }}
-                className="grid grid-cols-1 sm:grid-cols-6 gap-2.5 items-end"
+                className="grid grid-cols-1 sm:grid-cols-7 gap-2.5 items-end"
               >
                 <input
                   type="text"
@@ -925,7 +925,18 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
                   max={20}
                   value={newSubPeriods}
                   onChange={(e) => setNewSubPeriods(Number(e.target.value))}
+                  aria-label={b('সাপ্তাহিক পিরিয়ড', 'Weekly Periods', lang)}
                   placeholder="Periods"
+                  className="px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono"
+                />
+                <input
+                  type="number"
+                  min={10}
+                  max={200}
+                  value={newSubFullMarks}
+                  onChange={(e) => setNewSubFullMarks(Number(e.target.value))}
+                  aria-label={b('পূর্ণমান', 'Full Marks', lang)}
+                  placeholder={b('পূর্ণমান (১০০)', 'Full Marks', lang)}
                   className="px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono"
                 />
                 <select

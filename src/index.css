@@ -114,5 +114,20 @@
     color: #0f172a !important;
     break-inside: avoid !important;
   }
+  body.printing-admin-pdf-report {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    margin: 0 !important;
+    padding: 10mm !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  body.printing-admin-pdf-report #root {
+    display: none !important;
+  }
+  body.printing-admin-pdf-report .attendance-fee-pdf-portal {
+    display: block !important;
+    width: 100% !important;
+  }
 }
 

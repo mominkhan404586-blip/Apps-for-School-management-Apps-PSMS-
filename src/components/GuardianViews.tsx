@@ -44,8 +44,11 @@ import type {
   TeacherMessageItem,
   TeacherRecord,
 } from '../types';
-import { calculateBDGradeAndGPA } from '../utils/rbacAndGrading';
-import { DEFAULT_NCTB_GRADING_RULES } from '../utils/academicEngine';
+import {
+  DEFAULT_NCTB_GRADING_RULES,
+  calculateCustomGradeAndGPA,
+  computeEntryTotalMarks,
+} from '../utils/academicEngine';
 import { DEFAULT_NOTIFICATION_PREFERENCES } from '../utils/notificationAndNoticeEngine';
 import { pickPrimaryTermOrPublishedExam } from '../utils/examGovernanceEngine';
 import { resolveSchoolLiveTeachingStatus } from '../utils/schoolOperationsAndScheduleEngine';
@@ -967,8 +970,8 @@ export const GuardianViews: React.FC<GuardianViewsProps> = ({
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                   {childExamMarks.map((m) => {
-                    const total = m.written + m.oral + m.continuous;
-                    const g = calculateBDGradeAndGPA(total, m.fullMarks, m.passMarks);
+                    const total = computeEntryTotalMarks(m);
+                    const g = calculateCustomGradeAndGPA(total, m.fullMarks, m.passMarks, gradingRules);
                     return (
                       <tr key={m.subjectEn}>
                         <td className="py-2 font-semibold text-slate-900 dark:text-white">{b(m.subjectBn, m.subjectEn, lang)}</td>
@@ -993,7 +996,7 @@ export const GuardianViews: React.FC<GuardianViewsProps> = ({
               </p>
             ) : (
               childExamMarks.slice(0, 5).map((m, idx) => {
-                const total = m.written + m.oral + m.continuous;
+                const total = computeEntryTotalMarks(m);
                 const pct = m.fullMarks > 0 ? Math.min(100, Math.round((total / m.fullMarks) * 100)) : 0;
                 const palette = ['bg-blue-700', 'bg-sky-600', 'bg-emerald-600', 'bg-indigo-600', 'bg-teal-600'];
                 return (
@@ -1449,10 +1452,15 @@ export const GuardianViews: React.FC<GuardianViewsProps> = ({
 
   // Results / Progress / Study / Notices / Routine / Support
   const trendPoints = exams
-    .filter((ex) => ex.entries.some((en) => en.studentId === child.id))
+    .filter(
+      (ex) =>
+        ex.status === 'published' &&
+        (!ex.schoolId || ex.schoolId === child.schoolId) &&
+        ex.entries.some((en) => en.studentId === child.id)
+    )
     .map((ex) => {
       const entries = ex.entries.filter((en) => en.studentId === child.id);
-      const totalObt = entries.reduce((sum, en) => sum + en.written + en.oral + en.continuous, 0);
+      const totalObt = entries.reduce((sum, en) => sum + computeEntryTotalMarks(en), 0);
       const totalFull = entries.reduce((sum, en) => sum + en.fullMarks, 0);
       return {
         label: b(ex.titleBn, ex.titleEn, lang),
@@ -1519,6 +1527,7 @@ export const GuardianViews: React.FC<GuardianViewsProps> = ({
                 schools={school ? [school] : []}
                 students={[child]}
                 exams={exams}
+                gradingRules={gradingRules}
                 onCreateLocalExam={() => {}}
                 onToggleCentralTermPublish={() => {}}
                 onUpdateExamMark={() => {}}

@@ -1401,7 +1401,7 @@ export const AutoIdAttendanceScanner: React.FC<AutoIdAttendanceScannerProps> = (
                 {lastVerifiedScan.student ? (
                   <div className="flex items-center gap-3.5">
                     <img
-                      src={lastVerifiedScan.student.photoUrl || AVATARS.studentRahim}
+                      src={lastVerifiedScan.student.photoUrl || AVATARS.neutralUser}
                       alt={lastVerifiedScan.student.nameEn}
                       className="w-14 h-14 rounded-xl object-cover border-2 border-white dark:border-slate-700 shadow-sm shrink-0"
                     />

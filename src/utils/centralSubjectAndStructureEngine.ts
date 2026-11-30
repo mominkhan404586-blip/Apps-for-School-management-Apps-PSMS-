@@ -366,14 +366,35 @@ export function saveClassSectionsStep(
   };
 }
 
+const BN_DIGIT_MAP: Record<string, string> = {
+  '০': '0',
+  '১': '1',
+  '২': '2',
+  '৩': '3',
+  '৪': '4',
+  '৫': '5',
+  '৬': '6',
+  '৭': '7',
+  '৮': '8',
+  '৯': '9',
+};
+
+export function normalizeAcademicYear(year?: string): string {
+  if (!year) return '';
+  const ascii = year.replace(/[০-৯]/g, (d) => BN_DIGIT_MAP[d] ?? d).trim();
+  const yearMatch = ascii.match(/\d{4}/);
+  return yearMatch ? yearMatch[0] : ascii.toLowerCase();
+}
+
 export function isYearOrClassLocked(
   lockConfigs: SubjectYearLockConfig[],
   schoolId: string,
   academicYear: string,
   className?: string
 ): boolean {
+  const normYear = normalizeAcademicYear(academicYear);
   const rec = lockConfigs.find(
-    (l) => l.schoolId === schoolId && l.academicYear === academicYear
+    (l) => l.schoolId === schoolId && normalizeAcademicYear(l.academicYear) === normYear
   );
   if (!rec) return false;
   if (rec.yearLocked) return true;
@@ -390,13 +411,14 @@ export function previewMasterFrameworkImport(params: {
   const previewItems: { className: string; item: MasterSubjectFrameworkItem }[] = [];
   let skippedDuplicatesCount = 0;
 
+  const normYear = normalizeAcademicYear(params.academicYear);
   for (const cls of params.targetClasses) {
     for (const fw of params.frameworkItems) {
       if (!fw.applicableClasses.includes(cls)) continue;
       const dup = params.existingSchoolSubjects.some(
         (s) =>
           s.schoolId === params.schoolId &&
-          s.academicYear === params.academicYear &&
+          normalizeAcademicYear(s.academicYear) === normYear &&
           s.className === cls &&
           (s.groupName ?? '') === (fw.groupName ?? '') &&
           (s.code.toLowerCase() === fw.code.toLowerCase() ||
@@ -434,6 +456,7 @@ export function importSubjectsFromMasterFramework(params: {
   const next = [...params.existingSchoolSubjects];
   let addedCount = 0;
   let skippedLockedCount = 0;
+  const normYear = normalizeAcademicYear(params.academicYear);
 
   for (const cls of params.targetClasses) {
     if (isYearOrClassLocked(params.lockConfigs, params.schoolId, params.academicYear, cls)) {
@@ -445,7 +468,7 @@ export function importSubjectsFromMasterFramework(params: {
       const dup = next.some(
         (s) =>
           s.schoolId === params.schoolId &&
-          s.academicYear === params.academicYear &&
+          normalizeAcademicYear(s.academicYear) === normYear &&
           s.className === cls &&
           (s.groupName ?? '') === (fw.groupName ?? '') &&
           (s.code.toLowerCase() === fw.code.toLowerCase() ||
@@ -510,14 +533,19 @@ export function addInstitutionSubject(params: {
     };
   }
 
+  const normYear = normalizeAcademicYear(params.academicYear);
+  const safeFullMarks = Math.max(1, Math.round(params.fullMarks || 100));
+  const safePassMarks = Math.max(0, Math.min(Math.round(params.passMarks ?? Math.round(safeFullMarks * 0.33)), safeFullMarks));
+
   const dup = params.existingSchoolSubjects.some(
     (s) =>
       s.schoolId === params.schoolId &&
-      s.academicYear === params.academicYear &&
+      normalizeAcademicYear(s.academicYear) === normYear &&
       s.className === params.className &&
       (s.groupName ?? '') === (params.groupName ?? '') &&
-      (s.code.toLowerCase() === params.code.trim().toLowerCase() ||
-        s.nameEn.toLowerCase() === params.nameEn.trim().toLowerCase())
+      (s.code.trim().toLowerCase() === params.code.trim().toLowerCase() ||
+        s.nameEn.trim().toLowerCase() === params.nameEn.trim().toLowerCase() ||
+        s.nameBn.trim() === params.nameBn.trim())
   );
 
   if (dup) {
@@ -538,9 +566,9 @@ export function addInstitutionSubject(params: {
     code: params.code.trim(),
     nameBn: params.nameBn.trim(),
     nameEn: params.nameEn.trim(),
-    weeklyPeriods: params.weeklyPeriods,
-    fullMarks: params.fullMarks,
-    passMarks: params.passMarks,
+    weeklyPeriods: Math.max(1, Math.round(params.weeklyPeriods || 1)),
+    fullMarks: safeFullMarks,
+    passMarks: safePassMarks,
     type: params.type,
     origin: 'institution',
     status: 'active',
@@ -566,6 +594,7 @@ export function bulkApplySubjectsToClasses(params: {
   const next = [...params.existingSchoolSubjects];
   let appliedCount = 0;
   const nowIso = new Date().toISOString();
+  const normYear = normalizeAcademicYear(params.academicYear);
 
   for (const cls of params.targetClasses) {
     if (isYearOrClassLocked(params.lockConfigs, params.schoolId, params.academicYear, cls)) {
@@ -575,7 +604,7 @@ export function bulkApplySubjectsToClasses(params: {
       const dup = next.some(
         (s) =>
           s.schoolId === params.schoolId &&
-          s.academicYear === params.academicYear &&
+          normalizeAcademicYear(s.academicYear) === normYear &&
           s.className === cls &&
           (s.groupName ?? '') === (src.groupName ?? '') &&
           s.code.toLowerCase() === src.code.toLowerCase()
@@ -603,8 +632,10 @@ export function copySubjectsFromPreviousYear(params: {
   toYear: string;
   actorName: string;
 }): { copiedCount: number; nextSubjects: SchoolSubjectRecord[] } {
+  const normFrom = normalizeAcademicYear(params.fromYear);
+  const normTo = normalizeAcademicYear(params.toYear);
   const sourceList = params.existingSchoolSubjects.filter(
-    (s) => s.schoolId === params.schoolId && s.academicYear === params.fromYear && s.status === 'active'
+    (s) => s.schoolId === params.schoolId && normalizeAcademicYear(s.academicYear) === normFrom && s.status === 'active'
   );
   const next = [...params.existingSchoolSubjects];
   let copiedCount = 0;
@@ -614,7 +645,7 @@ export function copySubjectsFromPreviousYear(params: {
     const dup = next.some(
       (s) =>
         s.schoolId === params.schoolId &&
-        s.academicYear === params.toYear &&
+        normalizeAcademicYear(s.academicYear) === normTo &&
         s.className === src.className &&
         (s.groupName ?? '') === (src.groupName ?? '') &&
         s.code.toLowerCase() === src.code.toLowerCase()
@@ -765,12 +796,13 @@ export function getActiveSubjectsForDropdown(params: {
   className: string;
   groupName?: ClassStreamGroup;
 }): SchoolSubjectRecord[] {
+  const normYear = normalizeAcademicYear(params.academicYear);
   return params.schoolSubjects.filter(
     (s) =>
       s.schoolId === params.schoolId &&
       s.className === params.className &&
       s.status === 'active' &&
-      (!params.academicYear || s.academicYear === params.academicYear) &&
+      (!normYear || normalizeAcademicYear(s.academicYear) === normYear) &&
       (!params.groupName || !s.groupName || s.groupName === params.groupName)
   );
 }

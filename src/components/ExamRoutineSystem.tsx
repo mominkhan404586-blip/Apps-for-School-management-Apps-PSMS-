@@ -74,13 +74,13 @@ export const ExamRoutineSystem: React.FC<ExamRoutineSystemProps> = ({
   // New slot form
   const [subjectBn, setSubjectBn] = useState('বিজ্ঞান');
   const [subjectEn, setSubjectEn] = useState('Science');
-  const [examDate, setExamDate] = useState('2026-11-28');
+  const [examDate, setExamDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [startTime, setStartTime] = useState('10:00');
   const [endTime, setEndTime] = useState('12:00');
   const [fullMarks, setFullMarks] = useState(100);
-  const [room, setRoom] = useState('Hall A · Room 104');
-  const [seatAllocation, setSeatAllocation] = useState('Roll 1 – 35');
-  const [invigilatorId, setInvigilatorId] = useState(teachers[0]?.id ?? 'tch-2');
+  const [room, setRoom] = useState('');
+  const [seatAllocation, setSeatAllocation] = useState('');
+  const [invigilatorId, setInvigilatorId] = useState(teachers[0]?.id ?? '');
   const [examType, setExamType] = useState<ExamRoutineSlot['examType']>('Written');
   const [publishConflicts, setPublishConflicts] = useState<ExamRoutineConflict[]>([]);
   const [publishMessage, setPublishMessage] = useState('');
@@ -242,8 +242,8 @@ export const ExamRoutineSystem: React.FC<ExamRoutineSystemProps> = ({
       status: 'Draft',
       slots: [],
       createdBy: actorName,
-      createdAt: '2026-11-19',
-      updatedAt: '2026-11-19',
+      createdAt: new Date().toISOString().slice(0, 10),
+      updatedAt: new Date().toISOString().slice(0, 10),
     };
     onUpdateExamRoutines([created, ...examRoutines], `Exam Routine Draft created (${newClass})`);
     setActiveRoutineId(created.id);
@@ -272,7 +272,7 @@ export const ExamRoutineSystem: React.FC<ExamRoutineSystemProps> = ({
     };
     const next = examRoutines.map((r) =>
       r.id === activeRoutine.id
-        ? { ...r, slots: [...r.slots, slot], updatedAt: '2026-11-19' }
+        ? { ...r, slots: [...r.slots, slot], updatedAt: new Date().toISOString().slice(0, 10) }
         : r
     );
     onUpdateExamRoutines(next, 'Exam slot added');

@@ -26,7 +26,8 @@ import type {
   TeacherRecord,
   TeacherSubjectAssignment,
 } from '../types';
-import { calculateBDGradeAndGPA, computeStudentMeritList } from './rbacAndGrading';
+import { calculateBDGradeAndGPA, computeStudentMeritList, evaluateGradeWithRules } from './rbacAndGrading';
+import { pickPrimaryTermOrPublishedExam } from './examGovernanceEngine';
 
 export const SUBSTITUTE_REASONS: SubstituteReason[] = [
   'Teacher Absent',
@@ -67,9 +68,7 @@ export function canTeacherEnterSubjectMarks(
     return teacherAssignments.some((a) => {
       const subjectMatch =
         a.subjectBn.trim().toLowerCase() === normSubBn ||
-        a.subjectEn.trim().toLowerCase() === normSubEn ||
-        normSubBn.includes(a.subjectBn.trim().toLowerCase()) ||
-        a.subjectBn.trim().toLowerCase().includes(normSubBn);
+        a.subjectEn.trim().toLowerCase() === normSubEn;
       const classMatch = !className || a.className === className;
       return subjectMatch && classMatch;
     });
@@ -78,8 +77,7 @@ export function canTeacherEnterSubjectMarks(
   const subjectInProfile = teacher.subjects.some(
     (s) =>
       s.trim().toLowerCase() === normSubBn ||
-      s.trim().toLowerCase() === normSubEn ||
-      normSubBn.includes(s.trim().toLowerCase())
+      s.trim().toLowerCase() === normSubEn
   );
   const classInProfile = !className || teacher.assignedClasses.includes(className);
   return subjectInProfile && classInProfile;
@@ -137,38 +135,21 @@ export function calculateCustomGradeAndGPA(
   if (!rules || rules.length === 0) {
     return calculateBDGradeAndGPA(obtainedMarks, fullMarks, passMarks);
   }
-  const safeFull = fullMarks > 0 ? fullMarks : 100;
-  const clamped = Math.max(0, Math.min(obtainedMarks, safeFull));
-  const percentage = Number(((clamped / safeFull) * 100).toFixed(2));
-  const passPercent = (passMarks / safeFull) * 100;
+  return evaluateGradeWithRules(obtainedMarks, fullMarks, passMarks, rules);
+}
 
-  if (percentage < passPercent) {
-    return { totalObtained: clamped, percentage, letterGrade: 'F', gpa: 0.0, passed: false };
-  }
-
-  const sorted = [...rules].sort((a, b) => b.minPercent - a.minPercent);
-  const matched =
-    sorted.find((r) => percentage >= r.minPercent && percentage <= r.maxPercent) ??
-    sorted.find((r) => percentage >= r.minPercent);
-
-  if (!matched) {
-    return calculateBDGradeAndGPA(obtainedMarks, fullMarks, passMarks);
-  }
-
-  return {
-    totalObtained: clamped,
-    percentage,
-    letterGrade: matched.letterGrade,
-    gpa: matched.gradePoint,
-    passed: matched.gradePoint > 0 && matched.letterGrade !== 'F',
-  };
+function safeNonNegativeNum(value: unknown): number {
+  const num = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(num) && num >= 0 ? num : 0;
 }
 
 export function computeEntryTotalMarks(entry: ExamMarkEntry): number {
-  if (typeof entry.mcq === 'number') {
-    return entry.written + entry.mcq + entry.oral + entry.continuous;
-  }
-  return entry.written + entry.oral + entry.continuous;
+  return (
+    safeNonNegativeNum(entry.written) +
+    safeNonNegativeNum(entry.mcq) +
+    safeNonNegativeNum(entry.oral) +
+    safeNonNegativeNum(entry.continuous)
+  );
 }
 
 export function computeClassworkStats(items: ClassworkItem[]) {
@@ -228,9 +209,10 @@ export function computeStudentAcademicProgress(
   classworks: ClassworkItem[],
   gradingRules: GradingRuleItem[] = DEFAULT_NCTB_GRADING_RULES
 ): StudentAcademicProgressSummary {
-  const exam = exams[0];
+  const scopedExams = exams.filter((e) => !e.schoolId || e.schoolId === student.schoolId);
+  const exam = pickPrimaryTermOrPublishedExam(scopedExams) ?? scopedExams[0];
   const entries = exam ? exam.entries : [];
-  const meritList = computeStudentMeritList(entries);
+  const meritList = computeStudentMeritList(entries, gradingRules);
   const studentMerit = meritList.find((m) => m.studentId === student.id);
 
   const myEntries = entries.filter((e) => e.studentId === student.id);
@@ -422,10 +404,12 @@ export function computeAcademicReportsBundle(
   exams: ExamRecord[],
   studentAssignments: AssignmentItem[],
   curriculum: CurriculumUnit[],
-  lessonPlans: LessonPlanItem[]
+  lessonPlans: LessonPlanItem[],
+  gradingRules: GradingRuleItem[] = DEFAULT_NCTB_GRADING_RULES
 ): AcademicReportSummaryBundle {
-  const entries = exams[0]?.entries ?? [];
-  const meritList = computeStudentMeritList(entries);
+  const primaryExam = pickPrimaryTermOrPublishedExam(exams) ?? exams[0];
+  const entries = primaryExam?.entries ?? [];
+  const meritList = computeStudentMeritList(entries, gradingRules);
 
   // Class performance
   const classes = Array.from(new Set(students.map((s) => s.className)));
@@ -799,8 +783,10 @@ export function validateMarksEntrySubmission(
       missingCount += 1;
       continue;
     }
+    const rawParts = [entry.written, entry.mcq ?? 0, entry.oral, entry.continuous];
+    const hasInvalidPart = rawParts.some((v) => !Number.isFinite(v) || v < 0);
     const total = computeEntryTotalMarks(entry);
-    if (Number.isNaN(total) || entry.written < 0 || (entry.mcq ?? 0) < 0 || total > entry.fullMarks) {
+    if (hasInvalidPart || !Number.isFinite(total) || total < 0 || total > entry.fullMarks) {
       errors.push(`Invalid marks range for Roll ${stu.roll} (${stu.nameBn}): total=${total}/${entry.fullMarks}.`);
     }
   }
@@ -1033,7 +1019,7 @@ export function computeSubjectAndOverallPositions(
 
   const classEntries = exam.entries.filter((e) => (e.className ?? exam.className) === student.className);
   const myEntries = classEntries.filter((e) => e.studentId === student.id);
-  const meritList = computeStudentMeritList(classEntries);
+  const meritList = computeStudentMeritList(classEntries, gradingRules);
   const myMerit = meritList.find((m) => m.studentId === student.id);
 
   const subjects = myEntries.map((entry) => {
@@ -1649,11 +1635,12 @@ export function computeComprehensiveResultViews(
         };
       });
 
-      const avgPct = totalFull > 0 ? Number(((totalObtained / totalFull) * 100).toFixed(1)) : 0;
+      const rawAvgPct = totalFull > 0 ? (totalObtained / totalFull) * 100 : 0;
+      const avgPct = Number(rawAvgPct.toFixed(1));
       const gpa = anyFailed ? 0.0 : Number((gpaSum / Math.max(1, group.entries.length)).toFixed(2));
       const overallGradeObj = anyFailed
         ? { letterGrade: 'F' }
-        : calculateCustomGradeAndGPA(avgPct, 100, 33, gradingRules);
+        : calculateCustomGradeAndGPA(rawAvgPct, 100, 0, gradingRules);
 
       const firstEntry = group.entries[0];
       return {

@@ -1,0 +1,78 @@
+name: PSMS Web Deploy (Cloud Run)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  CLOUD_RUN_SERVICE: school-management-system-sms
+  CLOUD_RUN_REGION: asia-southeast1
+
+jobs:
+  verify-build-and-deploy:
+    name: Verify, Build & Deploy Live Web App
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install Dependencies
+        run: npm install --no-audit --no-fund --legacy-peer-deps
+
+      - name: Validate Firebase Rules
+        run: |
+          if [ -f "firestore.rules" ]; then
+            npx eslint firestore.rules
+          fi
+          if [ -f "database.rules.json" ]; then
+            node -e "JSON.parse(require('fs').readFileSync('database.rules.json', 'utf8'))"
+          fi
+
+      - name: TypeScript Lint & Unit Tests
+        run: |
+          npm run lint
+          npx --yes tsx --test src/utils/*.test.ts
+
+      - name: Build Production Bundle
+        env:
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || 'https://school-management-system-sms-798667902569.asia-southeast1.run.app' }}
+          VITE_LIVE_WEB_APP_URL: ${{ vars.VITE_LIVE_WEB_APP_URL || 'https://school-management-system-sms-798667902569.asia-southeast1.run.app' }}
+          VITE_ANDROID_APK_URL: ${{ vars.VITE_ANDROID_APK_URL || format('{0}/{1}/releases/latest/download/psms-android.apk', github.server_url, github.repository) }}
+          VITE_GITHUB_REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: npm run build
+
+      - name: Check Cloud Run Deployment Credentials
+        id: gcp_check
+        run: |
+          if [ -n "${{ secrets.GCP_SA_KEY }}" ] && [ -n "${{ secrets.GCP_PROJECT_ID }}" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "Notice: Configure GCP_PROJECT_ID and GCP_SA_KEY repository secrets to enable automatic Cloud Run deployment."
+          fi
+
+      - name: Authenticate to Google Cloud
+        if: steps.gcp_check.outputs.configured == 'true'
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Deploy to Cloud Run
+        if: steps.gcp_check.outputs.configured == 'true'
+        uses: google-github-actions/deploy-cloudrun@v2
+        with:
+          service: ${{ env.CLOUD_RUN_SERVICE }}
+          region: ${{ env.CLOUD_RUN_REGION }}
+          source: .
+          flags: '--allow-unauthenticated'

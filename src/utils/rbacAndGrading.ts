@@ -1,4 +1,4 @@
-import type { Role, StudentRecord, ExamMarkEntry } from '../types';
+import type { Role, StudentRecord, ExamMarkEntry, GradingRuleItem } from '../types';
 
 export interface GradeResult {
   totalObtained: number;
@@ -8,28 +8,86 @@ export interface GradeResult {
   passed: boolean;
 }
 
+function toFiniteNonNegative(value: unknown, fallback = 0): number {
+  const num = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(num) && num >= 0 ? num : fallback;
+}
+
 /**
  * Computes Bangladesh NCTB standard Letter Grade and GPA from obtained marks.
+ * Uses exact mark comparison for pass threshold and unrounded ratio for grade bands
+ * so fractional marks like 20/60 (33.333%) or 79.96% never misclassify.
  */
 export function calculateBDGradeAndGPA(
   obtainedMarks: number,
   fullMarks = 100,
   passMarks = 33
 ): GradeResult {
-  const safeFull = fullMarks > 0 ? fullMarks : 100;
-  const clamped = Math.max(0, Math.min(obtainedMarks, safeFull));
-  const percentage = Number(((clamped / safeFull) * 100).toFixed(2));
-  const passPercent = (passMarks / safeFull) * 100;
+  const safeFull = Number.isFinite(fullMarks) && fullMarks > 0 ? fullMarks : 100;
+  const safePass = Number.isFinite(passMarks) && passMarks >= 0 ? Math.min(passMarks, safeFull) : 0;
+  const safeObtained = Number.isFinite(obtainedMarks) ? obtainedMarks : 0;
+  const clamped = Math.max(0, Math.min(safeObtained, safeFull));
+  const rawPercent = (clamped / safeFull) * 100;
+  const percentage = Number(rawPercent.toFixed(2));
 
-  if (percentage < passPercent) {
+  if (clamped < safePass) {
     return { totalObtained: clamped, percentage, letterGrade: 'F', gpa: 0.0, passed: false };
   }
-  if (percentage >= 80) return { totalObtained: clamped, percentage, letterGrade: 'A+', gpa: 5.0, passed: true };
-  if (percentage >= 70) return { totalObtained: clamped, percentage, letterGrade: 'A', gpa: 4.0, passed: true };
-  if (percentage >= 60) return { totalObtained: clamped, percentage, letterGrade: 'A-', gpa: 3.5, passed: true };
-  if (percentage >= 50) return { totalObtained: clamped, percentage, letterGrade: 'B', gpa: 3.0, passed: true };
-  if (percentage >= 40) return { totalObtained: clamped, percentage, letterGrade: 'C', gpa: 2.0, passed: true };
+  if (rawPercent >= 80) return { totalObtained: clamped, percentage, letterGrade: 'A+', gpa: 5.0, passed: true };
+  if (rawPercent >= 70) return { totalObtained: clamped, percentage, letterGrade: 'A', gpa: 4.0, passed: true };
+  if (rawPercent >= 60) return { totalObtained: clamped, percentage, letterGrade: 'A-', gpa: 3.5, passed: true };
+  if (rawPercent >= 50) return { totalObtained: clamped, percentage, letterGrade: 'B', gpa: 3.0, passed: true };
+  if (rawPercent >= 40) return { totalObtained: clamped, percentage, letterGrade: 'C', gpa: 2.0, passed: true };
   return { totalObtained: clamped, percentage, letterGrade: 'D', gpa: 1.0, passed: true };
+}
+
+export function evaluateGradeWithRules(
+  obtainedMarks: number,
+  fullMarks = 100,
+  passMarks = 33,
+  customRules?: GradingRuleItem[]
+): {
+  totalObtained: number;
+  percentage: number;
+  letterGrade: string;
+  gpa: number;
+  passed: boolean;
+} {
+  if (!customRules || customRules.length === 0) {
+    return calculateBDGradeAndGPA(obtainedMarks, fullMarks, passMarks);
+  }
+  const safeFull = Number.isFinite(fullMarks) && fullMarks > 0 ? fullMarks : 100;
+  const safePass = Number.isFinite(passMarks) && passMarks >= 0 ? Math.min(passMarks, safeFull) : 0;
+  const safeObtained = Number.isFinite(obtainedMarks) ? obtainedMarks : 0;
+  const clamped = Math.max(0, Math.min(safeObtained, safeFull));
+  const rawPercent = (clamped / safeFull) * 100;
+  const percentage = Number(rawPercent.toFixed(2));
+
+  if (clamped < safePass) {
+    return { totalObtained: clamped, percentage, letterGrade: 'F', gpa: 0.0, passed: false };
+  }
+
+  const sorted = [...customRules].sort((a, b) => b.minPercent - a.minPercent);
+  const matched =
+    sorted.find(
+      (r, idx) =>
+        rawPercent >= r.minPercent &&
+        (idx === 0
+          ? rawPercent <= Math.max(100, r.maxPercent)
+          : rawPercent < sorted[idx - 1].minPercent || rawPercent <= r.maxPercent)
+    ) ?? sorted.find((r) => rawPercent >= r.minPercent);
+
+  if (!matched) {
+    return calculateBDGradeAndGPA(obtainedMarks, fullMarks, passMarks);
+  }
+
+  return {
+    totalObtained: clamped,
+    percentage,
+    letterGrade: matched.letterGrade,
+    gpa: matched.gradePoint,
+    passed: matched.gradePoint > 0 && matched.letterGrade !== 'F',
+  };
 }
 
 export interface StudentMeritSummary {
@@ -44,7 +102,10 @@ export interface StudentMeritSummary {
   rank: number;
 }
 
-export function computeStudentMeritList(entries: ExamMarkEntry[]): StudentMeritSummary[] {
+export function computeStudentMeritList(
+  entries: ExamMarkEntry[],
+  customRules?: GradingRuleItem[]
+): StudentMeritSummary[] {
   const grouped = new Map<string, { name: string; roll: number; items: ExamMarkEntry[] }>();
 
   for (const entry of entries) {
@@ -64,17 +125,24 @@ export function computeStudentMeritList(entries: ExamMarkEntry[]): StudentMeritS
     let anyFailed = false;
 
     for (const item of group.items) {
-      const sum = item.written + (item.mcq ?? 0) + item.oral + item.continuous;
-      const grade = calculateBDGradeAndGPA(sum, item.fullMarks, item.passMarks);
+      const sum =
+        toFiniteNonNegative(item.written) +
+        toFiniteNonNegative(item.mcq) +
+        toFiniteNonNegative(item.oral) +
+        toFiniteNonNegative(item.continuous);
+      const itemFull = Number.isFinite(item.fullMarks) && item.fullMarks > 0 ? item.fullMarks : 100;
+      const grade = evaluateGradeWithRules(sum, itemFull, item.passMarks, customRules);
       totalObtained += grade.totalObtained;
-      totalFull += item.fullMarks;
+      totalFull += itemFull;
       gpaSum += grade.gpa;
       if (!grade.passed) anyFailed = true;
     }
 
     const avgGpa = anyFailed ? 0.0 : Number((gpaSum / group.items.length).toFixed(2));
     const overallPct = totalFull > 0 ? (totalObtained / totalFull) * 100 : 0;
-    const overallGrade = anyFailed ? 'F' : calculateBDGradeAndGPA(overallPct, 100, 33).letterGrade;
+    const overallGrade = anyFailed
+      ? 'F'
+      : evaluateGradeWithRules(overallPct, 100, 0, customRules).letterGrade;
 
     summaries.push({
       studentId,

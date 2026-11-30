@@ -206,11 +206,13 @@ export async function syncSchoolToFirestore(school: SchoolRecord): Promise<Cloud
   return { ok: true };
 }
 
-export async function syncTeacherToFirestore(teacher: TeacherRecord): Promise<void> {
+export async function syncTeacherToFirestore(teacher: TeacherRecord): Promise<CloudSyncOutcome> {
   const user = auth.currentUser;
-  if (!user || !user.emailVerified) return;
+  if (!user || !user.emailVerified) return { ok: true };
   const payload = buildFirestoreTeacherPayload(teacher, user.uid);
-  await upsertFirestoreDocStrict('teachers', payload.teacherId, payload);
+  const fsOutcome = await upsertFirestoreDocStrict('teachers', payload.teacherId, payload);
+
+  let rtdbError: string | undefined;
   await rtdbUpdate(rtdbRef(rtdb, `schools/${payload.schoolId}/teachers/${payload.teacherId}`), {
     teacherId: payload.teacherId,
     schoolId: payload.schoolId,
@@ -219,17 +221,29 @@ export async function syncTeacherToFirestore(teacher: TeacherRecord): Promise<vo
     email: (teacher.email || '').slice(0, 254),
     mobile: (teacher.mobile || '').slice(0, 24),
     designation: (teacher.designation || '').slice(0, 120),
-    status: payload.status === 'suspended' || payload.status === 'pending' ? payload.status : 'active',
+    status: payload.status,
     updatedByUid: user.uid,
     updatedAt: rtdbServerTimestamp(),
-  }).catch(() => {});
+  }).catch((err) => {
+    rtdbError = err instanceof Error ? err.message : String(err);
+  });
+
+  if (!fsOutcome.ok) {
+    return { ok: false, errorMessage: fsOutcome.errorMessage };
+  }
+  if (rtdbError && !rtdbError.toLowerCase().includes('permission')) {
+    return { ok: false, errorMessage: rtdbError };
+  }
+  return { ok: true };
 }
 
-export async function syncStudentToFirestore(student: StudentRecord): Promise<void> {
+export async function syncStudentToFirestore(student: StudentRecord): Promise<CloudSyncOutcome> {
   const user = auth.currentUser;
-  if (!user || !user.emailVerified) return;
+  if (!user || !user.emailVerified) return { ok: true };
   const payload = buildFirestoreStudentPayload(student, user.uid);
-  await upsertFirestoreDocStrict('students', payload.studentId, payload);
+  const fsOutcome = await upsertFirestoreDocStrict('students', payload.studentId, payload);
+
+  let rtdbError: string | undefined;
   await rtdbUpdate(rtdbRef(rtdb, `schools/${payload.schoolId}/students/${payload.studentId}`), {
     studentId: payload.studentId,
     schoolId: payload.schoolId,
@@ -239,10 +253,20 @@ export async function syncStudentToFirestore(student: StudentRecord): Promise<vo
     section: (student.section || '').slice(0, 64),
     roll: student.roll,
     guardianMobile: (student.guardianMobile || '').slice(0, 24),
-    status: payload.status === 'suspended' || payload.status === 'pending' ? payload.status : 'active',
+    status: payload.status,
     updatedByUid: user.uid,
     updatedAt: rtdbServerTimestamp(),
-  }).catch(() => {});
+  }).catch((err) => {
+    rtdbError = err instanceof Error ? err.message : String(err);
+  });
+
+  if (!fsOutcome.ok) {
+    return { ok: false, errorMessage: fsOutcome.errorMessage };
+  }
+  if (rtdbError && !rtdbError.toLowerCase().includes('permission')) {
+    return { ok: false, errorMessage: rtdbError };
+  }
+  return { ok: true };
 }
 
 export async function syncClassToFirestore(

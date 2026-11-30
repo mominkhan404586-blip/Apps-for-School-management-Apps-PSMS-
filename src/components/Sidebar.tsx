@@ -331,7 +331,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div className="mx-3 mt-3 mb-1 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-center space-y-2">
           <div className="relative w-14 h-14 mx-auto">
             <img
-              src={studentIdentity.photoUrl || AVATARS.studentRahim}
+              src={studentIdentity.photoUrl || AVATARS.neutralUser}
               alt={studentIdentity.nameEn}
               referrerPolicy="no-referrer"
               className="w-14 h-14 rounded-full object-cover border-2 border-blue-500"

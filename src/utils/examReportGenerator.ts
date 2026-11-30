@@ -143,17 +143,16 @@ export function buildExamPdfReportData(params: {
               ).toFixed(2)
             )
           : 0;
-      const overallPct =
-        totalFullMarks > 0
-          ? Number(((totalObtained / totalFullMarks) * 100).toFixed(2))
-          : 0;
+      const rawOverallPct =
+        totalFullMarks > 0 ? (totalObtained / totalFullMarks) * 100 : 0;
+      const overallPct = Number(rawOverallPct.toFixed(2));
 
       const overallGrade = anyFailed
         ? 'F'
         : calculateCustomGradeAndGPA(
-            totalObtained,
-            totalFullMarks || 100,
-            Math.round((totalFullMarks || 100) * 0.33),
+            rawOverallPct,
+            100,
+            0,
             gradingRules
           ).letterGrade;
 

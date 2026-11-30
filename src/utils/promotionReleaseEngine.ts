@@ -96,7 +96,7 @@ export function executeBulkClassPromotion(
       enrollmentStatus: 'promoted' as const,
       academicSnapshots: [...(st.academicSnapshots ?? []), snapshot],
       admissionHistory: [
-        ...st.admissionHistory,
+        ...(st.admissionHistory ?? []),
         `${params.sourceAcademicYear} → ${params.targetAcademicYear}: ${st.className} থেকে ${params.targetClassName}-এ উন্নীত (Promoted)`,
       ],
     };
@@ -191,7 +191,7 @@ export function executeBulkClassRelease(
       enrollmentStatus: 'released' as const,
       academicSnapshots: [...(st.academicSnapshots ?? []), snapshot],
       admissionHistory: [
-        ...st.admissionHistory,
+        ...(st.admissionHistory ?? []),
         `${params.sourceAcademicYear}: ${st.className} থেকে সমাপন / রিলিজ (Released — সকল রেকর্ড সংরক্ষিত)`,
       ],
     };

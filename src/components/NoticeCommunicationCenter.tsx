@@ -138,9 +138,13 @@ export const NoticeCommunicationCenter: React.FC<NoticeCommunicationCenterProps>
   const [sectionsDraft, setSectionsDraft] = useState('ক (A), খ (B)');
   const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
   const [validityLabel, setValidityLabel] = useState('7 Days');
-  const [expiresAt, setExpiresAt] = useState('2026-11-26');
+  const [expiresAt, setExpiresAt] = useState(() => {
+    const d = new Date();
+    d.setDate(d.getDate() + 7);
+    return d.toISOString().slice(0, 10);
+  });
   const [publishMode, setPublishMode] = useState<'Published' | 'Scheduled' | 'Draft'>('Published');
-  const [scheduledAt, setScheduledAt] = useState('2026-11-21T09:00');
+  const [scheduledAt, setScheduledAt] = useState(() => new Date().toISOString().slice(0, 16));
   const [isEmergency, setIsEmergency] = useState(false);
 
   // Image attachment state (composer)
@@ -509,7 +513,7 @@ export const NoticeCommunicationCenter: React.FC<NoticeCommunicationCenterProps>
                 type="text"
                 value={titleBn}
                 onChange={(e) => setTitleBn(e.target.value)}
-                placeholder={b('যেমন: বিশেষ অভিভাবক সভা ও রুটিন আপডেট', 'e.g. Special PTM & Routine Update', lang)}
+                placeholder={b('নোটিশের শিরোনাম লিখুন', 'Enter notice subject', lang)}
                 className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 outline-none"
               />
             </div>

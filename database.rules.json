@@ -129,7 +129,7 @@
               ".validate": "newData.isString()&&newData.val().length<=120"
             },
             "status": {
-              ".validate": "newData.val()=='active'||newData.val()=='pending'||newData.val()=='suspended'"
+              ".validate": "newData.val()=='active'||newData.val()=='pending'||newData.val()=='under_review'||newData.val()=='suspended'||newData.val()=='rejected'||newData.val()=='deactivated'||newData.val()=='archived'"
             },
             "updatedAt": {
               ".validate": "newData.isNumber()||newData.isString()"
@@ -152,7 +152,7 @@
               ".validate": "newData.isString()&&newData.val().length<=120"
             },
             "status": {
-              ".validate": "newData.val()=='active'||newData.val()=='pending'||newData.val()=='suspended'"
+              ".validate": "newData.val()=='active'||newData.val()=='pending'||newData.val()=='under_review'||newData.val()=='suspended'||newData.val()=='rejected'||newData.val()=='deactivated'||newData.val()=='archived'"
             },
             "updatedAt": {
               ".validate": "newData.isNumber()||newData.isString()"

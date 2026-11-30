@@ -60,7 +60,7 @@ export interface RoleBottomNavConfig {
   moreTabs: BottomNavItem[];
 }
 
-const ROLE_BOTTOM_NAV_MAP: Record<Role, RoleBottomNavConfig> = {
+const ROLE_BOTTOM_NAV_MAP: Partial<Record<Role, RoleBottomNavConfig>> = {
   central_admin: {
     role: 'central_admin',
     primaryTabs: [
@@ -162,7 +162,7 @@ const ROLE_BOTTOM_NAV_MAP: Record<Role, RoleBottomNavConfig> = {
 };
 
 export const getBottomNavConfig = (role: Role): RoleBottomNavConfig => {
-  return ROLE_BOTTOM_NAV_MAP[role];
+  return (ROLE_BOTTOM_NAV_MAP[role] ?? ROLE_BOTTOM_NAV_MAP.guardian)!;
 };
 
 export const isMoreDrawerTabActive = (role: Role, activeTab: string): boolean => {

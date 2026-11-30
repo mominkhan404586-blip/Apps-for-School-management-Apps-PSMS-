@@ -252,7 +252,7 @@ export const StudentProfileModal: React.FC<{
           <div className="flex items-center gap-4">
             <div className="relative shrink-0">
               <img
-                src={student.photoUrl ?? AVATARS.studentRahim}
+                src={student.photoUrl ?? AVATARS.neutralUser}
                 alt={student.nameEn}
                 referrerPolicy="no-referrer"
                 className="w-16 h-16 rounded-xl object-cover border border-slate-200 dark:border-slate-700"
@@ -404,7 +404,7 @@ export const StudentProfileModal: React.FC<{
                   {b('ভর্তি ও শ্রেণি উন্নয়ন ইতিহাস', 'Admission & Promotion History', lang)}
                 </h4>
                 <ul className="space-y-1.5 text-xs text-slate-700 dark:text-slate-300">
-                  {student.admissionHistory.map((h, i) => (
+                  {(student.admissionHistory ?? []).map((h, i) => (
                     <li key={`${h}-${i}`} className="flex items-center gap-2">
                       <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                       <span>{h}</span>
@@ -468,7 +468,7 @@ export const StudentProfileModal: React.FC<{
                     type="text"
                     value={tcTargetSchool}
                     onChange={(e) => setTcTargetSchool(e.target.value)}
-                    placeholder={b('যেমন: আদর্শ বালিকা উচ্চ বিদ্যালয়', 'e.g. Adarsha Girls High School', lang)}
+                    placeholder={b('গন্তব্য বিদ্যালয়ের নাম লিখুন', 'Enter destination school name', lang)}
                     className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 outline-none"
                   />
                 </div>
@@ -552,7 +552,7 @@ export const StudentProfileModal: React.FC<{
 
               <div className="flex items-center gap-4">
                 <img
-                  src={student.photoUrl ?? AVATARS.studentRahim}
+                  src={student.photoUrl ?? AVATARS.neutralUser}
                   alt={student.nameEn}
                   referrerPolicy="no-referrer"
                   className="w-20 h-20 rounded-xl object-cover border-2 border-white dark:border-slate-700 shadow-xs shrink-0"
@@ -811,7 +811,7 @@ export const AddStudentModal: React.FC<{
                 type="text"
                 value={nameBn}
                 onChange={(e) => setNameBn(e.target.value)}
-                placeholder="যেমন: তানভীর আহমেদ"
+                placeholder={b('শিক্ষার্থীর পূর্ণ নাম (বাংলায়)', 'Full name in Bangla', lang)}
                 className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 outline-none focus:border-blue-600"
               />
             </div>
@@ -821,7 +821,7 @@ export const AddStudentModal: React.FC<{
                 type="text"
                 value={nameEn}
                 onChange={(e) => setNameEn(e.target.value)}
-                placeholder="e.g. Tanvir Ahmed"
+                placeholder={b('পূর্ণ নাম (ইংরেজিতে)', 'Full name in English', lang)}
                 className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 outline-none focus:border-blue-600"
               />
             </div>

@@ -190,3 +190,71 @@ test('Centralized Subject Registry supports Gov Import, Institution Add, Bulk Ap
   });
   assert.equal(lockedAdd.ok, false);
 });
+
+test('Bengali academic year formats match 2026 registry subjects and locks, and duplicate nameBn is blocked', () => {
+  const schoolId = 'SCH-BN-YEAR';
+  const resAdd = addInstitutionSubject({
+    existingSchoolSubjects: [],
+    schoolId,
+    academicYear: '২০২৬ শিক্ষাবর্ষ',
+    className: 'Class 4',
+    code: 'SUB-101',
+    nameBn: 'চারু ও কারুকলা',
+    nameEn: 'Arts and Crafts',
+    weeklyPeriods: 2,
+    fullMarks: 60,
+    passMarks: 20,
+    type: 'Optional',
+    actorName: 'Head Teacher',
+    lockConfigs: [],
+  });
+  assert.equal(resAdd.ok, true);
+
+  // Lookup using English '2026' must still retrieve the subject registered under '২০২৬ শিক্ষাবর্ষ'
+  const active = getActiveSubjectsForDropdown({
+    schoolSubjects: resAdd.nextSubjects,
+    schoolId,
+    academicYear: '2026',
+    className: 'Class 4',
+  });
+  assert.equal(active.length, 1);
+  assert.equal(active[0].code, 'SUB-101');
+  assert.equal(active[0].fullMarks, 60);
+
+  // Duplicate Bengali name in same class/year with different code must be rejected
+  const dupBn = addInstitutionSubject({
+    existingSchoolSubjects: resAdd.nextSubjects,
+    schoolId,
+    academicYear: '2026',
+    className: 'Class 4',
+    code: 'SUB-999',
+    nameBn: 'চারু ও কারুকলা',
+    nameEn: 'Drawing Extra',
+    weeklyPeriods: 2,
+    fullMarks: 50,
+    passMarks: 17,
+    type: 'Optional',
+    actorName: 'Head Teacher',
+    lockConfigs: [],
+  });
+  assert.equal(dupBn.ok, false);
+
+  // Year lock stored in '২০২৬' must still lock '2026'
+  const bnLock = addInstitutionSubject({
+    existingSchoolSubjects: resAdd.nextSubjects,
+    schoolId,
+    academicYear: '2026',
+    className: 'Class 5',
+    code: 'SUB-102',
+    nameBn: 'সংগীত',
+    nameEn: 'Music',
+    weeklyPeriods: 1,
+    fullMarks: 50,
+    passMarks: 17,
+    type: 'Optional',
+    actorName: 'Head Teacher',
+    lockConfigs: [{ schoolId, academicYear: '২০২৬ শিক্ষাবর্ষ', yearLocked: true, lockedClasses: [] }],
+  });
+  assert.equal(bnLock.ok, false);
+});
+

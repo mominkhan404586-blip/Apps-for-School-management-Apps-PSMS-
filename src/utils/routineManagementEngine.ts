@@ -296,7 +296,7 @@ export interface CreateMasterRoutineInput {
 }
 
 export function createNewMasterRoutine(input: CreateMasterRoutineInput): MasterRoutineRecord {
-  const now = input.nowIso ?? '2026-11-20';
+  const now = input.nowIso ?? new Date().toISOString().slice(0, 10);
   const days = DEFAULT_ROUTINE_DAYS.map((d) => ({ ...d }));
   const periods = DEFAULT_ROUTINE_PERIODS.map((p) => ({ ...p }));
   const initialSnapshot: RoutineVersionSnapshot = {
@@ -369,7 +369,7 @@ export function saveRoutineWithVersioning(
   updatedRoutine: MasterRoutineRecord,
   actorName: string,
   summaryNote: string,
-  nowLabel = '2026-11-20 10:30 AM'
+  nowLabel = new Date().toISOString().slice(0, 16).replace('T', ' ')
 ): { routines: MasterRoutineRecord[]; savedRoutine: MasterRoutineRecord } {
   const existing = routines.find((r) => r.id === updatedRoutine.id);
   const wasPublishedOrActive =
@@ -442,7 +442,7 @@ export function publishOrActivateRoutine(
     return { ok: false, conflicts, routines };
   }
 
-  const now = options.nowLabel ?? '2026-11-20 11:00 AM';
+  const now = options.nowLabel ?? new Date().toISOString().slice(0, 16).replace('T', ' ');
   const previousActive = routines.find(
     (r) =>
       r.id !== target.id &&
@@ -545,12 +545,13 @@ export function extendTemporaryRoutine(
   newEndDate: string,
   actorName: string
 ): MasterRoutineRecord[] {
+  const nowIso = new Date().toISOString().slice(0, 10);
   return routines.map((r) => {
     if (r.id !== routineId) return r;
     const nextVer = r.version + 1;
     const snap: RoutineVersionSnapshot = {
       versionNumber: nextVer,
-      savedAt: '2026-11-20',
+      savedAt: nowIso,
       savedBy: actorName,
       status: 'Active',
       summaryNote: `Extended temporary end date to ${newEndDate}`,
@@ -565,7 +566,7 @@ export function extendTemporaryRoutine(
       endDate: newEndDate,
       version: nextVer,
       versions: [snap, ...r.versions],
-      updatedAt: '2026-11-20',
+      updatedAt: nowIso,
     };
   });
 }
@@ -579,12 +580,13 @@ export function reactivateRoutine(
 ): MasterRoutineRecord[] {
   const target = routines.find((r) => r.id === routineId);
   if (!target) return routines;
+  const nowIso = new Date().toISOString().slice(0, 10);
   return routines.map((r) => {
     if (r.id === routineId) {
       const nextVer = r.version + 1;
       const snap: RoutineVersionSnapshot = {
         versionNumber: nextVer,
-        savedAt: '2026-11-20',
+        savedAt: nowIso,
         savedBy: actorName,
         status: 'Active',
         summaryNote: 'Reactivated Routine',
@@ -599,7 +601,7 @@ export function reactivateRoutine(
         endDate: newEndDate ?? r.endDate,
         version: nextVer,
         versions: [snap, ...r.versions],
-        updatedAt: '2026-11-20',
+        updatedAt: nowIso,
       };
     }
     if (
@@ -620,6 +622,7 @@ export function restoreRoutineVersion(
   versionNumber: number,
   actorName: string
 ): MasterRoutineRecord[] {
+  const nowIso = new Date().toISOString().slice(0, 10);
   return routines.map((r) => {
     if (r.id !== routineId) return r;
     const targetSnap = r.versions.find((v) => v.versionNumber === versionNumber);
@@ -627,7 +630,7 @@ export function restoreRoutineVersion(
     const nextVer = r.version + 1;
     const restoredSnap: RoutineVersionSnapshot = {
       versionNumber: nextVer,
-      savedAt: '2026-11-20',
+      savedAt: nowIso,
       savedBy: actorName,
       status: r.status,
       summaryNote: `Restored from v${versionNumber}`,
@@ -642,7 +645,7 @@ export function restoreRoutineVersion(
       schedules: targetSnap.schedules.map((s) => ({ ...s })),
       version: nextVer,
       versions: [restoredSnap, ...r.versions],
-      updatedAt: '2026-11-20',
+      updatedAt: nowIso,
     };
   });
 }
@@ -652,7 +655,7 @@ export function buildStudentPublishedRoutineView(
   schoolId: string,
   className: string,
   section: string,
-  todayIso = '2026-11-20'
+  todayIso = new Date().toISOString().slice(0, 10)
 ): MasterRoutineRecord | undefined {
   const candidates = routines.filter((r) => {
     if (r.schoolId !== schoolId) return false;
@@ -671,7 +674,7 @@ export function buildTeacherPersonalRoutineView(
   routines: MasterRoutineRecord[],
   schoolId: string,
   teacherId: string,
-  todayIso = '2026-11-20'
+  todayIso = new Date().toISOString().slice(0, 10)
 ): {
   days: RoutineDayConfig[];
   periods: RoutinePeriodConfig[];

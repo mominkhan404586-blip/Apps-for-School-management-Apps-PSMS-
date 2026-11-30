@@ -344,7 +344,7 @@ export function applyStudentTransfer(
       schoolNameBn: targetSchool.nameBn,
       previousSchools,
       admissionHistory: [
-        ...student.admissionHistory,
+        ...(student.admissionHistory ?? []),
         `${dateStr}: ${previousSchoolNameBn} → ${targetSchool.nameBn} (${reason})`,
       ],
       approvalHistory: [historyItem, ...(student.approvalHistory ?? [])],
@@ -409,9 +409,90 @@ export function executeStudentStatusChange(
     ...student,
     status: nextStatus,
     approvalStatus,
-    suspensionReason: nextStatus === 'suspended' ? reason : nextStatus === 'active' ? undefined : student.suspensionReason,
-    deactivationReason: nextStatus === 'deactivated' ? reason : student.deactivationReason,
+    suspensionReason:
+      nextStatus === 'suspended'
+        ? reason
+        : nextStatus === 'active' || nextStatus === 'pending' || nextStatus === 'rejected' || nextStatus === 'deactivated'
+          ? undefined
+          : student.suspensionReason,
+    deactivationReason:
+      nextStatus === 'deactivated' || nextStatus === 'rejected'
+        ? reason
+        : nextStatus === 'active' || nextStatus === 'pending' || nextStatus === 'suspended'
+          ? undefined
+          : student.deactivationReason,
     approvalHistory: [historyItem, ...(student.approvalHistory ?? [])],
+  };
+}
+
+export function transitionStudentStatusSafely(input: {
+  student: StudentRecord;
+  nextStatus: StudentStatus;
+  reason: string;
+  actor: string;
+  actorRole: 'central_admin' | 'school_admin';
+  dateStr: string;
+  actorSchoolId?: string;
+}): {
+  allowed: boolean;
+  changed: boolean;
+  updatedStudent: StudentRecord;
+  errorBn?: string;
+  errorEn?: string;
+} {
+  if (input.actorRole === 'school_admin' && input.actorSchoolId && input.student.schoolId !== input.actorSchoolId) {
+    return {
+      allowed: false,
+      changed: false,
+      updatedStudent: input.student,
+      errorBn: 'অন্য বিদ্যালয়ের শিক্ষার্থীর অবস্থা পরিবর্তন করা যাবে না।',
+      errorEn: 'Cannot modify a student from another school.',
+    };
+  }
+  if (
+    (input.nextStatus === 'active' || input.nextStatus === 'rejected') &&
+    input.student.status === 'pending' &&
+    input.actorRole === 'central_admin'
+  ) {
+    return {
+      allowed: false,
+      changed: false,
+      updatedStudent: input.student,
+      errorBn: 'নতুন শিক্ষার্থী অনুমোদন শুধুমাত্র School Admin সম্পন্ন করবেন।',
+      errorEn: 'Only School Admin can approve or reject new student admissions.',
+    };
+  }
+  if (input.student.status === input.nextStatus) {
+    return {
+      allowed: true,
+      changed: false,
+      updatedStudent: input.student,
+    };
+  }
+  return {
+    allowed: true,
+    changed: true,
+    updatedStudent: executeStudentStatusChange(
+      input.student,
+      input.nextStatus,
+      input.reason,
+      input.actor,
+      input.dateStr
+    ),
+  };
+}
+
+export function removeStudentFromCollections(input: {
+  studentId: string;
+  students: StudentRecord[];
+  studentRequests: StudentChangeRequest[];
+}): {
+  students: StudentRecord[];
+  studentRequests: StudentChangeRequest[];
+} {
+  return {
+    students: input.students.filter((s) => s.id !== input.studentId),
+    studentRequests: input.studentRequests.filter((r) => r.studentId !== input.studentId),
   };
 }
 

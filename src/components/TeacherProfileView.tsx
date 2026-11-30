@@ -63,6 +63,7 @@ interface TeacherProfileViewProps {
   onOpenNoticeModal: (teacher: TeacherRecord) => void;
   onOpenWorkflowModal: (teacher: TeacherRecord, category?: TeacherApprovalCategory) => void;
   onUpdateTeacherStatus: (teacherId: string, status: TeacherStatus, reason: string) => void;
+  onDeleteTeacher?: (teacherId: string, reason: string) => void;
   onVerifyTeacher?: (teacherId: string, note: string) => void;
   onReissueTeacherId?: (teacherId: string) => void;
   onOpenTeacherReport?: (teacher: TeacherRecord) => void;
@@ -84,6 +85,7 @@ export const TeacherProfileView: React.FC<TeacherProfileViewProps> = ({
   onOpenNoticeModal,
   onOpenWorkflowModal,
   onUpdateTeacherStatus,
+  onDeleteTeacher,
   onVerifyTeacher,
   onReissueTeacherId,
   onOpenTeacherReport,
@@ -277,38 +279,53 @@ export const TeacherProfileView: React.FC<TeacherProfileViewProps> = ({
                 {b('Reports', 'Reports', lang)}
               </button>
             )}
+            {teacher.status !== 'pending' && (can('teacher:approve') || can('teacher:restore')) && (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenConfirm({
+                    title: b('অপেক্ষমাণ (Pending) অবস্থায় নিন', 'Move Teacher to Pending', lang),
+                    message: b(`"${teacher.nameBn}"-কে অপেক্ষমাণ (Pending) তালিকায় নিতে চান?`, `Move "${teacher.nameEn}" to pending?`, lang),
+                    confirmLabel: b('অপেক্ষমাণ করুন', 'Set Pending', lang),
+                    requireReason: true,
+                    onConfirm: (reason) => onUpdateTeacherStatus(teacher.id, 'pending', reason),
+                  })
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/30 whitespace-nowrap cursor-pointer"
+              >
+                {b('অপেক্ষমাণ', 'Pending', lang)}
+              </button>
+            )}
             {teacher.status !== 'active' && (can('teacher:restore') || can('teacher:approve')) && (
               <button
                 type="button"
                 onClick={() =>
                   onOpenConfirm({
-                    title: b('শিক্ষক সক্রিয় / পুনরুদ্ধার করুন', 'Activate / Restore Teacher', lang),
-                    message: b(`"${teacher.nameBn}"-কে পুনরায় Active করতে চান?`, `Restore / activate "${teacher.nameEn}"?`, lang),
-                    confirmLabel: b('সক্রিয় / Restore', 'Restore', lang),
+                    title: b('শিক্ষক অনুমোদন ও সক্রিয় করুন', 'Approve & Activate Teacher', lang),
+                    message: b(`"${teacher.nameBn}"-কে অনুমোদিত ও সক্রিয় (Active) করতে চান?`, `Approve and activate "${teacher.nameEn}"?`, lang),
+                    confirmLabel: b('অনুমোদিত করুন', 'Approve', lang),
                     requireReason: true,
                     onConfirm: (reason) => onUpdateTeacherStatus(teacher.id, 'active', reason),
                   })
                 }
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white whitespace-nowrap cursor-pointer"
               >
-                {teacher.status === 'archived' || teacher.status === 'deactivated' ? (
+                {teacher.status === 'archived' || teacher.status === 'deactivated' || teacher.status === 'rejected' ? (
                   <RotateCcw className="w-3.5 h-3.5 shrink-0" />
                 ) : (
                   <Play className="w-3.5 h-3.5 shrink-0" />
                 )}
-                {teacher.status === 'archived' || teacher.status === 'deactivated'
-                  ? b('Restore', 'Restore', lang)
-                  : b('সক্রিয় করুন', 'Activate', lang)}
+                {b('অনুমোদিত / সক্রিয়', 'Approve / Active', lang)}
               </button>
             )}
-            {can('teacher:suspend') && teacher.status !== 'suspended' && teacher.status !== 'deactivated' && teacher.status !== 'archived' && (
+            {can('teacher:suspend') && teacher.status !== 'suspended' && (
               <button
                 type="button"
                 onClick={() =>
                   onOpenConfirm({
-                    title: b('শিক্ষক সাময়িক স্থগিত করুন', 'Suspend Teacher', lang),
-                    message: b(`"${teacher.nameBn}"-কে সাময়িক স্থগিত করার কারণ লিখুন:`, `Provide reason to suspend "${teacher.nameEn}":`, lang),
-                    confirmLabel: b('স্থগিত করুন', 'Suspend', lang),
+                    title: b('শিক্ষক বহিষ্কৃত / সাসপেন্ড করুন', 'Suspend Teacher', lang),
+                    message: b(`"${teacher.nameBn}"-কে বহিষ্কৃত / সাময়িক সাসপেন্ড করার কারণ লিখুন:`, `Provide reason to suspend "${teacher.nameEn}":`, lang),
+                    confirmLabel: b('সাসপেন্ড করুন', 'Suspend', lang),
                     danger: true,
                     requireReason: true,
                     onConfirm: (reason) => onUpdateTeacherStatus(teacher.id, 'suspended', reason),
@@ -317,26 +334,56 @@ export const TeacherProfileView: React.FC<TeacherProfileViewProps> = ({
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/30 whitespace-nowrap cursor-pointer"
               >
                 <PauseCircle className="w-3.5 h-3.5 shrink-0" />
-                {b('স্থগিত', 'Suspend', lang)}
+                {b('বহিষ্কৃত / সাসপেন্ড', 'Suspend', lang)}
               </button>
             )}
-            {can('teacher:delete_archive') && teacher.status !== 'archived' && (
+            {can('teacher:deactivate') && teacher.status !== 'deactivated' && (
               <button
                 type="button"
                 onClick={() =>
                   onOpenConfirm({
-                    title: b('শিক্ষক আর্কাইভ / অপসারণ করুন', 'Archive / Delete Teacher', lang),
-                    message: b(`"${teacher.nameBn}"-কে আর্কাইভ করতে চান? অডিট ও অনুমোদন হিস্ট্রি সংরক্ষিত থাকবে এবং Restore করা যাবে।`, `Archive "${teacher.nameEn}"? Audit history is preserved and record can be restored.`, lang),
-                    confirmLabel: b('Delete / Archive', 'Archive', lang),
+                    title: b('শিক্ষকের নিষেধাজ্ঞা / নিবন্ধন বাতিল করুন', 'Ban / Deactivate Teacher', lang),
+                    message: b(`"${teacher.nameBn}"-কে নিষেধাজ্ঞা / বাতিল করার কারণ লিখুন:`, `Provide reason to ban/deactivate "${teacher.nameEn}":`, lang),
+                    confirmLabel: b('নিষেধাজ্ঞা / বাতিল করুন', 'Ban / Deactivate', lang),
                     danger: true,
                     requireReason: true,
-                    onConfirm: (reason) => onUpdateTeacherStatus(teacher.id, 'archived', reason),
+                    onConfirm: (reason) => onUpdateTeacherStatus(teacher.id, 'deactivated', reason),
+                  })
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 whitespace-nowrap cursor-pointer"
+              >
+                <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                {b('নিষেধাজ্ঞা / বাতিল', 'Ban / Deactivate', lang)}
+              </button>
+            )}
+            {can('teacher:delete_archive') && (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenConfirm({
+                    title: b('শিক্ষক স্থায়ীভাবে ডিলিট করুন', 'Delete Teacher Permanently', lang),
+                    message: b(
+                      `"${teacher.nameBn}"-কে তালিকা থেকে স্থায়ীভাবে ডিলিট করতে চান? এই কাজটি আর ফিরিয়ে আনা যাবে না।`,
+                      `Permanently delete "${teacher.nameEn}"? This removes teacher assignments and requests.`,
+                      lang
+                    ),
+                    confirmLabel: b('ডিলিট করুন', 'Delete', lang),
+                    danger: true,
+                    requireReason: true,
+                    onConfirm: (reason) => {
+                      if (onDeleteTeacher) {
+                        onDeleteTeacher(teacher.id, reason);
+                        onBack();
+                      } else {
+                        onUpdateTeacherStatus(teacher.id, 'archived', reason);
+                      }
+                    },
                   })
                 }
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-red-200 dark:border-red-800 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 whitespace-nowrap cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5 shrink-0" />
-                {b('Delete/Archive', 'Delete/Archive', lang)}
+                {b('ডিলিট', 'Delete', lang)}
               </button>
             )}
           </div>
@@ -684,7 +731,7 @@ export const TeacherProfileView: React.FC<TeacherProfileViewProps> = ({
                 </ul>
               )}
               <div className="pt-2 border-t border-slate-100 dark:border-slate-800 text-slate-500">
-                {b('বিদ্যালয়ের মোট নমুনা শিক্ষার্থী:', 'School Students in Scope:', lang)}{' '}
+                {b('বিদ্যালয়ের মোট শিক্ষার্থী:', 'School Students in Scope:', lang)}{' '}
                 <span className="font-bold tabular-nums text-slate-900 dark:text-white">{schoolStudents.length}</span>
               </div>
             </div>

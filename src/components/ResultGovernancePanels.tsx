@@ -75,8 +75,11 @@ export const TeacherMarksSubmissionPanel: React.FC<TeacherMarksSubmissionPanelPr
     () => exams.filter((ex) => !ex.schoolId || ex.schoolId === teacher.schoolId),
     [exams, teacher.schoolId]
   );
+  const [selectedExamId, setSelectedExamId] = useState<string>('');
   const exam =
-    pickPrimaryTermOrPublishedExam(schoolExams) ?? pickPrimaryTermOrPublishedExam(exams);
+    schoolExams.find((ex) => ex.id === selectedExamId) ??
+    pickPrimaryTermOrPublishedExam(schoolExams) ??
+    schoolExams[0];
 
   const myAssignments = useMemo(
     () => teacherAssignments.filter((a) => a.teacherId === teacher.id),
@@ -219,9 +222,18 @@ export const TeacherMarksSubmissionPanel: React.FC<TeacherMarksSubmissionPanelPr
             <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
               {b('পরীক্ষা (Exam)', 'Select Exam', lang)}
             </label>
-            <div className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 flex items-center font-semibold">
-              {b(exam.titleBn, exam.titleEn, lang)}
-            </div>
+            <select
+              aria-label={b('পরীক্ষা নির্বাচন', 'Select Exam', lang)}
+              value={exam.id}
+              onChange={(e) => setSelectedExamId(e.target.value)}
+              className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-semibold cursor-pointer"
+            >
+              {schoolExams.map((ex) => (
+                <option key={ex.id} value={ex.id}>
+                  {b(ex.titleBn, ex.titleEn, lang)} ({ex.className})
+                </option>
+              ))}
+            </select>
           </div>
           <div>
             <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
@@ -282,16 +294,18 @@ export const TeacherMarksSubmissionPanel: React.FC<TeacherMarksSubmissionPanelPr
             )}
             <button
               type="button"
-              disabled={!isAssigned || !validation.isValid}
+              disabled={!isAssigned || !validation.isValid || exam.status === 'finalized' || exam.status === 'published'}
               onClick={() => setConfirmSubmitOpen(true)}
               className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg font-semibold whitespace-nowrap ${
-                isAssigned && validation.isValid
+                isAssigned && validation.isValid && exam.status !== 'finalized' && exam.status !== 'published'
                   ? 'bg-blue-700 hover:bg-blue-800 text-white cursor-pointer'
                   : 'bg-slate-100 dark:bg-slate-800 text-slate-400 cursor-not-allowed'
               }`}
             >
               <Send className="w-3.5 h-3.5" />
-              {b('📤 নম্বর জমা দিন', 'Submit Marks', lang)}
+              {exam.status === 'finalized' || exam.status === 'published'
+                ? b('চূড়ান্ত / প্রকাশিত (লক)', 'Finalized / Locked', lang)
+                : b('📤 নম্বর জমা দিন', 'Submit Marks', lang)}
             </button>
           </div>
         </div>
@@ -313,8 +327,8 @@ export const TeacherMarksSubmissionPanel: React.FC<TeacherMarksSubmissionPanelPr
               <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 text-slate-500">
                 <th className="py-3 px-4 font-semibold w-16">Roll</th>
                 <th className="py-3 px-3 font-semibold">{b('শিক্ষার্থীর নাম', 'Student Name', lang)}</th>
-                <th className="py-3 px-3 font-semibold text-right">Written (80)</th>
-                <th className="py-3 px-3 font-semibold text-right">Oral/CA</th>
+                <th className="py-3 px-3 font-semibold text-right">{b('লিখিত (Written)', 'Written', lang)}</th>
+                <th className="py-3 px-3 font-semibold text-right">MCQ / Oral / CA</th>
                 <th className="py-3 px-4 font-semibold text-right">{b('মোট ও গ্রেড', 'Total & Grade', lang)}</th>
               </tr>
             </thead>
@@ -334,15 +348,19 @@ export const TeacherMarksSubmissionPanel: React.FC<TeacherMarksSubmissionPanelPr
                       (e.subjectEn.toLowerCase() === activeSelection.subjectEn.toLowerCase() ||
                         e.subjectBn === activeSelection.subjectBn)
                   );
+                  const entryFullMarks = entry?.fullMarks ?? exam.fullMarks ?? 100;
                   const written = entry?.written ?? 0;
+                  const mcq = entry?.mcq ?? 0;
                   const oralCa = (entry?.oral ?? 0) + (entry?.continuous ?? 0);
+                  const maxWritten = Math.max(0, entryFullMarks - mcq - oralCa);
                   const total = entry ? computeEntryTotalMarks(entry) : 0;
                   const grade = calculateCustomGradeAndGPA(
                     total,
-                    entry?.fullMarks ?? 100,
-                    entry?.passMarks ?? 33,
+                    entryFullMarks,
+                    entry?.passMarks ?? Math.round(entryFullMarks * 0.33),
                     gradingRules
                   );
+                  const isMarksLocked = !isAssigned || exam.status === 'finalized' || exam.status === 'published';
 
                   return (
                     <tr key={stu.id}>
@@ -356,8 +374,8 @@ export const TeacherMarksSubmissionPanel: React.FC<TeacherMarksSubmissionPanelPr
                         <input
                           type="number"
                           min={0}
-                          max={80}
-                          disabled={!isAssigned}
+                          max={maxWritten}
+                          disabled={isMarksLocked}
                           aria-label={`${stu.nameBn} written marks`}
                           value={written}
                           onChange={(e) =>
@@ -366,22 +384,22 @@ export const TeacherMarksSubmissionPanel: React.FC<TeacherMarksSubmissionPanelPr
                               exam.id,
                               stu.id,
                               activeSelection.subjectEn,
-                              Math.max(0, Math.min(80, Number(e.target.value))),
+                              Math.max(0, Math.min(maxWritten, Number(e.target.value))),
                               entry?.mcq
                             )
                           }
                           className={`w-20 h-8 px-2 text-right tabular-nums rounded-lg border ${
-                            isAssigned
+                            !isMarksLocked
                               ? 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800'
                               : 'border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900 text-slate-400 cursor-not-allowed'
                           }`}
                         />
                       </td>
                       <td className="py-3 px-3 text-right tabular-nums text-slate-500">
-                        {oralCa}
+                        {mcq + oralCa}
                       </td>
                       <td className="py-3 px-4 text-right tabular-nums font-bold">
-                        {total}/100 · <span className="text-blue-700 dark:text-blue-400">{grade.letterGrade}</span>
+                        {total}/{entryFullMarks} · <span className="text-blue-700 dark:text-blue-400">{grade.letterGrade}</span>
                       </td>
                     </tr>
                   );
@@ -494,6 +512,7 @@ interface SchoolAdminResultManagementPanelProps {
   school: SchoolRecord;
   exams: ExamRecord[];
   students?: StudentRecord[];
+  gradingRules?: GradingRuleItem[];
   subjectSubmissions: SubjectResultSubmission[];
   resultAuditLogs: ResultAuditEntry[];
   readOnlyOversight?: boolean;
@@ -506,6 +525,7 @@ export const SchoolAdminResultManagementPanel: React.FC<SchoolAdminResultManagem
   school,
   exams,
   students = [],
+  gradingRules,
   subjectSubmissions,
   resultAuditLogs,
   readOnlyOversight = false,
@@ -513,9 +533,12 @@ export const SchoolAdminResultManagementPanel: React.FC<SchoolAdminResultManagem
   onTogglePublishResult,
 }) => {
   const [pdfReportOpen, setPdfReportOpen] = useState(false);
+  const [selectedExamId, setSelectedExamId] = useState<string>('');
   const schoolExams = exams.filter((e) => !e.schoolId || e.schoolId === school.id);
   const exam =
-    pickPrimaryTermOrPublishedExam(schoolExams) ?? pickPrimaryTermOrPublishedExam(exams);
+    schoolExams.find((e) => e.id === selectedExamId) ??
+    pickPrimaryTermOrPublishedExam(schoolExams) ??
+    schoolExams[0];
   if (!exam) {
     return (
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 text-xs text-slate-500">
@@ -544,9 +567,25 @@ export const SchoolAdminResultManagementPanel: React.FC<SchoolAdminResultManagem
               <Award className="w-5 h-5 text-blue-700 dark:text-blue-400" />
               {b('📊 ফলাফল ব্যবস্থাপনা ও প্রকাশ নিয়ন্ত্রণ', 'Result Management & Publication Control', lang)}
             </h2>
-            <p className="text-slate-500 mt-0.5">
-              {school.nameBn} ({school.code}) · {b(exam.titleBn, exam.titleEn, lang)}
-            </p>
+            <div className="flex flex-wrap items-center gap-2 mt-1">
+              <span className="text-slate-500">
+                {school.nameBn} ({school.code})
+              </span>
+              {schoolExams.length > 0 && (
+                <select
+                  aria-label={b('ফলাফলের পরীক্ষা নির্বাচন', 'Select Result Exam', lang)}
+                  value={exam.id}
+                  onChange={(e) => setSelectedExamId(e.target.value)}
+                  className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-semibold cursor-pointer"
+                >
+                  {schoolExams.map((ex) => (
+                    <option key={ex.id} value={ex.id}>
+                      {b(ex.titleBn, ex.titleEn, lang)} ({ex.className})
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <span
@@ -703,6 +742,7 @@ export const SchoolAdminResultManagementPanel: React.FC<SchoolAdminResultManagem
         exam={exam}
         school={school}
         students={students}
+        gradingRules={gradingRules}
       />
     </div>
   );

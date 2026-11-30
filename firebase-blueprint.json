@@ -155,7 +155,7 @@
         "designation": { "type": "string", "maxLength": 80 },
         "mobile": { "type": "string", "maxLength": 24 },
         "email": { "type": "string", "maxLength": 254 },
-        "status": { "type": "string", "enum": ["active", "pending", "suspended", "rejected", "deactivated"] },
+        "status": { "type": "string", "enum": ["active", "pending", "under_review", "suspended", "rejected", "deactivated", "archived"] },
         "isActive": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -178,7 +178,7 @@
         "section": { "type": "string", "maxLength": 32 },
         "roll": { "type": "integer" },
         "guardianMobile": { "type": "string", "maxLength": 24 },
-        "status": { "type": "string", "enum": ["active", "pending", "suspended", "rejected", "deactivated"] },
+        "status": { "type": "string", "enum": ["active", "pending", "under_review", "suspended", "rejected", "deactivated", "archived"] },
         "isActive": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }

@@ -126,7 +126,7 @@ export const StudentQrIdCardPanel: React.FC<StudentQrIdCardPanelProps> = ({
           <div className="space-y-3">
             <div className="flex items-center gap-3">
               <img
-                src={student.photoUrl ?? AVATARS.studentRahim}
+                src={student.photoUrl ?? AVATARS.neutralUser}
                 alt={student.nameEn}
                 className="w-12 h-12 rounded-xl object-cover border border-slate-200 dark:border-slate-700 shrink-0"
               />
@@ -210,7 +210,7 @@ export const StudentQrIdCardPanel: React.FC<StudentQrIdCardPanelProps> = ({
                 <div className="space-y-1 text-[11px] min-w-0 flex-1">
                   <div className="flex items-center gap-2">
                     <img
-                      src={student.photoUrl ?? AVATARS.studentRahim}
+                      src={student.photoUrl ?? AVATARS.neutralUser}
                       alt={student.nameEn}
                       className="w-10 h-10 rounded object-cover border border-slate-300"
                     />

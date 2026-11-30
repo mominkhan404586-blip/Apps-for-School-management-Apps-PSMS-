@@ -28,6 +28,10 @@ import {
   Bell,
   PauseCircle,
   RotateCcw,
+  Ban,
+  Search,
+  ShieldAlert,
+  Trash2,
 } from 'lucide-react';
 import type {
   AcademicCalendarEvent,
@@ -83,16 +87,20 @@ import type {
   TeacherRecord,
   TeacherSchoolAssignment,
   TeacherSchoolPermissions,
+  TeacherStatus,
   TeacherSubjectAssignment,
   TeacherSubjectPermissionConfig,
 } from '../types';
 import {
-  calculateBDGradeAndGPA,
   calculateBMI,
   computeStudentMeritList,
   filterStudents,
   studentsToCsv,
 } from '../utils/rbacAndGrading';
+import {
+  calculateCustomGradeAndGPA,
+  computeEntryTotalMarks,
+} from '../utils/academicEngine';
 import { getSchoolTypeConfig } from '../utils/schoolConfigAndAddress';
 import { b, tr } from '../i18n/translations';
 import { AttendanceDonutChart, ClassBarChart, ProgressMeter } from './Charts';
@@ -135,6 +143,8 @@ import { SchoolClassSubjectWorkspace } from './SchoolClassSubjectWorkspace';
 import { ClassPromotionReleasePanel } from './ClassPromotionReleasePanel';
 import { StudentAttendanceQr } from './StudentAttendanceQr';
 import { createEmptySchoolSetupConfig } from '../utils/centralSubjectAndStructureEngine';
+import { AttendanceTrendsD3Chart } from './AttendanceTrendsD3Chart';
+import { AttendanceAndFeesExportBar } from './AttendanceAndFeesExportBar';
 
 interface SchoolAdminViewsProps {
   activeTab: string;
@@ -154,11 +164,13 @@ interface SchoolAdminViewsProps {
   notifications: NotificationItem[];
   auditLogs: AuditLogEntry[];
   onOpenAddStudent: () => void;
+  onBulkImportStudents?: (students: StudentRecord[]) => void;
   onInspectStudent: (student: StudentRecord) => void;
   studentRequests: StudentChangeRequest[];
   onEditStudent: (studentId: string, patch: StudentEditPatch) => void;
   onTransferStudent: (studentId: string, targetSchoolId: string, reason: string) => void;
   onUpdateStudentStatus: (studentId: string, status: StudentStatus, reason: string) => void;
+  onDeleteStudent?: (studentId: string, reason: string) => void;
   onSendStudentNotice: (student: StudentRecord, notice: NoticeItem) => void;
   onVerifyStudentDocument: (studentId: string, docId: string, verified: boolean) => void;
   onProcessStudentRequest: (
@@ -175,6 +187,8 @@ interface SchoolAdminViewsProps {
   onAddNotice: (notice: NoticeItem) => void;
   onPromoteAllEligible: () => void;
   onApproveTeacher: (teacherId: string) => void;
+  onUpdateTeacherStatus?: (teacherId: string, status: TeacherStatus, reason: string) => void;
+  onDeleteTeacher?: (teacherId: string, reason: string) => void;
   onRequestReactivation: (schoolId: string, note: string) => void;
   hasPermission?: (key: PermissionKey) => boolean;
   onVerifyStudent?: (studentId: string, note: string) => void;
@@ -377,11 +391,13 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
   notifications,
   auditLogs,
   onOpenAddStudent,
+  onBulkImportStudents,
   onInspectStudent,
   studentRequests,
   onEditStudent,
   onTransferStudent,
   onUpdateStudentStatus,
+  onDeleteStudent,
   onSendStudentNotice,
   onVerifyStudentDocument,
   onProcessStudentRequest,
@@ -394,6 +410,8 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
   onAddNotice,
   onPromoteAllEligible,
   onApproveTeacher,
+  onUpdateTeacherStatus,
+  onDeleteTeacher,
   onRequestReactivation,
   hasPermission,
   onVerifyStudent,
@@ -448,7 +466,7 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
   onManualAttendanceMark,
   onNotifyAllAbsentGuardians,
   notificationPreferences = DEFAULT_NOTIFICATION_PREFERENCES,
-  lastLoginIso = '2026-11-19T09:00:00',
+  lastLoginIso = '',
   onUpdateNotificationPreferences,
   onMarkNotificationRead,
   onMarkAllNotificationsRead,
@@ -502,6 +520,9 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
 }) => {
   const [classFilter, setClassFilter] = useState('all');
   const [payMethod, setPayMethod] = useState<FeeRecord['method']>('bKash');
+  const [teacherStatusFilter, setTeacherStatusFilter] = useState<'ALL' | 'active' | 'pending' | 'suspended' | 'deactivated'>('ALL');
+  const [teacherSearch, setTeacherSearch] = useState('');
+  const [selectedResultExamId, setSelectedResultExamId] = useState<string>('');
   const [, setRtdbRefreshNonce] = useState(0);
 
   const safeSchoolType = ownSchool?.schoolType ?? 'PRIMARY';
@@ -1018,6 +1039,18 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
           </div>
         </div>
 
+        {/* 30-Day Student Attendance Trends Chart (D3) */}
+        <div className="order-7 md:order-none">
+          <AttendanceTrendsD3Chart
+            lang={lang}
+            schoolId={ownSchool.id}
+            attendanceHistory={attendanceHistory}
+            kioskScans={kioskScans}
+            totalActiveStudents={students.filter((s) => s.status === 'active').length}
+            onGoToAttendance={() => onSelectTab('attendance')}
+          />
+        </div>
+
         {/* Section Breakdown for PRIMARY_SECONDARY / MADRASA / Configured Structure */}
         {typeConfig.sectionsStructure.length > 0 && (
           <div className="order-8 md:order-none grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -1155,7 +1188,7 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
                       </p>
                     );
                   }
-                  const merit = computeStudentMeritList(latestExam.entries);
+                  const merit = computeStudentMeritList(latestExam.entries, gradingRules);
                   const passedCount = merit.filter((m) => m.gpa > 0).length;
                   const passPct = merit.length > 0 ? Math.round((passedCount / merit.length) * 1000) / 10 : 0;
                   const gpa5Count = merit.filter((m) => m.gpa >= 5).length;
@@ -1275,9 +1308,11 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
         senderLabel={`${ownSchool.headTeacher} (${ownSchool.code} School Admin)`}
         hasPermission={hasPermission}
         onOpenAddStudent={onOpenAddStudent}
+        onBulkImportStudents={onBulkImportStudents}
         onEditStudent={onEditStudent}
         onTransferStudent={onTransferStudent}
         onUpdateStudentStatus={onUpdateStudentStatus}
+        onDeleteStudent={onDeleteStudent}
         onSendStudentNotice={onSendStudentNotice}
         onVerifyStudentDocument={onVerifyStudentDocument}
         onProcessStudentRequest={onProcessStudentRequest}
@@ -1473,12 +1508,41 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
     };
 
     return (
-      <AcademicManagementHub
-        key={activeTab}
-        lang={lang}
-        initialModule={initialModuleMap[activeTab] ?? 'academic_dashboard'}
-        school={ownSchool}
-        students={students}
+      <div className="space-y-5">
+        {activeTab === 'reports' && (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 no-print">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                {b('উপস্থিতি ও ফি রেকর্ড এক্সপোর্ট (CSV / A4 PDF)', 'Attendance & Fee Record Exports (CSV / A4 PDF)', lang)}
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {b('দৈনিক উপস্থিতি ও শিক্ষার্থীদের ফি লেজার ডাউনলোড বা প্রিন্ট করুন', 'Download CSV ledgers or print formatted A4 PDF summaries', lang)}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <AttendanceAndFeesExportBar
+                mode="attendance"
+                lang={lang}
+                school={ownSchool}
+                students={students}
+                attendanceHistory={attendanceHistory}
+              />
+              <AttendanceAndFeesExportBar
+                mode="fees"
+                lang={lang}
+                school={ownSchool}
+                students={students}
+                fees={fees}
+              />
+            </div>
+          </div>
+        )}
+        <AcademicManagementHub
+          key={activeTab}
+          lang={lang}
+          initialModule={initialModuleMap[activeTab] ?? 'academic_dashboard'}
+          school={ownSchool}
+          students={students}
         teachers={teachers}
         routineSlots={routineSlots}
         masterRoutines={masterRoutines}
@@ -1532,6 +1596,7 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
         recentModules={recentModules}
         onRecordRecent={onRecordRecent}
       />
+      </div>
     );
   }
 
@@ -1539,16 +1604,30 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
   if (activeTab === 'attendance') {
     return (
       <div className="space-y-5">
-        <div className="flex justify-end">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <AttendanceAndFeesExportBar
+            mode="attendance"
+            lang={lang}
+            school={ownSchool}
+            students={students}
+            attendanceHistory={attendanceHistory}
+          />
           <button
             type="button"
             onClick={() => window.print()}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer no-print"
           >
             <Printer className="w-3.5 h-3.5" />
             {tr('print', lang)}
           </button>
         </div>
+        <AttendanceTrendsD3Chart
+          lang={lang}
+          schoolId={ownSchool.id}
+          attendanceHistory={attendanceHistory}
+          kioskScans={kioskScans}
+          totalActiveStudents={students.filter((s) => s.status === 'active').length}
+        />
         <AutoIdAttendanceScanner
           lang={lang}
           school={ownSchool}
@@ -1583,8 +1662,11 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
 
   // Exams & Results (Local Autonomous Tests + Centrally Published Term Exams + Merit Rank)
   if (activeTab === 'exams' || activeTab === 'results') {
-    const exam = pickPrimaryTermOrPublishedExam(exams);
-    const meritList = exam ? computeStudentMeritList(exam.entries) : [];
+    const exam =
+      exams.find((ex) => ex.id === selectedResultExamId) ??
+      pickPrimaryTermOrPublishedExam(exams) ??
+      exams[0];
+    const meritList = exam ? computeStudentMeritList(exam.entries, gradingRules) : [];
 
     return (
       <div className="space-y-6">
@@ -1600,6 +1682,7 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
           schoolSubjects={schoolSubjects}
           masterFramework={masterFramework}
           academicYear={schoolSetup?.academicYear ?? ownSchool.academicYear}
+          gradingRules={gradingRules}
           onCreateLocalExam={onCreateLocalExam ?? (() => {})}
           onToggleCentralTermPublish={() => {}}
           onUpdateExamMark={onUpdateExamMark}
@@ -1622,13 +1705,33 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
           <>
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h2 className="text-lg font-bold text-slate-900 dark:text-white">
-                  {b(exam.titleBn, exam.titleEn, lang)}
-                </h2>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                    {b(exam.titleBn, exam.titleEn, lang)}
+                  </h2>
+                  {exams.length > 1 && (
+                    <select
+                      aria-label={b('সক্রিয় পরীক্ষা নির্বাচন', 'Select Active Exam', lang)}
+                      value={exam.id}
+                      onChange={(e) => setSelectedResultExamId(e.target.value)}
+                      className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold cursor-pointer"
+                    >
+                      {exams.map((ex) => (
+                        <option key={ex.id} value={ex.id}>
+                          {b(ex.titleBn, ex.titleEn, lang)} ({ex.className})
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
                 <p className="text-xs text-slate-500 mt-0.5">
                   {exam.className} · {exam.dateRange} · {b('অবস্থা:', 'Status:', lang)}{' '}
                   <span className="font-semibold text-emerald-700 dark:text-emerald-400">
-                    {exam.status === 'published' ? b('প্রকাশিত (Published)', 'Published', lang) : b('স্থগিত (Held)', 'Held', lang)}
+                    {exam.status === 'published'
+                      ? b('প্রকাশিত (Published)', 'Published', lang)
+                      : exam.status === 'finalized'
+                        ? b('চূড়ান্ত (Finalized)', 'Finalized', lang)
+                        : b('স্থগিত (Held / Entry)', 'Held / Marks Entry', lang)}
                   </span>
                 </p>
               </div>
@@ -1644,8 +1747,17 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
                           : b('সকল নম্বর যাচাই শেষে ফলাফল প্রকাশ করতে চান?', 'Publish final marksheets, GPA, and merit positions?', lang),
                       confirmLabel: tr('confirm', lang),
                       danger: exam.status === 'published',
-                      onConfirm: (reason) =>
-                        onToggleExamStatus(exam.id, exam.status === 'published' ? 'held' : 'published', reason),
+                      onConfirm: (reason) => {
+                        if (exam.status === 'published') {
+                          onToggleExamStatus(exam.id, 'held', reason);
+                        } else if (onPublishExam) {
+                          onPublishExam(exam.id);
+                        } else if (onTogglePublishResult) {
+                          onTogglePublishResult(exam.id, true);
+                        } else {
+                          onToggleExamStatus(exam.id, 'published', reason);
+                        }
+                      },
                     })
                   }
                   className={`px-4 py-2 text-xs font-semibold rounded-lg text-white cursor-pointer ${
@@ -1672,6 +1784,7 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
                 school={ownSchool}
                 exams={exams}
                 students={students}
+                gradingRules={gradingRules}
                 subjectSubmissions={subjectSubmissions}
                 resultAuditLogs={resultAuditLogs}
                 onSendDelayedTeacherAlert={onSendDelayedTeacherAlert}
@@ -1730,7 +1843,7 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
         {/* Teacher Subject-wise Marks Entry */}
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
           <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 font-bold text-sm">
-            {b('বিষয়ভিত্তিক নম্বর প্রদান (লিখিত + মৌখিক + ধারাবাহিক মূল্যায়ন)', 'Subject-wise Marks Entry (Written + Oral + Continuous)', lang)}
+            {b('বিষয়ভিত্তিক নম্বর প্রদান (লিখিত + MCQ + মৌখিক + ধারাবাহিক মূল্যায়ন)', 'Subject-wise Marks Entry (Written + MCQ + Oral + Continuous)', lang)}
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
@@ -1738,16 +1851,19 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
                 <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 text-slate-500">
                   <th className="py-2.5 px-4 font-semibold">{b('শিক্ষার্থী', 'Student', lang)}</th>
                   <th className="py-2.5 px-3 font-semibold">{b('বিষয়', 'Subject', lang)}</th>
-                  <th className="py-2.5 px-3 font-semibold text-right">{b('লিখিত (৮০)', 'Written (80)', lang)}</th>
-                  <th className="py-2.5 px-3 font-semibold text-right">{b('মৌখিক (১০)', 'Oral (10)', lang)}</th>
-                  <th className="py-2.5 px-3 font-semibold text-right">{b('ধারাবাহিক (১০)', 'CA (10)', lang)}</th>
+                  <th className="py-2.5 px-3 font-semibold text-right">{b('লিখিত', 'Written', lang)}</th>
+                  <th className="py-2.5 px-3 font-semibold text-right">MCQ</th>
+                  <th className="py-2.5 px-3 font-semibold text-right">{b('মৌখিক', 'Oral', lang)}</th>
+                  <th className="py-2.5 px-3 font-semibold text-right">{b('ধারাবাহিক', 'CA', lang)}</th>
                   <th className="py-2.5 px-4 font-semibold text-right">{b('মোট ও গ্রেড', 'Total & Grade', lang)}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {exam.entries.map((entry) => {
-                  const total = entry.written + entry.oral + entry.continuous;
-                  const gr = calculateBDGradeAndGPA(total, entry.fullMarks, entry.passMarks);
+                  const total = computeEntryTotalMarks(entry);
+                  const gr = calculateCustomGradeAndGPA(total, entry.fullMarks, entry.passMarks, gradingRules);
+                  const maxWritten = Math.max(0, entry.fullMarks - (entry.mcq ?? 0) - entry.oral - entry.continuous);
+                  const isLocked = exam.status === 'finalized' || exam.status === 'published';
                   return (
                     <tr key={`${entry.studentId}-${entry.subjectEn}`}>
                       <td className="py-2.5 px-4 font-semibold">{entry.studentName}</td>
@@ -1756,19 +1872,21 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
                         <input
                           type="number"
                           min={0}
-                          max={80}
+                          max={maxWritten}
+                          disabled={isLocked}
                           value={entry.written}
                           onChange={(e) =>
-                            onUpdateExamMark(exam.id, entry.studentId, entry.subjectEn, Number(e.target.value))
+                            onUpdateExamMark(exam.id, entry.studentId, entry.subjectEn, Number(e.target.value), entry.mcq)
                           }
                           aria-label={`${entry.studentName} ${entry.subjectEn} written marks`}
-                          className="w-16 h-7 px-2 text-right tabular-nums rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                          className="w-16 h-7 px-2 text-right tabular-nums rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 disabled:opacity-50"
                         />
                       </td>
+                      <td className="py-2.5 px-3 text-right tabular-nums">{entry.mcq ?? 0}</td>
                       <td className="py-2.5 px-3 text-right tabular-nums">{entry.oral}</td>
                       <td className="py-2.5 px-3 text-right tabular-nums">{entry.continuous}</td>
                       <td className="py-2.5 px-4 text-right tabular-nums font-bold">
-                        {gr.totalObtained} · <span className="text-blue-700 dark:text-blue-400">{gr.letterGrade} ({gr.gpa.toFixed(2)})</span>
+                        {gr.totalObtained}/{entry.fullMarks} · <span className="text-blue-700 dark:text-blue-400">{gr.letterGrade} ({gr.gpa.toFixed(2)})</span>
                       </td>
                     </tr>
                   );
@@ -1807,18 +1925,27 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
           <h1 className="text-xl font-bold text-slate-900 dark:text-white">
             {b('আর্থিক ও ফি ব্যবস্থাপনা (Fee Ledger)', 'Fee & Financial Management', lang)}
           </h1>
-          <div className="flex items-center gap-2 text-xs">
-            <label className="font-semibold">{b('পেমেন্ট মাধ্যম:', 'Method:', lang)}</label>
-            <select
-              value={payMethod}
-              onChange={(e) => setPayMethod(e.target.value as FeeRecord['method'])}
-              className="h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
-            >
-              <option value="Cash">নগদ (Cash)</option>
-              <option value="bKash">বিকাশ (bKash)</option>
-              <option value="Nagad">নগদ (Nagad)</option>
-              <option value="Bank">ব্যাংক (Bank)</option>
-            </select>
+          <div className="flex flex-wrap items-center gap-3 text-xs">
+            <AttendanceAndFeesExportBar
+              mode="fees"
+              lang={lang}
+              school={ownSchool}
+              students={students}
+              fees={fees}
+            />
+            <div className="flex items-center gap-2">
+              <label className="font-semibold">{b('পেমেন্ট মাধ্যম:', 'Method:', lang)}</label>
+              <select
+                value={payMethod}
+                onChange={(e) => setPayMethod(e.target.value as FeeRecord['method'])}
+                className="h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+              >
+                <option value="Cash">নগদ (Cash)</option>
+                <option value="bKash">বিকাশ (bKash)</option>
+                <option value="Nagad">নগদ (Nagad)</option>
+                <option value="Bank">ব্যাংক (Bank)</option>
+              </select>
+            </div>
           </div>
         </div>
 
@@ -1999,17 +2126,100 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
     );
   }
 
-  // Teachers View (Own School Teachers + Multi-School Join Requests & Permission Toggles)
+  // Teachers View (Own School Teachers + Multi-School Join Requests & All 5 Lifecycle Actions)
   if (activeTab === 'teachers') {
     const schoolJoinAssignments = teacherSchoolAssignments.filter((a) => a.schoolId === ownSchool.id);
     const pendingJoins = schoolJoinAssignments.filter((a) => a.approvalStatus === 'pending');
     const activeJoins = schoolJoinAssignments.filter((a) => a.approvalStatus === 'approved');
 
+    const applyTeacherStatus = (t: TeacherRecord, nextStatus: TeacherStatus, titleBn: string, titleEn: string, confirmBn: string, danger = false) => {
+      onOpenConfirm({
+        title: b(titleBn, titleEn, lang),
+        message: b(`"${t.nameBn}" (${t.teacherCode})-এর অবস্থা পরিবর্তন: ${confirmBn}`, `Change status for "${t.nameEn}" (${t.teacherCode})?`, lang),
+        confirmLabel: b(confirmBn, nextStatus, lang),
+        danger,
+        requireReason: true,
+        onConfirm: (reason) => {
+          if (onUpdateTeacherStatus) {
+            onUpdateTeacherStatus(t.id, nextStatus, reason);
+          } else if (nextStatus === 'active') {
+            onApproveTeacher(t.id);
+          }
+        },
+      });
+    };
+
+    const q = (teacherSearch.trim() || searchQuery.trim()).toLowerCase();
+    const visibleTeachers = teachers.filter((t) => {
+      if (teacherStatusFilter === 'active' && t.status !== 'active') return false;
+      if (teacherStatusFilter === 'pending' && t.status !== 'pending' && t.status !== 'under_review') return false;
+      if (teacherStatusFilter === 'suspended' && t.status !== 'suspended') return false;
+      if (teacherStatusFilter === 'deactivated' && t.status !== 'deactivated' && t.status !== 'rejected' && t.status !== 'archived') return false;
+      if (q) {
+        return (
+          t.nameBn.toLowerCase().includes(q) ||
+          t.nameEn.toLowerCase().includes(q) ||
+          t.teacherCode.toLowerCase().includes(q) ||
+          t.mobile.toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+
+    const countAll = teachers.length;
+    const countActive = teachers.filter((t) => t.status === 'active').length;
+    const countPending = teachers.filter((t) => t.status === 'pending' || t.status === 'under_review').length;
+    const countSuspended = teachers.filter((t) => t.status === 'suspended').length;
+    const countBanned = teachers.filter((t) => t.status === 'deactivated' || t.status === 'rejected' || t.status === 'archived').length;
+
+    const teacherStatusTone = (status: string) => {
+      if (status === 'active') return 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800';
+      if (status === 'pending' || status === 'under_review') return 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-400 border-amber-200 dark:border-amber-800';
+      return 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-400 border-rose-200 dark:border-rose-800';
+    };
+
     return (
       <div className="space-y-6">
-        <h1 className="text-xl font-bold text-slate-900 dark:text-white">
-          {b('শিক্ষক ব্যবস্থাপনা, যোগদান অনুমোদন ও অনুমতি', 'Teacher Management, Join Requests & Permissions', lang)}
-        </h1>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h1 className="text-xl font-bold text-slate-900 dark:text-white">
+            {b('শিক্ষক ব্যবস্থাপনা, যোগদান অনুমোদন ও অনুমতি', 'Teacher Management, Join Requests & Permissions', lang)}
+          </h1>
+          <div className="relative w-full sm:w-64">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={teacherSearch}
+              onChange={(e) => setTeacherSearch(e.target.value)}
+              placeholder={b('শিক্ষকের নাম, কোড বা মোবাইল...', 'Search name, code or mobile...', lang)}
+              className="w-full pl-9 pr-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+            />
+          </div>
+        </div>
+
+        {/* Status Filter Cards */}
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs">
+          {[
+            { id: 'ALL' as const, labelBn: 'সকল শিক্ষক', labelEn: 'All Teachers', count: countAll },
+            { id: 'active' as const, labelBn: 'অনুমোদিত / সক্রিয়', labelEn: 'Approved / Active', count: countActive },
+            { id: 'pending' as const, labelBn: 'অপেক্ষমাণ', labelEn: 'Pending', count: countPending },
+            { id: 'suspended' as const, labelBn: 'বহিষ্কৃত / সাসপেন্ড', labelEn: 'Suspended', count: countSuspended },
+            { id: 'deactivated' as const, labelBn: 'নিষেধাজ্ঞা / বাতিল', labelEn: 'Banned / Deactivated', count: countBanned },
+          ].map((f) => (
+            <button
+              key={f.id}
+              type="button"
+              onClick={() => setTeacherStatusFilter(f.id)}
+              className={`text-left rounded-xl p-3 border transition-colors cursor-pointer ${
+                teacherStatusFilter === f.id
+                  ? 'border-blue-600 bg-blue-50/70 dark:bg-blue-950/30'
+                  : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300'
+              }`}
+            >
+              <div className="text-slate-500 dark:text-slate-400 font-medium">{b(f.labelBn, f.labelEn, lang)}</div>
+              <div className="text-lg font-extrabold tabular-nums text-slate-900 dark:text-white mt-0.5">{f.count}</div>
+            </button>
+          ))}
+        </div>
 
         {pendingJoins.length > 0 && (
           <div className="bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800 rounded-xl p-5 space-y-3 text-xs">
@@ -2117,46 +2327,137 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
           </div>
         )}
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {teachers.map((t) => (
-            <div key={t.id} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-2.5">
-              <div className="flex items-start justify-between">
-                <div>
-                  <span className="font-mono text-xs text-blue-700 dark:text-blue-400 font-semibold">{t.teacherCode}</span>
-                  <h3 className="text-base font-bold text-slate-900 dark:text-white">{t.nameBn}</h3>
-                  <p className="text-xs text-slate-500">{t.designation} · {t.qualification}</p>
+        {visibleTeachers.length === 0 ? (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center text-xs text-slate-500">
+            {b('এই ফিল্টার অনুযায়ী কোনো শিক্ষক পাওয়া যায়নি।', 'No teachers match this filter.', lang)}
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {visibleTeachers.map((t) => (
+              <div
+                key={t.id}
+                data-testid={`school-teacher-card-${t.id}`}
+                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-xs text-blue-700 dark:text-blue-400 font-semibold">{t.teacherCode}</span>
+                      <span className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${teacherStatusTone(t.status)}`}>
+                        {t.status}
+                      </span>
+                    </div>
+                    <h3 className="text-base font-bold text-slate-900 dark:text-white mt-0.5">{t.nameBn}</h3>
+                    <p className="text-xs text-slate-500">{t.designation} · {t.qualification}</p>
+                  </div>
+                  <span className="text-xs font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
+                    {t.performanceScore}/100
+                  </span>
                 </div>
-                <span className="text-xs font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
-                  {t.performanceScore}/100
-                </span>
-              </div>
-              <div className="text-xs text-slate-600 dark:text-slate-300 space-y-1">
-                <div>{b('বিষয়:', 'Subjects:', lang)} {t.subjects.join(', ')}</div>
-                <div>{b('শ্রেণি:', 'Classes:', lang)} {t.assignedClasses.join(', ')}</div>
-                {t.specialDuty && <div>{b('বিশেষ দায়িত্ব:', 'Special Duty:', lang)} {t.specialDuty}</div>}
-              </div>
-                {t.status === 'pending' && (
+
+                <div className="text-xs text-slate-600 dark:text-slate-300 space-y-1">
+                  <div>{b('বিষয়:', 'Subjects:', lang)} {t.subjects.join(', ') || '—'}</div>
+                  <div>{b('শ্রেণি:', 'Classes:', lang)} {t.assignedClasses.join(', ') || '—'}</div>
+                  <div>{b('মোবাইল:', 'Mobile:', lang)} <span className="font-mono">{t.mobile}</span></div>
+                  {t.suspensionReason && t.status === 'suspended' && (
+                    <div className="text-amber-700 dark:text-amber-400">
+                      {b('সাসপেন্ড কারণ:', 'Suspend reason:', lang)} {t.suspensionReason}
+                    </div>
+                  )}
+                  {t.deactivationReason && (t.status === 'deactivated' || t.status === 'rejected') && (
+                    <div className="text-rose-700 dark:text-rose-400">
+                      {b('বাতিল/নিষেধাজ্ঞা কারণ:', 'Reason:', lang)} {t.deactivationReason}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100 dark:border-slate-800">
                   <button
                     type="button"
-                    onClick={() => onApproveTeacher(t.id)}
-                    className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-emerald-700 text-white cursor-pointer"
+                    disabled={t.status === 'pending'}
+                    onClick={() =>
+                      applyTeacherStatus(t, 'pending', 'অপেক্ষমাণ (Pending) অবস্থায় নিন', 'Set Teacher Pending', 'অপেক্ষমাণ করুন')
+                    }
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/30 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                   >
-                    {b('শিক্ষক যোগদান অনুমোদন করুন', 'Approve Teacher Joining', lang)}
+                    <Clock className="w-3.5 h-3.5" />
+                    {b('অপেক্ষমাণ', 'Pending', lang)}
                   </button>
-                )}
-                {onEditTeacherPhoto && (
                   <button
                     type="button"
-                    onClick={() => onEditTeacherPhoto(t)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                    disabled={t.status === 'active'}
+                    onClick={() =>
+                      applyTeacherStatus(t, 'active', 'শিক্ষক অনুমোদন ও সক্রিয় করুন', 'Approve & Activate Teacher', 'অনুমোদিত করুন')
+                    }
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                   >
-                    <Camera className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
-                    {b('ছবি পরিবর্তন', 'Edit Photo', lang)}
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    {b('অনুমোদিত', 'Approve', lang)}
                   </button>
-                )}
-            </div>
-          ))}
-        </div>
+                  <button
+                    type="button"
+                    disabled={t.status === 'suspended'}
+                    onClick={() =>
+                      applyTeacherStatus(t, 'suspended', 'শিক্ষক বহিষ্কৃত / সাসপেন্ড করুন', 'Suspend Teacher', 'সাসপেন্ড করুন', true)
+                    }
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/30 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    <PauseCircle className="w-3.5 h-3.5" />
+                    {b('বহিষ্কৃত / সাসপেন্ড', 'Suspend', lang)}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={t.status === 'deactivated'}
+                    onClick={() =>
+                      applyTeacherStatus(t, 'deactivated', 'শিক্ষকের নিষেধাজ্ঞা / বাতিল করুন', 'Ban / Deactivate Teacher', 'নিষেধাজ্ঞা / বাতিল করুন', true)
+                    }
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    <Ban className="w-3.5 h-3.5" />
+                    {b('নিষেধাজ্ঞা / বাতিল', 'Ban / Cancel', lang)}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenConfirm({
+                        title: b('শিক্ষক স্থায়ীভাবে ডিলিট করুন', 'Delete Teacher Permanently', lang),
+                        message: b(
+                          `"${t.nameBn}" (${t.teacherCode})-কে তালিকা থেকে স্থায়ীভাবে ডিলিট করতে চান?`,
+                          `Permanently delete "${t.nameEn}" (${t.teacherCode})?`,
+                          lang
+                        ),
+                        confirmLabel: b('ডিলিট করুন', 'Delete', lang),
+                        danger: true,
+                        requireReason: true,
+                        onConfirm: (reason) => {
+                          if (onDeleteTeacher) {
+                            onDeleteTeacher(t.id, reason);
+                          } else if (onUpdateTeacherStatus) {
+                            onUpdateTeacherStatus(t.id, 'archived', reason);
+                          }
+                        },
+                      })
+                    }
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-red-200 dark:border-red-800 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    {b('ডিলিট', 'Delete', lang)}
+                  </button>
+                  {onEditTeacherPhoto && (
+                    <button
+                      type="button"
+                      onClick={() => onEditTeacherPhoto(t)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      <Camera className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
+                      {b('ছবি পরিবর্তন', 'Edit Photo', lang)}
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     );
   }

@@ -25,10 +25,12 @@ import type {
   TeacherSubjectAssignment,
 } from '../types';
 import {
+  DEFAULT_NCTB_GRADING_RULES,
   computeAcademicReportsBundle,
   computeStudentAcademicProgress,
 } from '../utils/academicEngine';
 import { computeStudentMeritList } from '../utils/rbacAndGrading';
+import { pickPrimaryTermOrPublishedExam } from '../utils/examGovernanceEngine';
 import { b } from '../i18n/translations';
 import { ProgressMeter, TrendLineChart } from './Charts';
 
@@ -515,6 +517,7 @@ export const AcademicReportsPanel: React.FC<{
   assignments: AssignmentItem[];
   curriculum: CurriculumUnit[];
   lessonPlans: LessonPlanItem[];
+  gradingRules?: GradingRuleItem[];
 }> = ({
   lang,
   students,
@@ -525,6 +528,7 @@ export const AcademicReportsPanel: React.FC<{
   assignments,
   curriculum,
   lessonPlans,
+  gradingRules = DEFAULT_NCTB_GRADING_RULES,
 }) => {
   const [activeReport, setActiveReport] = useState<string>('class_perf');
 
@@ -538,14 +542,16 @@ export const AcademicReportsPanel: React.FC<{
         exams,
         assignments,
         curriculum,
-        lessonPlans
+        lessonPlans,
+        gradingRules
       ),
-    [students, teachers, teacherAssignments, routineSlots, exams, assignments, curriculum, lessonPlans]
+    [students, teachers, teacherAssignments, routineSlots, exams, assignments, curriculum, lessonPlans, gradingRules]
   );
 
+  const primaryExam = useMemo(() => pickPrimaryTermOrPublishedExam(exams), [exams]);
   const meritList = useMemo(
-    () => computeStudentMeritList(exams[0]?.entries ?? []),
-    [exams]
+    () => computeStudentMeritList(primaryExam?.entries ?? [], gradingRules),
+    [primaryExam, gradingRules]
   );
 
   return (

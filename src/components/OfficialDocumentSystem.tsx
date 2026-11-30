@@ -83,7 +83,7 @@ export const OfficialDocumentSystem: React.FC<OfficialDocumentSystemProps> = ({
   const [customRemarks, setCustomRemarks] = useState('');
   const [formError, setFormError] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
-  const [verifyQuery, setVerifyQuery] = useState('CERT-2026-GPS1042-001');
+  const [verifyQuery, setVerifyQuery] = useState('');
   const [previewDoc, setPreviewDoc] = useState<OfficialDocumentRecord | null>(null);
   const [historyDocId, setHistoryDocId] = useState<string | null>(null);
 
@@ -102,7 +102,7 @@ export const OfficialDocumentSystem: React.FC<OfficialDocumentSystemProps> = ({
   const docTypeOptions = category === 'student' ? STUDENT_OFFICIAL_DOC_TYPES : TEACHER_OFFICIAL_DOC_TYPES;
 
   const liveSnapshot = useMemo(() => {
-    const today = '2026-11-19';
+    const today = new Date().toISOString().slice(0, 10);
     if (category === 'student' && selectedStudent) {
       return buildLockedSnapshotForStudent(selectedStudent, school, 'PREVIEW-2026', today);
     }
@@ -410,7 +410,7 @@ export const OfficialDocumentSystem: React.FC<OfficialDocumentSystemProps> = ({
                 type="text"
                 value={customRemarks}
                 onChange={(e) => setCustomRemarks(e.target.value)}
-                placeholder={b('যেমন: বার্ষিক ক্রীড়া ও সাংস্কৃতিক প্রতিযোগিতায় ১ম স্থান', 'e.g. Excellent academic standing & conduct', lang)}
+                placeholder={b('বিশেষ কৃতিত্ব বা মন্তব্য লিখুন (ঐচ্ছিক)', 'Enter special remarks (optional)', lang)}
                 className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 outline-none"
               />
             </div>
@@ -607,25 +607,18 @@ export const OfficialDocumentSystem: React.FC<OfficialDocumentSystemProps> = ({
               type="text"
               value={verifyQuery}
               onChange={(e) => setVerifyQuery(e.target.value)}
-              placeholder="CERT-2026-GPS1042-001 or QR-VERIFY-..."
+              placeholder={b('ডকুমেন্ট নম্বর বা QR যাচাই কোড লিখুন...', 'Enter Document Number or QR verification code...', lang)}
               className="flex-1 h-10 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono outline-none"
             />
-            <div className="flex gap-1.5">
+            {verifyQuery && (
               <button
                 type="button"
-                onClick={() => setVerifyQuery('CERT-2026-GPS1042-001')}
-                className="px-3 h-10 rounded-lg border border-emerald-200 text-emerald-700 font-semibold cursor-pointer"
+                onClick={() => setVerifyQuery('')}
+                className="px-3 h-10 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-semibold cursor-pointer"
               >
-                Sample Valid
+                {b('পরিষ্কার করুন', 'Clear', lang)}
               </button>
-              <button
-                type="button"
-                onClick={() => setVerifyQuery('TC-2026-GPS1042-002')}
-                className="px-3 h-10 rounded-lg border border-red-200 text-red-600 font-semibold cursor-pointer"
-              >
-                Sample Cancelled
-              </button>
-            </div>
+            )}
           </div>
 
           <div

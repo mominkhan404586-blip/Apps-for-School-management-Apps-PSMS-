@@ -75,6 +75,7 @@ import {
   computeTeacherWorkload,
 } from '../utils/academicEngine';
 import { computeStudentMeritList } from '../utils/rbacAndGrading';
+import { pickPrimaryTermOrPublishedExam } from '../utils/examGovernanceEngine';
 import { b } from '../i18n/translations';
 import { ProgressMeter } from './Charts';
 import {
@@ -426,8 +427,12 @@ export const AcademicManagementHub: React.FC<AcademicManagementHubProps> = ({
   const cwStats = useMemo(() => computeClassworkStats(classworks), [classworks]);
   const liveCount = routineSlots.filter((r) => r.status === 'in_progress').length;
   const completedCount = routineSlots.filter((r) => r.status === 'completed').length;
-  const exam = exams[0];
-  const meritList = useMemo(() => computeStudentMeritList(exam?.entries ?? []), [exam]);
+  const schoolScopedExams = exams.filter((e) => !e.schoolId || e.schoolId === school.id);
+  const exam = pickPrimaryTermOrPublishedExam(schoolScopedExams) ?? schoolScopedExams[0];
+  const meritList = useMemo(
+    () => computeStudentMeritList(exam?.entries ?? [], gradingRules),
+    [exam, gradingRules]
+  );
 
   const handleAssignTeacherSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -475,13 +480,13 @@ export const AcademicManagementHub: React.FC<AcademicManagementHubProps> = ({
     const subMatch = subjects.find((s) => s.nameBn === cwSubject);
     const classStudents = students.filter((s) => s.className === 'Class 4').slice(0, 4);
     onCreateClasswork({
-      date: '2026-11-18',
+      date: new Date().toISOString().slice(0, 10),
       className: 'Class 4',
       section: 'ক (A)',
       subjectBn: cwSubject,
       subjectEn: subMatch?.nameEn ?? cwSubject,
-      teacherId: teachers[0]?.id ?? 'tch-2',
-      teacherName: teachers[0]?.nameBn ?? 'মোঃ আব্দুর রহিম',
+      teacherId: teachers[0]?.id ?? '',
+      teacherName: teachers[0]?.nameBn ?? 'শিক্ষক',
       titleBn: cwTitle.trim(),
       titleEn: cwTitle.trim(),
       topic: cwTopic.trim() || 'দৈনিক শ্রেণির কাজ',
@@ -1177,11 +1182,11 @@ export const AcademicManagementHub: React.FC<AcademicManagementHubProps> = ({
                   </div>
                   <div>
                     <label className="block font-semibold mb-1">{b('বিষয়ের নাম (বাংলা)', 'Subject (BN)', lang)}</label>
-                    <input value={newSubNameBn} onChange={(e) => setNewSubNameBn(e.target.value)} placeholder="যেমন: চারু ও কারুকলা" className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+                    <input value={newSubNameBn} onChange={(e) => setNewSubNameBn(e.target.value)} placeholder={b('বিষয়ের নাম (বাংলা)', 'Subject name (BN)', lang)} className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
                   </div>
                   <div>
                     <label className="block font-semibold mb-1">{b('নাম (ইংরেজি)', 'Subject (EN)', lang)}</label>
-                    <input value={newSubNameEn} onChange={(e) => setNewSubNameEn(e.target.value)} placeholder="Arts & Crafts" className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+                    <input value={newSubNameEn} onChange={(e) => setNewSubNameEn(e.target.value)} placeholder={b('বিষয়ের নাম (ইংরেজি)', 'Subject name (EN)', lang)} className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
                   </div>
                   <button
                     type="button"
@@ -2101,32 +2106,59 @@ export const AcademicManagementHub: React.FC<AcademicManagementHubProps> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {exam.entries.map((entry) => {
-                      const total = computeEntryTotalMarks(entry);
-                      const gr = calculateCustomGradeAndGPA(total, entry.fullMarks, entry.passMarks, gradingRules);
-                      return (
-                        <tr key={`${entry.studentId}-${entry.subjectEn}`}>
-                          <td className="py-2.5 px-4 font-semibold">{entry.studentName} (Roll {entry.roll})</td>
-                          <td className="py-2.5 px-3">{b(entry.subjectBn, entry.subjectEn, lang)}</td>
-                          <td className="py-2.5 px-3 text-right">
-                            <input
-                              type="number"
-                              disabled={readOnlyOversight}
-                              min={0}
-                              max={80}
-                              value={entry.written}
-                              onChange={(e) => onUpdateExamMark(exam.id, entry.studentId, entry.subjectEn, Number(e.target.value), entry.mcq)}
-                              className="w-16 h-7 px-2 text-right tabular-nums rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
-                            />
-                          </td>
-                          <td className="py-2.5 px-3 text-right tabular-nums">{entry.mcq ?? 0}</td>
-                          <td className="py-2.5 px-3 text-right tabular-nums">{entry.oral + entry.continuous}</td>
-                          <td className="py-2.5 px-4 text-right tabular-nums font-bold">
-                            {gr.totalObtained} · <span className="text-blue-700 dark:text-blue-400">{gr.letterGrade} ({gr.gpa.toFixed(2)})</span>
-                          </td>
-                        </tr>
-                      );
-                    })}
+                    {(exam?.entries ?? []).length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="py-6 px-4 text-center text-slate-500">
+                          {b('কোনো পরীক্ষার নম্বর এন্ট্রি পাওয়া যায়নি।', 'No exam mark entries available.', lang)}
+                        </td>
+                      </tr>
+                    ) : (
+                      (exam?.entries ?? []).map((entry) => {
+                        const total = computeEntryTotalMarks(entry);
+                        const gr = calculateCustomGradeAndGPA(total, entry.fullMarks, entry.passMarks, gradingRules);
+                        const maxWritten = Math.max(0, entry.fullMarks - (entry.mcq ?? 0) - entry.oral - entry.continuous);
+                        const maxMcq = Math.max(0, entry.fullMarks - entry.written - entry.oral - entry.continuous);
+                        const isLocked = readOnlyOversight || !exam || exam.status === 'finalized' || exam.status === 'published';
+                        return (
+                          <tr key={`${entry.studentId}-${entry.subjectEn}`}>
+                            <td className="py-2.5 px-4 font-semibold">{entry.studentName} (Roll {entry.roll})</td>
+                            <td className="py-2.5 px-3">{b(entry.subjectBn, entry.subjectEn, lang)}</td>
+                            <td className="py-2.5 px-3 text-right">
+                              <input
+                                type="number"
+                                disabled={isLocked}
+                                min={0}
+                                max={maxWritten}
+                                value={entry.written}
+                                onChange={(e) =>
+                                  exam &&
+                                  onUpdateExamMark(exam.id, entry.studentId, entry.subjectEn, Number(e.target.value), entry.mcq)
+                                }
+                                className="w-16 h-7 px-2 text-right tabular-nums rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 disabled:opacity-50"
+                              />
+                            </td>
+                            <td className="py-2.5 px-3 text-right">
+                              <input
+                                type="number"
+                                disabled={isLocked}
+                                min={0}
+                                max={maxMcq}
+                                value={entry.mcq ?? 0}
+                                onChange={(e) =>
+                                  exam &&
+                                  onUpdateExamMark(exam.id, entry.studentId, entry.subjectEn, entry.written, Number(e.target.value))
+                                }
+                                className="w-16 h-7 px-2 text-right tabular-nums rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 disabled:opacity-50"
+                              />
+                            </td>
+                            <td className="py-2.5 px-3 text-right tabular-nums">{entry.oral + entry.continuous}</td>
+                            <td className="py-2.5 px-4 text-right tabular-nums font-bold">
+                              {gr.totalObtained}/{entry.fullMarks} · <span className="text-blue-700 dark:text-blue-400">{gr.letterGrade} ({gr.gpa.toFixed(2)})</span>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -2156,15 +2188,41 @@ export const AcademicManagementHub: React.FC<AcademicManagementHubProps> = ({
                       <td className="py-2.5 px-4 tabular-nums font-semibold">
                         <input
                           type="number"
+                          min={0}
+                          max={100}
                           disabled={readOnlyOversight}
+                          aria-label={`${rule.letterGrade} minimum percent`}
                           value={rule.minPercent}
                           onChange={(e) => onUpdateGradingRule(rule.id, { minPercent: Number(e.target.value) })}
-                          className="w-14 h-7 px-1.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-center"
+                          className="w-14 h-7 px-1.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-center disabled:opacity-50"
                         />{' '}
-                        – {rule.maxPercent}%
+                        –{' '}
+                        <input
+                          type="number"
+                          min={0}
+                          max={100}
+                          disabled={readOnlyOversight}
+                          aria-label={`${rule.letterGrade} maximum percent`}
+                          value={rule.maxPercent}
+                          onChange={(e) => onUpdateGradingRule(rule.id, { maxPercent: Number(e.target.value) })}
+                          className="w-14 h-7 px-1.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-center disabled:opacity-50"
+                        />
+                        %
                       </td>
                       <td className="py-2.5 px-3 font-bold text-blue-700 dark:text-blue-400">{rule.letterGrade}</td>
-                      <td className="py-2.5 px-3 text-right tabular-nums font-bold">{rule.gradePoint.toFixed(1)}</td>
+                      <td className="py-2.5 px-3 text-right tabular-nums font-bold">
+                        <input
+                          type="number"
+                          min={0}
+                          max={5}
+                          step={0.1}
+                          disabled={readOnlyOversight}
+                          aria-label={`${rule.letterGrade} grade point`}
+                          value={rule.gradePoint}
+                          onChange={(e) => onUpdateGradingRule(rule.id, { gradePoint: Number(e.target.value) })}
+                          className="w-16 h-7 px-1.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-right disabled:opacity-50"
+                        />
+                      </td>
                       <td className="py-2.5 px-4">{b(rule.remarkBn, rule.remarkEn, lang)}</td>
                     </tr>
                   ))}
@@ -2181,6 +2239,8 @@ export const AcademicManagementHub: React.FC<AcademicManagementHubProps> = ({
                   lang={lang}
                   school={school}
                   exams={exams}
+                  students={students}
+                  gradingRules={gradingRules}
                   subjectSubmissions={subjectSubmissions}
                   resultAuditLogs={resultAuditLogs}
                   readOnlyOversight={readOnlyOversight}
@@ -2307,6 +2367,7 @@ export const AcademicManagementHub: React.FC<AcademicManagementHubProps> = ({
               assignments={assignments}
               curriculum={curriculumUnits}
               lessonPlans={lessonPlans}
+              gradingRules={gradingRules}
             />
           )}
         </section>

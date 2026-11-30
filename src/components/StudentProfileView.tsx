@@ -73,6 +73,7 @@ interface StudentProfileViewProps {
   onOpenNotice: () => void;
   onOpenSuspendDeactivate: (mode: 'suspend' | 'deactivate') => void;
   onUpdateStatus: (studentId: string, status: StudentStatus, reason: string) => void;
+  onRequestDeleteStudent?: (student: StudentRecord) => void;
   onVerifyDocument: (studentId: string, docId: string, verified: boolean) => void;
   onProcessRequest: (
     reqId: string,
@@ -105,6 +106,7 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
   onOpenNotice,
   onOpenSuspendDeactivate,
   onUpdateStatus,
+  onRequestDeleteStudent,
   onVerifyDocument,
   onProcessRequest,
   onVerifyStudent,
@@ -187,7 +189,7 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
             </button>
             <div className="relative shrink-0">
               <img
-                src={student.photoUrl ?? AVATARS.studentRahim}
+                src={student.photoUrl ?? AVATARS.neutralUser}
                 alt={student.nameEn}
                 referrerPolicy="no-referrer"
                 className="w-14 h-14 rounded-xl object-cover border border-slate-200 dark:border-slate-700 shrink-0"
@@ -294,54 +296,78 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
                 {b('Reports', 'Reports', lang)}
               </button>
             )}
-            {(student.status === 'suspended' || student.status === 'deactivated' || student.status === 'archived') &&
-            (can('student:restore') || can('student:approve')) ? (
-              <button
-                type="button"
-                onClick={() => onUpdateStatus(student.id, 'active', b('সক্রিয় পুনর্বহাল / Restore', 'Restored to active', lang))}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white whitespace-nowrap cursor-pointer"
-              >
-                <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-                {b('Restore / সক্রিয়', 'Restore', lang)}
-              </button>
-            ) : (
-              <>
-                {can('student:suspend') && student.status !== 'deactivated' && student.status !== 'archived' && (
-                  <button
-                    type="button"
-                    onClick={() => onOpenSuspendDeactivate('suspend')}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/30 whitespace-nowrap cursor-pointer"
-                  >
-                    <PauseCircle className="w-3.5 h-3.5 shrink-0" />
-                    {b('Suspend', 'Suspend', lang)}
-                  </button>
-                )}
-                {can('student:deactivate') && student.status !== 'deactivated' && student.status !== 'archived' && (
-                  <button
-                    type="button"
-                    onClick={() => onOpenSuspendDeactivate('deactivate')}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-red-200 dark:border-red-800 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 whitespace-nowrap cursor-pointer"
-                  >
-                    <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
-                    {b('Deactivate', 'Deactivate', lang)}
-                  </button>
-                )}
-              </>
-            )}
-            {can('student:delete_archive') && student.status !== 'archived' && (
+            {student.status !== 'pending' && (can('student:approve') || can('student:restore')) && (
               <button
                 type="button"
                 onClick={() =>
                   onUpdateStatus(
                     student.id,
-                    'archived',
-                    b('শিক্ষার্থী প্রোফাইল আর্কাইভ করা হয়েছে (Restore-যোগ্য)', 'Student profile archived (recoverable)', lang)
+                    'pending',
+                    b('অপেক্ষমাণ (Pending) তালিকায় স্থানান্তরিত', 'Moved back to pending queue', lang)
                   )
                 }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/30 whitespace-nowrap cursor-pointer"
+              >
+                <Clock className="w-3.5 h-3.5 shrink-0" />
+                {b('অপেক্ষমাণ', 'Pending', lang)}
+              </button>
+            )}
+            {student.status !== 'active' &&
+              (can('student:restore') || can('student:approve')) &&
+              !(actorRole === 'central_admin' && student.status === 'pending') && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateStatus(
+                      student.id,
+                      'active',
+                      b('অনুমোদিত ও সক্রিয় করা হয়েছে', 'Approved and activated', lang)
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white whitespace-nowrap cursor-pointer"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  {b('অনুমোদিত / সক্রিয়', 'Approve / Active', lang)}
+                </button>
+              )}
+            {can('student:suspend') && student.status !== 'suspended' && (
+              <button
+                type="button"
+                onClick={() => onOpenSuspendDeactivate('suspend')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/30 whitespace-nowrap cursor-pointer"
+              >
+                <PauseCircle className="w-3.5 h-3.5 shrink-0" />
+                {b('বহিষ্কৃত / সাসপেন্ড', 'Suspend', lang)}
+              </button>
+            )}
+            {can('student:deactivate') && student.status !== 'deactivated' && (
+              <button
+                type="button"
+                onClick={() => onOpenSuspendDeactivate('deactivate')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 whitespace-nowrap cursor-pointer"
+              >
+                <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                {b('নিষেধাজ্ঞা / বাতিল', 'Ban / Deactivate', lang)}
+              </button>
+            )}
+            {can('student:delete_archive') && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (onRequestDeleteStudent) {
+                    onRequestDeleteStudent(student);
+                  } else {
+                    onUpdateStatus(
+                      student.id,
+                      'archived',
+                      b('শিক্ষার্থী প্রোফাইল আর্কাইভ করা হয়েছে (Restore-যোগ্য)', 'Student profile archived (recoverable)', lang)
+                    );
+                  }
+                }}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-red-200 dark:border-red-800 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 whitespace-nowrap cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5 shrink-0" />
-                {b('Delete/Archive', 'Delete/Archive', lang)}
+                {b('ডিলিট', 'Delete', lang)}
               </button>
             )}
             <button
@@ -555,7 +581,7 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
                 {student.academicSummary ?? b('নিয়মিত শ্রেণি উন্নয়ন ও মূল্যায়ন রেকর্ড সক্রিয়।', 'Consistent class progression & evaluation record.', lang)}
               </p>
               <ul className="space-y-1 text-slate-600 dark:text-slate-300">
-                {student.admissionHistory.slice(0, 3).map((item, idx) => (
+                {(student.admissionHistory ?? []).slice(0, 3).map((item, idx) => (
                   <li key={idx}>• {item}</li>
                 ))}
               </ul>
@@ -732,7 +758,7 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
               {b('ভর্তি ও স্থানান্তরের ধারাবাহিক ইতিহাস', 'Admission & Transfer History', lang)}
             </div>
             <ul className="space-y-1.5">
-              {student.admissionHistory.map((item, idx) => (
+              {(student.admissionHistory ?? []).map((item, idx) => (
                 <li key={idx} className="flex items-center gap-2 text-slate-700 dark:text-slate-300">
                   <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                   <span>{item}</span>

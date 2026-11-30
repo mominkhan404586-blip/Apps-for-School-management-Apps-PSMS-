@@ -139,7 +139,7 @@ service cloud.firestore {
         && data.designation is string && data.designation.size() <= 80
         && data.mobile is string && data.mobile.size() <= 24
         && (!('email' in data) || (data.email is string && data.email.size() <= 254))
-        && data.status in ['active', 'pending', 'suspended', 'rejected', 'deactivated']
+        && data.status in ['active', 'pending', 'under_review', 'suspended', 'rejected', 'deactivated', 'archived']
         && data.isActive is bool
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -159,7 +159,7 @@ service cloud.firestore {
         && data.section is string && data.section.size() <= 32
         && data.roll is int && data.roll >= 1 && data.roll <= 99999
         && data.guardianMobile is string && data.guardianMobile.size() <= 24
-        && data.status in ['active', 'pending', 'suspended', 'rejected', 'deactivated']
+        && data.status in ['active', 'pending', 'under_review', 'suspended', 'rejected', 'deactivated', 'archived']
         && data.isActive is bool
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;

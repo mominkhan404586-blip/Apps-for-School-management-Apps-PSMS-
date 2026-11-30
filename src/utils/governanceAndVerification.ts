@@ -646,7 +646,7 @@ export function issueStudentTransferLetter(
   const updatedStudent: StudentRecord = {
     ...student,
     admissionHistory: [
-      ...student.admissionHistory,
+      ...(student.admissionHistory ?? []),
       `${dateIso}: ছাড়পত্র (TC: ${tcNumber}) ইস্যু — গন্তব্য: ${targetSchoolName || 'সাধারণ স্থানান্তর'}`,
     ],
     approvalHistory: [

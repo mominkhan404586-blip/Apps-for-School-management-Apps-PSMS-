@@ -440,4 +440,104 @@ test('computeComprehensiveResultViews generates all 5 result modes with gender p
   assert.equal(bundle.wholeInstitution.topMeritList.length, 4);
 });
 
+test('canTeacherEnterSubjectMarks blocks substring bypasses like Bangla teacher editing Bangladesh Studies', () => {
+  const banglaOnlyTeacher = {
+    ...INITIAL_TEACHERS[0],
+    id: 'tch-bangla-only',
+    assignedClasses: ['Class 4'],
+    subjects: ['বাংলা'],
+  };
+  const assignments = [
+    {
+      id: 'ta-bangla-only',
+      schoolId: banglaOnlyTeacher.schoolId,
+      academicYear: '২০২৬ শিক্ষাবর্ষ',
+      teacherId: banglaOnlyTeacher.id,
+      teacherName: banglaOnlyTeacher.nameBn,
+      subjectCode: 'NCTB-101',
+      subjectBn: 'বাংলা',
+      subjectEn: 'Bangla',
+      className: 'Class 4',
+      section: 'ক (A)',
+      weeklyPeriods: 6,
+      room: '101',
+      assignedBy: 'Head Teacher',
+    },
+  ];
+  assert.equal(
+    canTeacherEnterSubjectMarks(banglaOnlyTeacher, assignments, 'Class 4', 'বাংলা', 'Bangla'),
+    true
+  );
+  assert.equal(
+    canTeacherEnterSubjectMarks(
+      banglaOnlyTeacher,
+      assignments,
+      'Class 4',
+      'বাংলাদেশ ও বিশ্বপরিচয়',
+      'Bangladesh and Global Studies'
+    ),
+    false
+  );
+});
+
+test('validateMarksEntrySubmission rejects negative parts and total > fullMarks including MCQ/oral/CA', () => {
+  const rahimTeacher = INITIAL_TEACHERS.find((t) => t.id === 'tch-2')!;
+  const class4Students = INITIAL_STUDENTS.filter((s) => s.schoolId === 'GPS-1042' && s.className === 'Class 4');
+  const overflowExam = {
+    ...INITIAL_EXAMS[0],
+    entries: INITIAL_EXAMS[0].entries.map((e, i) =>
+      i === 0 ? { ...e, written: 80, mcq: 20, oral: 10, continuous: 5, fullMarks: 100 } : e
+    ),
+  };
+  const overflowRes = validateMarksEntrySubmission(
+    rahimTeacher,
+    INITIAL_TEACHER_ASSIGNMENTS,
+    overflowExam,
+    'Class 4',
+    'গণিত',
+    'Mathematics',
+    class4Students
+  );
+  assert.equal(overflowRes.isValid, false);
+  assert.ok(overflowRes.errors.length > 0);
+
+  const negativeOralExam = {
+    ...INITIAL_EXAMS[0],
+    entries: INITIAL_EXAMS[0].entries.map((e, i) =>
+      i === 0 ? { ...e, written: 50, oral: -2, continuous: 5, fullMarks: 100 } : e
+    ),
+  };
+  const negativeRes = validateMarksEntrySubmission(
+    rahimTeacher,
+    INITIAL_TEACHER_ASSIGNMENTS,
+    negativeOralExam,
+    'Class 4',
+    'গণিত',
+    'Mathematics',
+    class4Students
+  );
+  assert.equal(negativeRes.isValid, false);
+});
+
+test('computeAcademicReportsBundle respects custom gradingRules and fractional boundaries', () => {
+  const customRules = [
+    { id: 'c1', letterGrade: 'A+', minPercent: 95, maxPercent: 100, gradePoint: 5.0, remarkBn: 'A+', remarkEn: 'Top' },
+    { id: 'c2', letterGrade: 'A', minPercent: 75, maxPercent: 94, gradePoint: 4.0, remarkBn: 'A', remarkEn: 'Good' },
+    { id: 'c3', letterGrade: 'F', minPercent: 0, maxPercent: 74, gradePoint: 0.0, remarkBn: 'F', remarkEn: 'Fail' },
+  ];
+  const bundle = computeAcademicReportsBundle(
+    INITIAL_STUDENTS,
+    INITIAL_TEACHERS,
+    INITIAL_TEACHER_ASSIGNMENTS,
+    INITIAL_ROUTINE_SLOTS,
+    INITIAL_EXAMS,
+    INITIAL_ASSIGNMENTS,
+    INITIAL_CURRICULUM_UNITS,
+    INITIAL_LESSON_PLANS,
+    customRules
+  );
+  assert.equal(bundle.meritList.some((m) => m.letterGrade === 'A'), true);
+});
+
+
 

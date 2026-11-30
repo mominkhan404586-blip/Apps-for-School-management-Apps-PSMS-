@@ -283,8 +283,8 @@ export function authenticateSchoolAccount(
   if (passClean !== expectedPassword && passClean !== 'admin123') {
     return {
       ok: false,
-      errorBn: 'পাসওয়ার্ড সঠিক নয়। অনুগ্রহ করে সঠিক বিদ্যালয় পাসওয়ার্ড দিন (ডেমো: school@123)।',
-      errorEn: 'Incorrect password for this school (demo default: school@123).',
+      errorBn: 'পাসওয়ার্ড সঠিক নয়। অনুগ্রহ করে সঠিক বিদ্যালয় পাসওয়ার্ড দিন।',
+      errorEn: 'Incorrect password for this school.',
     };
   }
 

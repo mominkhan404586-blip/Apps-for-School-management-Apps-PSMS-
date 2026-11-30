@@ -138,6 +138,7 @@ import {
   buildGlobalAcademicSearchResults,
   cancelClassSlotWithReason,
   canSchoolPublishResult,
+  canTeacherEnterSubjectMarks,
   finalizeExamResult,
   grantSubstitutePermission,
   publishAllEligibleSchoolsResults,
@@ -207,6 +208,8 @@ import {
   applyTeacherWorkflowAction,
   executeTeacherStatusChange,
   getTeacherCategoryMeta,
+  removeTeacherFromCollections,
+  transitionTeacherStatusSafely,
   type TeacherEditPatch,
   type TeacherWorkflowActionPayload,
 } from './utils/teacherLifecycle';
@@ -215,6 +218,8 @@ import {
   applyStudentTransfer,
   executeStudentStatusChange,
   processStudentChangeRequest,
+  removeStudentFromCollections,
+  transitionStudentStatusSafely,
   verifyStudentDocument,
   type StudentEditPatch,
 } from './utils/studentLifecycle';
@@ -3279,8 +3284,8 @@ export default function App() {
         if (!res.ok) {
           showToast(
             b(
-              `ক্লাউড থেকে বিদ্যালয় মুছতে সমস্যা হয়েছে: ${res.message}`,
-              `Cloud delete error: ${res.message}`,
+              `ক্লাউড থেকে বিদ্যালয় মুছতে সমস্যা হয়েছে: ${res.errorMessage ?? 'Unknown error'}`,
+              `Cloud delete error: ${res.errorMessage ?? 'Unknown error'}`,
               lang
             )
           );
@@ -3380,24 +3385,48 @@ export default function App() {
   ) => {
     const target = students.find((s) => s.id === studentId);
     if (!target) return;
-    if ((status === 'active' || status === 'rejected') && target.status === 'pending' && actorRole === 'central_admin') {
-      showToast(b('নতুন শিক্ষার্থী অনুমোদন শুধুমাত্র School Admin সম্পন্ন করবেন।', 'Only School Admin can approve new student registrations.', lang));
-      return;
-    }
     const actor =
       actorRole === 'school_admin'
         ? `${schoolAdminOwnSchool?.headTeacher ?? 'School Admin'} (School Admin)`
         : `${CENTRAL_ADMIN_CREDENTIALS.displayNameBn} (Central Admin)`;
-    const updated = executeStudentStatusChange(
-      target,
-      status,
+    const transition = transitionStudentStatusSafely({
+      student: target,
+      nextStatus: status,
       reason,
       actor,
-      new Date().toISOString().slice(0, 10)
-    );
+      actorRole,
+      actorSchoolId: actorRole === 'school_admin' ? schoolAdminOwnSchool?.id : undefined,
+      dateStr: new Date().toISOString().slice(0, 10),
+    });
+    if (!transition.allowed) {
+      showToast(
+        b(
+          transition.errorBn ?? 'অবস্থা পরিবর্তন করার অনুমতি নেই।',
+          transition.errorEn ?? 'Permission denied for student status change.',
+          lang
+        )
+      );
+      return;
+    }
+    if (!transition.changed) {
+      showToast(b('শিক্ষার্থী ইতিমধ্যেই এই অবস্থায় রয়েছে।', 'Student is already in this status.', lang));
+      return;
+    }
+    const updated = transition.updatedStudent;
     setStudents((prev) => prev.map((s) => (s.id === studentId ? updated : s)));
     if (auth.currentUser?.emailVerified) {
-      void syncStudentToFirestore(updated);
+      void syncStudentToFirestore(updated).then((outcome) => {
+        if (!outcome.ok) {
+          setStudents((prev) => prev.map((s) => (s.id === studentId ? target : s)));
+          showToast(
+            b(
+              `ক্লাউডে শিক্ষার্থীর অবস্থা সংরক্ষণ করা যায়নি: ${outcome.errorMessage ?? 'Permission/Network error'}`,
+              `Cloud student update failed: ${outcome.errorMessage ?? 'Permission/Network error'}`,
+              lang
+            )
+          );
+        }
+      });
     }
     appendAuditLog({
       who: actor,
@@ -3420,6 +3449,110 @@ export default function App() {
       status === 'active' ? 'success' : status === 'suspended' ? 'warning' : 'alert'
     );
     showToast(b(`${updated.nameBn}-এর অবস্থা ${status} করা হয়েছে।`, `Student status updated to ${status}.`, lang));
+  };
+
+  const handleDeleteStudent = (
+    studentId: string,
+    reason: string,
+    actorRole: 'central_admin' | 'school_admin' = role === 'school_admin' ? 'school_admin' : 'central_admin'
+  ) => {
+    const target = students.find((s) => s.id === studentId);
+    if (!target) return;
+    if (actorRole === 'school_admin' && schoolAdminOwnSchool && target.schoolId !== schoolAdminOwnSchool.id) {
+      showToast(b('অন্য বিদ্যালয়ের শিক্ষার্থী ডিলিট করা যাবে না।', 'Cannot delete student from another school.', lang));
+      return;
+    }
+    const prevStudents = students;
+    const prevStudentRequests = studentRequests;
+    const nextCollections = removeStudentFromCollections({
+      studentId,
+      students,
+      studentRequests,
+    });
+    setStudents(nextCollections.students);
+    setStudentRequests(nextCollections.studentRequests);
+
+    if (auth.currentUser?.emailVerified) {
+      void executeClientCascadeDelete({
+        targetType: 'student',
+        targetId: studentId,
+        schoolId: target.schoolId,
+        reason,
+        actorRole,
+      }).then((res) => {
+        if (!res.ok) {
+          setStudents(prevStudents);
+          setStudentRequests(prevStudentRequests);
+          showToast(
+            b(
+              `ক্লাউড থেকে শিক্ষার্থী ডিলিট ব্যর্থ হয়েছে: ${res.errorMessage ?? 'Unknown error'}`,
+              `Cloud student delete failed: ${res.errorMessage ?? 'Unknown error'}`,
+              lang
+            )
+          );
+        }
+      });
+    }
+
+    const actor =
+      actorRole === 'school_admin'
+        ? `${schoolAdminOwnSchool?.headTeacher ?? 'School Admin'} (School Admin)`
+        : `${CENTRAL_ADMIN_CREDENTIALS.displayNameBn} (Central Admin)`;
+    appendAuditLog({
+      who: actor,
+      role: actorRole,
+      what: 'শিক্ষার্থী স্থায়ীভাবে অপসারণ (Delete)',
+      targetName: `${target.nameBn} (${target.permanentId})`,
+      schoolId: target.schoolId,
+      studentId: target.id,
+      requestId: `DEL-STU-${studentId}`,
+      oldValue: target.status,
+      newValue: 'Deleted',
+      reason,
+    });
+    showToast(b(`${target.nameBn} তালিকা থেকে স্থায়ীভাবে ডিলিট করা হয়েছে।`, 'Student permanently deleted.', lang));
+  };
+
+  const handleBulkImportStudents = (newStudents: StudentRecord[]) => {
+    if (newStudents.length === 0) return;
+    const check = canPerformActionUnderSettings(systemSettings, 'new_student_registration');
+    if (!check.allowed) {
+      showToast(b(check.reasonBn ?? 'নতুন শিক্ষার্থী নিবন্ধন বন্ধ রয়েছে।', check.reasonEn ?? 'Student registration is paused.', lang));
+      return;
+    }
+    setStudents((prev) => [...newStudents, ...prev]);
+    if (auth.currentUser?.emailVerified) {
+      void Promise.all(newStudents.map((st) => syncStudentToFirestore(st))).then((outcomes) => {
+        const failed = outcomes.find((o) => !o.ok);
+        if (failed) {
+          showToast(
+            b(
+              `কিছু শিক্ষার্থী ক্লাউডে সংরক্ষণে ত্রুটি হয়েছে: ${failed.errorMessage ?? 'Sync error'}`,
+              `Cloud sync warning: ${failed.errorMessage ?? 'Sync error'}`,
+              lang
+            )
+          );
+        }
+      });
+    }
+    appendAuditLog({
+      who: `${schoolAdminOwnSchool?.headTeacher ?? 'School Admin'} (School Admin)`,
+      role: 'school_admin',
+      what: `বাল্ক শিক্ষার্থী ইম্পোর্ট (${newStudents.length} জন)`,
+      targetName: `${schoolAdminOwnSchool?.nameBn ?? 'School'} (${newStudents.length} students)`,
+      schoolId: newStudents[0].schoolId,
+      requestId: `BULK-${Date.now().toString().slice(-5)}`,
+      oldValue: '0',
+      newValue: `${newStudents.length} Active`,
+      reason: 'Bulk CSV/JSON Student Import',
+    });
+    showToast(
+      b(
+        `${newStudents.length} জন শিক্ষার্থী সফলভাবে ভর্তি ও তালিকায় যুক্ত হয়েছে।`,
+        `${newStudents.length} students imported successfully.`,
+        lang
+      )
+    );
   };
 
   const handleEditStudentInfo = (
@@ -4096,30 +4229,70 @@ export default function App() {
   const handleUpdateTeacherStatus = (
     teacherId: string,
     status: TeacherStatus,
-    reason: string
+    reason: string,
+    actorRole: 'central_admin' | 'school_admin' = role === 'school_admin' ? 'school_admin' : 'central_admin'
   ) => {
-    const actor = `${CENTRAL_ADMIN_CREDENTIALS.displayNameBn} (Central Admin)`;
     const existing = teachers.find((t) => t.id === teacherId);
     if (!existing) return;
+    const actor =
+      actorRole === 'school_admin'
+        ? `${schoolAdminOwnSchool?.headTeacher ?? 'School Admin'} (School Admin)`
+        : `${CENTRAL_ADMIN_CREDENTIALS.displayNameBn} (Central Admin)`;
     const todayIso = new Date().toISOString().slice(0, 10);
-    const updated = executeTeacherStatusChange(existing, status, reason, actor, todayIso);
+    const transition = transitionTeacherStatusSafely({
+      teacher: existing,
+      newStatus: status,
+      reason,
+      actor,
+      actorRole,
+      actorSchoolId: actorRole === 'school_admin' ? schoolAdminOwnSchool?.id : undefined,
+      dateIso: todayIso,
+    });
+    if (!transition.allowed) {
+      showToast(
+        b(
+          transition.errorBn ?? 'শিক্ষকের অবস্থা পরিবর্তন করার অনুমতি আপনার নেই।',
+          transition.errorEn ?? 'Permission denied for teacher status change.',
+          lang
+        )
+      );
+      return;
+    }
+    if (!transition.changed) {
+      showToast(b('শিক্ষক ইতিমধ্যেই এই অবস্থায় রয়েছেন।', 'Teacher is already in this status.', lang));
+      return;
+    }
+    const updated = transition.updatedTeacher;
     setTeachers((prev) => prev.map((t) => (t.id === teacherId ? updated : t)));
     if (auth.currentUser?.emailVerified) {
-      void syncTeacherToFirestore(updated);
+      void syncTeacherToFirestore(updated).then((outcome) => {
+        if (!outcome.ok) {
+          setTeachers((prev) => prev.map((t) => (t.id === teacherId ? existing : t)));
+          showToast(
+            b(
+              `ক্লাউডে শিক্ষকের অবস্থা সংরক্ষণ করা যায়নি: ${outcome.errorMessage ?? 'Permission/Network error'}`,
+              `Cloud teacher update failed: ${outcome.errorMessage ?? 'Permission/Network error'}`,
+              lang
+            )
+          );
+        }
+      });
     }
     appendAuditLog({
       who: actor,
-      role: 'central_admin',
+      role: actorRole,
       what:
         status === 'active'
           ? 'শিক্ষক অনুমোদন / পুনর্বহাল'
-          : status === 'suspended'
-            ? 'শিক্ষক সাময়িক স্থগিত'
-            : status === 'rejected'
-              ? 'শিক্ষক আবেদন প্রত্যাখ্যান'
-              : status === 'deactivated'
-                ? 'শিক্ষক নিষ্ক্রিয় / বাতিল'
-                : 'শিক্ষকের অবস্থা পরিবর্তন',
+          : status === 'pending'
+            ? 'শিক্ষক অপেক্ষমাণ (Pending) তালিকায় স্থানান্তর'
+            : status === 'suspended'
+              ? 'শিক্ষক সাময়িক স্থগিত'
+              : status === 'rejected'
+                ? 'শিক্ষক আবেদন প্রত্যাখ্যান'
+                : status === 'deactivated'
+                  ? 'শিক্ষক নিষেধাজ্ঞা / বাতিল'
+                  : 'শিক্ষকের অবস্থা পরিবর্তন',
       targetName: `${updated.nameBn} (${updated.teacherCode})`,
       schoolId: updated.schoolId,
       teacherId: updated.id,
@@ -4141,6 +4314,76 @@ export default function App() {
       status === 'active' ? 'success' : status === 'suspended' || status === 'rejected' ? 'warning' : 'alert'
     );
     showToast(b(`${updated.nameBn}-এর অবস্থা ${status} করা হয়েছে।`, `Teacher status updated to ${status}.`, lang));
+  };
+
+  const handleDeleteTeacher = (
+    teacherId: string,
+    reason: string,
+    actorRole: 'central_admin' | 'school_admin' = role === 'school_admin' ? 'school_admin' : 'central_admin'
+  ) => {
+    const existing = teachers.find((t) => t.id === teacherId);
+    if (!existing) return;
+    if (actorRole === 'school_admin' && schoolAdminOwnSchool && existing.schoolId !== schoolAdminOwnSchool.id) {
+      showToast(b('অন্য বিদ্যালয়ের শিক্ষক ডিলিট করা যাবে না।', 'Cannot delete teacher from another school.', lang));
+      return;
+    }
+    const prevTeachers = teachers;
+    const prevRequests = teacherRequests;
+    const prevSchoolAssignments = teacherSchoolAssignments;
+    const prevAssignments = teacherAssignments;
+    const next = removeTeacherFromCollections({
+      teacherId,
+      teachers,
+      teacherRequests,
+      teacherSchoolAssignments,
+      teacherAssignments,
+    });
+    setTeachers(next.teachers);
+    setTeacherRequests(next.teacherRequests);
+    setTeacherSchoolAssignments(next.teacherSchoolAssignments);
+    setTeacherAssignments(next.teacherAssignments);
+
+    if (auth.currentUser?.emailVerified) {
+      void executeClientCascadeDelete({
+        targetType: 'teacher',
+        targetId: teacherId,
+        schoolId: existing.schoolId,
+        reason,
+        actorRole,
+      }).then((res) => {
+        if (!res.ok) {
+          setTeachers(prevTeachers);
+          setTeacherRequests(prevRequests);
+          setTeacherSchoolAssignments(prevSchoolAssignments);
+          setTeacherAssignments(prevAssignments);
+          showToast(
+            b(
+              `ক্লাউড থেকে শিক্ষক ডিলিট ব্যর্থ হয়েছে: ${res.errorMessage ?? 'Unknown error'}`,
+              `Cloud teacher delete failed: ${res.errorMessage ?? 'Unknown error'}`,
+              lang
+            )
+          );
+        }
+      });
+    }
+
+    const actor =
+      actorRole === 'school_admin'
+        ? `${schoolAdminOwnSchool?.headTeacher ?? 'School Admin'} (School Admin)`
+        : `${CENTRAL_ADMIN_CREDENTIALS.displayNameBn} (Central Admin)`;
+    appendAuditLog({
+      who: actor,
+      role: actorRole,
+      what: 'শিক্ষক স্থায়ীভাবে অপসারণ (Delete)',
+      targetName: `${existing.nameBn} (${existing.teacherCode})`,
+      schoolId: existing.schoolId,
+      teacherId: existing.id,
+      requestId: `DEL-TCH-${teacherId}`,
+      oldValue: existing.status,
+      newValue: 'Deleted',
+      reason,
+    });
+    showToast(b(`${existing.nameBn} তালিকা থেকে স্থায়ীভাবে ডিলিট করা হয়েছে।`, 'Teacher permanently deleted.', lang));
   };
 
   const handleSendTeacherNotice = (teacher: TeacherRecord, notice: NoticeItem) => {
@@ -4788,35 +5031,120 @@ export default function App() {
     studentId: string,
     subjectEn: string,
     written: number,
-    mcq?: number
+    mcq?: number,
+    oral?: number,
+    continuous?: number
   ) => {
     const guard = isCentralAdminActionBlocked(role, 'enter_marks');
     if (guard.blocked) {
       showToast(b(guard.reasonBn, guard.reasonEn, lang));
       return;
     }
+    const targetExam = exams.find((ex) => ex.id === examId);
+    if (targetExam && (targetExam.status === 'finalized' || targetExam.status === 'published')) {
+      showToast(
+        b(
+          'ফলাফল চূড়ান্ত বা প্রকাশিত অবস্থায় নম্বর পরিবর্তন করা যাবে না।',
+          'Marks are locked because this exam result is finalized or published.',
+          lang
+        )
+      );
+      return;
+    }
+    if (role === 'teacher' && activeTeacherRecord && targetExam) {
+      const existingEntry = targetExam.entries.find(
+        (en) => en.studentId === studentId && en.subjectEn.toLowerCase() === subjectEn.toLowerCase()
+      );
+      const isCreator = targetExam.createdByTeacherId === activeTeacherRecord.id;
+      const hasAssignment = canTeacherEnterSubjectMarks(
+        activeTeacherRecord,
+        teacherAssignments,
+        existingEntry?.className ?? targetExam.className,
+        existingEntry?.subjectBn ?? targetExam.subjectBn ?? subjectEn,
+        subjectEn
+      );
+      if (!isCreator && !hasAssignment) {
+        showToast(
+          b(
+            'অননুমোদিত বিষয়: আপনি শুধুমাত্র নির্ধারিত শ্রেণি ও বিষয়ের নম্বর এন্ট্রি করতে পারবেন।',
+            'Unauthorized subject: You may only enter marks for your assigned classes and subjects.',
+            lang
+          )
+        );
+        return;
+      }
+    }
+
     setExams((prev) =>
-      prev.map((ex) =>
-        ex.id === examId
-          ? {
-              ...ex,
-              entries: ex.entries.map((entry) => {
-                if (entry.studentId !== studentId || entry.subjectEn !== subjectEn) return entry;
-                const maxWritten = ex.isCentralControlled === false ? entry.fullMarks : 80;
-                const clampedWritten = Math.max(0, Math.min(maxWritten, Number.isNaN(written) ? 0 : written));
-                const clampedMcq =
-                  typeof mcq === 'number'
-                    ? Math.max(0, Math.min(30, Number.isNaN(mcq) ? 0 : mcq))
-                    : undefined;
-                return {
-                  ...entry,
-                  written: clampedWritten,
-                  ...(clampedMcq !== undefined ? { mcq: clampedMcq } : {}),
-                };
-              }),
-            }
-          : ex
-      )
+      prev.map((ex) => {
+        if (ex.id !== examId) return ex;
+        const normalizeEntry = (entry: (typeof ex.entries)[number]) => {
+          const safeFull = Math.max(1, Number.isFinite(entry.fullMarks) ? entry.fullMarks : 100);
+          const nextOral =
+            oral !== undefined
+              ? Math.max(0, Math.min(safeFull, Number.isFinite(oral) ? oral : 0))
+              : Math.max(0, Number.isFinite(entry.oral) ? entry.oral : 0);
+          const nextContinuous =
+            continuous !== undefined
+              ? Math.max(0, Math.min(safeFull - nextOral, Number.isFinite(continuous) ? continuous : 0))
+              : Math.max(0, Math.min(safeFull - nextOral, Number.isFinite(entry.continuous) ? entry.continuous : 0));
+          const maxMcq = Math.max(0, safeFull - nextOral - nextContinuous);
+          const nextMcq =
+            typeof mcq === 'number'
+              ? Math.max(0, Math.min(maxMcq, Number.isFinite(mcq) ? mcq : 0))
+              : Math.max(0, Math.min(maxMcq, Number.isFinite(entry.mcq ?? 0) ? (entry.mcq ?? 0) : 0));
+          const maxWritten = Math.max(0, safeFull - nextMcq - nextOral - nextContinuous);
+          const nextWritten = Math.max(0, Math.min(maxWritten, Number.isFinite(written) ? written : 0));
+          return {
+            ...entry,
+            written: nextWritten,
+            mcq: nextMcq,
+            oral: nextOral,
+            continuous: nextContinuous,
+          };
+        };
+
+        const hasMatch = ex.entries.some(
+          (entry) =>
+            entry.studentId === studentId &&
+            entry.subjectEn.toLowerCase() === subjectEn.toLowerCase()
+        );
+        if (hasMatch) {
+          return {
+            ...ex,
+            entries: ex.entries.map((entry) =>
+              entry.studentId === studentId &&
+              entry.subjectEn.toLowerCase() === subjectEn.toLowerCase()
+                ? normalizeEntry(entry)
+                : entry
+            ),
+          };
+        }
+
+        const matchedStudent = students.find(
+          (s) => s.id === studentId && (!ex.schoolId || s.schoolId === ex.schoolId)
+        );
+        if (!matchedStudent) return ex;
+        const fullMarks = Math.max(1, ex.fullMarks ?? 100);
+        const synthesized = normalizeEntry({
+          studentId: matchedStudent.id,
+          studentName: matchedStudent.nameBn,
+          roll: matchedStudent.roll,
+          className: matchedStudent.className,
+          subjectBn: ex.subjectBn ?? subjectEn,
+          subjectEn,
+          written: 0,
+          mcq: 0,
+          oral: 0,
+          continuous: 0,
+          fullMarks,
+          passMarks: Math.round(fullMarks * 0.33),
+        });
+        return {
+          ...ex,
+          entries: [...ex.entries, synthesized],
+        };
+      })
     );
   };
 
@@ -5138,7 +5466,32 @@ export default function App() {
   };
 
   const handleUpdateGradingRule = (ruleId: string, patch: Partial<GradingRuleItem>) => {
-    setGradingRules((prev) => prev.map((r) => (r.id === ruleId ? { ...r, ...patch } : r)));
+    setGradingRules((prev) =>
+      prev.map((r) => {
+        if (r.id !== ruleId) return r;
+        const rawMax =
+          patch.maxPercent !== undefined && Number.isFinite(patch.maxPercent)
+            ? Math.max(0, Math.min(100, patch.maxPercent))
+            : r.maxPercent;
+        const rawMin =
+          patch.minPercent !== undefined && Number.isFinite(patch.minPercent)
+            ? Math.max(0, Math.min(100, patch.minPercent))
+            : r.minPercent;
+        const safeMax = Math.max(rawMin, rawMax);
+        const safeMin = Math.min(rawMin, safeMax);
+        const safeGpa =
+          patch.gradePoint !== undefined && Number.isFinite(patch.gradePoint)
+            ? Math.max(0, Math.min(5, Math.round(patch.gradePoint * 100) / 100))
+            : r.gradePoint;
+        return {
+          ...r,
+          ...patch,
+          minPercent: safeMin,
+          maxPercent: safeMax,
+          gradePoint: safeGpa,
+        };
+      })
+    );
     showToast(b('গ্রেডিং নীতিমালা আপডেট হয়েছে।', 'Grading rule updated.', lang));
   };
 
@@ -6952,6 +7305,9 @@ export default function App() {
               onUpdateStudentStatus={(stId, status, reason) =>
                 handleUpdateStudentStatus(stId, status, reason, 'central_admin')
               }
+              onDeleteStudent={(stId, reason) =>
+                handleDeleteStudent(stId, reason, 'central_admin')
+              }
               onEditStudent={(stId, patch) => handleEditStudentInfo(stId, patch, 'central_admin')}
               onTransferStudent={(stId, targetSchoolId, reason) =>
                 handleTransferStudent(stId, targetSchoolId, reason, 'central_admin')
@@ -6987,7 +7343,12 @@ export default function App() {
               onRegisterTeacher={handleRegisterTeacher}
               onEditTeacherInfo={handleEditTeacherInfo}
               onTeacherWorkflowAction={handleTeacherWorkflowAction}
-              onUpdateTeacherStatus={handleUpdateTeacherStatus}
+              onUpdateTeacherStatus={(teacherId, status, reason) =>
+                handleUpdateTeacherStatus(teacherId, status, reason, 'central_admin')
+              }
+              onDeleteTeacher={(teacherId, reason) =>
+                handleDeleteTeacher(teacherId, reason, 'central_admin')
+              }
               onSendTeacherNotice={handleSendTeacherNotice}
               onProcessTeacherRequest={handleProcessTeacherRequest}
               onVisitTeacherDashboard={handleVisitTeacherDashboard}
@@ -7201,6 +7562,7 @@ export default function App() {
                 setAdmissionActorRole('school_admin');
                 setTeacherStudentAdmissionOpen(true);
               }}
+              onBulkImportStudents={handleBulkImportStudents}
               onInspectStudent={(s) => setInspectedStudent(s)}
               studentRequests={schoolAdminStudentRequests}
               onEditStudent={(stId, patch) => handleEditStudentInfo(stId, patch, 'school_admin')}
@@ -7209,6 +7571,9 @@ export default function App() {
               }
               onUpdateStudentStatus={(stId, status, reason) =>
                 handleUpdateStudentStatus(stId, status, reason, 'school_admin')
+              }
+              onDeleteStudent={(stId, reason) =>
+                handleDeleteStudent(stId, reason, 'school_admin')
               }
               onSendStudentNotice={(student, notice) =>
                 handleSendStudentNotice(student, notice, 'school_admin')
@@ -7236,7 +7601,13 @@ export default function App() {
                 showToast(b('যোগ্য শিক্ষার্থীদের শ্রেণি উন্নয়ন সম্পন্ন হয়েছে।', 'Eligible students promoted.', lang));
               }}
               onApproveTeacher={(teacherId) =>
-                handleUpdateTeacherStatus(teacherId, 'active', 'স্কুল অ্যাডমিন কর্তৃক যোগদান অনুমোদিত')
+                handleUpdateTeacherStatus(teacherId, 'active', 'স্কুল অ্যাডমিন কর্তৃক যোগদান অনুমোদিত', 'school_admin')
+              }
+              onUpdateTeacherStatus={(teacherId, status, reason) =>
+                handleUpdateTeacherStatus(teacherId, status, reason, 'school_admin')
+              }
+              onDeleteTeacher={(teacherId, reason) =>
+                handleDeleteTeacher(teacherId, reason, 'school_admin')
               }
               onRequestReactivation={handleRequestReactivation}
               onVerifyStudent={(id, note) => handleVerifyStudent(id, note, 'verified')}
@@ -7692,7 +8063,7 @@ export default function App() {
               setStudents((prev) =>
                 prev.map((s) =>
                   s.id === stId
-                    ? { ...s, admissionHistory: [...s.admissionHistory, '২০২৭: পরবর্তী শ্রেণিতে উন্নীত (Promoted)'] }
+                    ? { ...s, admissionHistory: [...(s.admissionHistory ?? []), '২০২৭: পরবর্তী শ্রেণিতে উন্নীত (Promoted)'] }
                     : s
                 )
               );

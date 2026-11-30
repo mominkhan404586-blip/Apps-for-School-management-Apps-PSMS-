@@ -105,3 +105,49 @@ test('calculateBMI and generateStudentCodes produce valid outputs', () => {
   assert.equal(codes.permanentId, 'STD-2026-GPS1042-0042');
   assert.ok(codes.guardianLinkCode.startsWith('GLC-GPS1042-0042'));
 });
+
+test('Exact pass mark and unrounded decimal boundaries prevent false pass/fail or premature A+ bump', () => {
+  // 20/60 with passMarks=20 must pass cleanly (not fail from 33.33 < 33.3333 float rounding)
+  const exactPass = calculateBDGradeAndGPA(20, 60, 20);
+  assert.equal(exactPass.passed, true);
+  assert.equal(exactPass.letterGrade, 'D');
+  assert.equal(exactPass.gpa, 1.0);
+
+  // 79.96% must remain A (70-79), NOT round prematurely up to 80% A+
+  const nearTop = calculateBDGradeAndGPA(79.96, 100, 33);
+  assert.equal(nearTop.letterGrade, 'A');
+  assert.equal(nearTop.gpa, 4.0);
+
+  // 79.5% matches A band rather than falling through 79..80 gap
+  const decimalMid = calculateBDGradeAndGPA(79.5, 100, 33);
+  assert.equal(decimalMid.letterGrade, 'A');
+  assert.equal(decimalMid.gpa, 4.0);
+});
+
+test('computeStudentMeritList respects custom gradingRules and prevents overall float promotion to A+', () => {
+  const strictRules = [
+    { id: 'r1', letterGrade: 'A+', minPercent: 90, maxPercent: 100, gradePoint: 5.0, remarkBn: 'A+', remarkEn: 'Outstanding' },
+    { id: 'r2', letterGrade: 'A', minPercent: 75, maxPercent: 89, gradePoint: 4.0, remarkBn: 'A', remarkEn: 'Excellent' },
+    { id: 'r3', letterGrade: 'F', minPercent: 0, maxPercent: 74, gradePoint: 0.0, remarkBn: 'F', remarkEn: 'Fail' },
+  ];
+  const merit = computeStudentMeritList(
+    [
+      {
+        studentId: 's1',
+        studentName: 'Test Student',
+        roll: 1,
+        subjectBn: 'গণিত',
+        subjectEn: 'Mathematics',
+        written: 85,
+        mcq: 0,
+        oral: 0,
+        continuous: 0,
+        fullMarks: 100,
+        passMarks: 33,
+      },
+    ],
+    strictRules
+  );
+  assert.equal(merit[0].gpa, 4.0);
+  assert.equal(merit[0].letterGrade, 'A');
+});

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Award,
   BarChart3,
@@ -45,8 +45,12 @@ import type {
   TeacherRecord,
 } from '../types';
 import { AVATARS } from '../data/mockData';
-import { calculateBDGradeAndGPA } from '../utils/rbacAndGrading';
-import { DEFAULT_NCTB_GRADING_RULES } from '../utils/academicEngine';
+import {
+  DEFAULT_NCTB_GRADING_RULES,
+  calculateCustomGradeAndGPA,
+  computeEntryTotalMarks,
+  computeSubjectAndOverallPositions,
+} from '../utils/academicEngine';
 import { DEFAULT_NOTIFICATION_PREFERENCES } from '../utils/notificationAndNoticeEngine';
 import { pickPrimaryTermOrPublishedExam } from '../utils/examGovernanceEngine';
 import { sanitizeActorDisplayForRole } from '../utils/adminAndTeacherIdentityEngine';
@@ -89,7 +93,8 @@ interface TeacherPortalViewProps {
   onStartClass: (slotId: string) => void;
   onCompleteClass: (slotId: string, lessonTopic: string, homeworkText: string) => void;
   onRequestSubstitute: (slotId: string, reason: string) => void;
-  onUpdateAssignedMark: (examId: string, studentId: string, subjectEn: string, written: number) => void;
+  onUpdateAssignedMark: (examId: string, studentId: string, subjectEn: string, written: number, mcq?: number) => void;
+  gradingRules?: GradingRuleItem[];
 }
 
 export const TeacherPortalView: React.FC<TeacherPortalViewProps> = ({
@@ -107,6 +112,7 @@ export const TeacherPortalView: React.FC<TeacherPortalViewProps> = ({
   onCompleteClass,
   onRequestSubstitute,
   onUpdateAssignedMark,
+  gradingRules = DEFAULT_NCTB_GRADING_RULES,
 }) => {
   const [topicDraft, setTopicDraft] = useState<Record<string, string>>({});
   const [hwDraft, setHwDraft] = useState<Record<string, string>>({});
@@ -139,14 +145,16 @@ export const TeacherPortalView: React.FC<TeacherPortalViewProps> = ({
               <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 text-slate-500">
                 <th className="py-3 px-4 font-semibold">{b('শিক্ষার্থী', 'Student', lang)}</th>
                 <th className="py-3 px-3 font-semibold">{b('বিষয়', 'Subject', lang)}</th>
-                <th className="py-3 px-3 font-semibold text-right">{b('লিখিত (৮০)', 'Written (80)', lang)}</th>
+                <th className="py-3 px-3 font-semibold text-right">{b('লিখিত (Written)', 'Written', lang)}</th>
                 <th className="py-3 px-4 font-semibold text-right">{b('মোট ও গ্রেড', 'Total & Grade', lang)}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
               {assignedEntries.map((entry) => {
-                const total = entry.written + entry.oral + entry.continuous;
-                const g = calculateBDGradeAndGPA(total, entry.fullMarks, entry.passMarks);
+                const total = computeEntryTotalMarks(entry);
+                const g = calculateCustomGradeAndGPA(total, entry.fullMarks, entry.passMarks, gradingRules);
+                const maxWritten = Math.max(0, entry.fullMarks - (entry.mcq ?? 0) - entry.oral - entry.continuous);
+                const isLocked = exam?.status === 'finalized' || exam?.status === 'published';
                 return (
                   <tr key={`${entry.studentId}-${entry.subjectEn}`}>
                     <td className="py-3 px-4 font-semibold">{entry.studentName} (Roll {entry.roll})</td>
@@ -155,18 +163,19 @@ export const TeacherPortalView: React.FC<TeacherPortalViewProps> = ({
                       <input
                         type="number"
                         min={0}
-                        max={80}
+                        max={maxWritten}
+                        disabled={isLocked}
                         value={entry.written}
                         onChange={(e) => {
                           if (exam) {
-                            onUpdateAssignedMark(exam.id, entry.studentId, entry.subjectEn, Number(e.target.value));
+                            onUpdateAssignedMark(exam.id, entry.studentId, entry.subjectEn, Number(e.target.value), entry.mcq);
                           }
                         }}
-                        className="w-16 h-7 px-2 text-right tabular-nums rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                        className="w-16 h-7 px-2 text-right tabular-nums rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 disabled:opacity-50"
                       />
                     </td>
                     <td className="py-3 px-4 text-right tabular-nums font-bold">
-                      {g.totalObtained} · <span className="text-blue-700 dark:text-blue-400">{g.letterGrade}</span>
+                      {g.totalObtained}/{entry.fullMarks} · <span className="text-blue-700 dark:text-blue-400">{g.letterGrade}</span>
                     </td>
                   </tr>
                 );
@@ -492,7 +501,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
   assignments,
   classworks = [],
   studyMaterials = [],
-  gradingRules = [],
+  gradingRules = DEFAULT_NCTB_GRADING_RULES,
   exams,
   masterRoutines = [],
   examRoutines = [],
@@ -545,6 +554,14 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
   const myClassworks = classworks.filter((cw) => cw.className === student.className);
   const exam = pickPrimaryTermOrPublishedExam(exams);
   const myMarks = exam ? exam.entries.filter((e) => e.studentId === student.id) : [];
+  const publishedSheet = useMemo(
+    () => (exam?.status === 'published' ? computeSubjectAndOverallPositions(exam, student, gradingRules) : null),
+    [exam, student, gradingRules]
+  );
+  const resolvedPublishedGpaLabel =
+    publishedSheet && publishedSheet.subjects.length > 0
+      ? `${publishedSheet.overallGpa.toFixed(2)} (${publishedSheet.overallGrade})`
+      : student.gpa || b('তথ্য নেই', 'Pending', lang);
   const myAttendanceHistory = attendanceHistory.filter((h) => h.studentId === student.id);
 
   // Strict RBAC isolation: show ONLY notifications addressed to this student or all
@@ -584,7 +601,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
         <div className="flex items-start sm:items-center gap-4">
           <div className="relative shrink-0">
             <img
-              src={student.photoUrl ?? AVATARS.studentRahim}
+              src={student.photoUrl ?? AVATARS.neutralUser}
               alt={student.nameEn}
               referrerPolicy="no-referrer"
               className="w-16 h-16 rounded-2xl object-cover ring-2 ring-white/40 shrink-0"
@@ -779,7 +796,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
                   </h2>
                   <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
                     {exam
-                      ? `${b(exam.titleBn, exam.titleEn, lang)} · ${b('সর্বশেষ GPA:', 'Latest GPA:', lang)} ${exam.status === 'published' ? (student.gpa ?? '4.88 (A)') : b('প্রকাশের অপেক্ষায়', 'Pending publication', lang)}`
+                      ? `${b(exam.titleBn, exam.titleEn, lang)} · ${b('সর্বশেষ GPA:', 'Latest GPA:', lang)} ${exam.status === 'published' ? resolvedPublishedGpaLabel : b('প্রকাশের অপেক্ষায়', 'Pending publication', lang)}`
                       : b('নিয়মিত পড়াশোনা করো এবং নিজের লক্ষ্যে এগিয়ে যাও।', 'Stay consistent with daily lessons and assignments.', lang)}
                   </p>
                 </div>
@@ -890,6 +907,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
                     schools={school ? [school] : []}
                     students={[student]}
                     exams={exams}
+                    gradingRules={gradingRules}
                     onCreateLocalExam={() => {}}
                     onToggleCentralTermPublish={() => {}}
                     onUpdateExamMark={() => {}}
@@ -1030,7 +1048,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
           <div className="text-xs text-slate-500">{b('সর্বশেষ GPA', 'Latest GPA', lang)}</div>
           <div className="text-2xl font-bold tabular-nums text-blue-700 dark:text-blue-400 mt-1">
-            {exam?.status === 'published' ? (student.gpa ?? '4.88 (A)') : b('প্রকাশিত নয়', 'Pending', lang)}
+            {exam?.status === 'published' ? resolvedPublishedGpaLabel : b('প্রকাশিত নয়', 'Pending', lang)}
           </div>
         </div>
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-col justify-between gap-2">
@@ -1287,8 +1305,8 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
             ) : (
               <div className="space-y-2.5 text-xs">
                 {myMarks.map((m) => {
-                  const total = m.written + m.oral + m.continuous;
-                  const g = calculateBDGradeAndGPA(total, m.fullMarks, m.passMarks);
+                  const total = computeEntryTotalMarks(m);
+                  const g = calculateCustomGradeAndGPA(total, m.fullMarks, m.passMarks, gradingRules);
                   return (
                     <ProgressMeter
                       key={m.subjectEn}

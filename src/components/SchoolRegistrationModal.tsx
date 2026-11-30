@@ -394,7 +394,7 @@ export const SchoolRegistrationModal: React.FC<SchoolRegistrationModalProps> = (
                   type="text"
                   value={nameBn}
                   onChange={(e) => setNameBn(e.target.value)}
-                  placeholder="যেমন: উত্তরা মডেল প্রাথমিক বিদ্যালয়"
+                  placeholder={b('বিদ্যালয়ের পূর্ণ নাম (বাংলায়)', 'Official school name (Bangla)', lang)}
                   className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 outline-none focus:border-blue-600"
                 />
               </div>
@@ -404,7 +404,7 @@ export const SchoolRegistrationModal: React.FC<SchoolRegistrationModalProps> = (
                   type="text"
                   value={nameEn}
                   onChange={(e) => setNameEn(e.target.value)}
-                  placeholder="Uttara Model Primary School"
+                  placeholder={b('ইংরেজিতে বিদ্যালয়ের নাম', 'Official school name (English)', lang)}
                   className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 outline-none focus:border-blue-600"
                 />
               </div>
@@ -414,7 +414,7 @@ export const SchoolRegistrationModal: React.FC<SchoolRegistrationModalProps> = (
                   type="text"
                   value={code}
                   onChange={(e) => setCode(e.target.value)}
-                  placeholder="GPS-2095"
+                  placeholder={b('স্কুল কোড', 'School code', lang)}
                   className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 outline-none focus:border-blue-600 font-mono"
                 />
               </div>
@@ -424,7 +424,7 @@ export const SchoolRegistrationModal: React.FC<SchoolRegistrationModalProps> = (
                   type="text"
                   value={eiin}
                   onChange={(e) => setEiin(e.target.value)}
-                  placeholder="108912"
+                  placeholder={b('৬ সংখ্যার EIIN (যদি থাকে)', '6-digit EIIN (optional)', lang)}
                   className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 outline-none focus:border-blue-600 font-mono"
                 />
               </div>
@@ -434,7 +434,7 @@ export const SchoolRegistrationModal: React.FC<SchoolRegistrationModalProps> = (
                   type="tel"
                   value={mobile}
                   onChange={(e) => setMobile(e.target.value)}
-                  placeholder="017XXXXXXXX"
+                  placeholder={b('১১ সংখ্যার মোবাইল নম্বর', '11-digit mobile number', lang)}
                   className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 outline-none focus:border-blue-600"
                 />
               </div>
@@ -444,7 +444,7 @@ export const SchoolRegistrationModal: React.FC<SchoolRegistrationModalProps> = (
                   type="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="school@gmail.com"
+                  placeholder={b('অফিসিয়াল ইমেইল ঠিকানা', 'Official email address', lang)}
                   className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 outline-none focus:border-blue-600"
                 />
               </div>
@@ -454,7 +454,7 @@ export const SchoolRegistrationModal: React.FC<SchoolRegistrationModalProps> = (
                   type="text"
                   value={cluster}
                   onChange={(e) => setCluster(e.target.value)}
-                  placeholder="মিরপুর দক্ষিণ ক্লাস্টার"
+                  placeholder={b('শিক্ষা ক্লাস্টারের নাম', 'Education cluster name', lang)}
                   className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 outline-none focus:border-blue-600"
                 />
               </div>
@@ -464,7 +464,7 @@ export const SchoolRegistrationModal: React.FC<SchoolRegistrationModalProps> = (
                   type="text"
                   value={headTeacher}
                   onChange={(e) => setHeadTeacher(e.target.value)}
-                  placeholder="মোঃ সাইফুল ইসলাম"
+                  placeholder={b('প্রধান শিক্ষকের পূর্ণ নাম', 'Head Teacher full name', lang)}
                   className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 outline-none focus:border-blue-600"
                 />
               </div>
@@ -474,7 +474,7 @@ export const SchoolRegistrationModal: React.FC<SchoolRegistrationModalProps> = (
                   type="tel"
                   value={headTeacherMobile}
                   onChange={(e) => setHeadTeacherMobile(e.target.value)}
-                  placeholder="017XXXXXXXX"
+                  placeholder={b('১১ সংখ্যার মোবাইল নম্বর', '11-digit mobile number', lang)}
                   className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 outline-none focus:border-blue-600"
                 />
               </div>
@@ -547,7 +547,7 @@ export const SchoolRegistrationModal: React.FC<SchoolRegistrationModalProps> = (
                   type="text"
                   value={customSchoolType}
                   onChange={(e) => setCustomSchoolType(e.target.value)}
-                  placeholder={b('যেমন: কারিগরি ও ভোকেশনাল ইনস্টিটিউট', 'e.g. Technical / Special Education School', lang)}
+                  placeholder={b('বিদ্যালয়ের ধরন লিখুন', 'Enter institution type', lang)}
                   className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 outline-none"
                 />
               </div>
@@ -666,7 +666,7 @@ export const SchoolRegistrationModal: React.FC<SchoolRegistrationModalProps> = (
                     type="text"
                     value={manualDivision}
                     onChange={(e) => setManualDivision(e.target.value)}
-                    placeholder="যেমন: ঢাকা"
+                    placeholder={b('বিভাগের নাম লিখুন', 'Division name', lang)}
                     className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
                   />
                 </div>
@@ -676,7 +676,7 @@ export const SchoolRegistrationModal: React.FC<SchoolRegistrationModalProps> = (
                     type="text"
                     value={manualDistrict}
                     onChange={(e) => setManualDistrict(e.target.value)}
-                    placeholder="যেমন: নরসিংদী"
+                    placeholder={b('জেলার নাম লিখুন', 'District name', lang)}
                     className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
                   />
                 </div>
@@ -686,7 +686,7 @@ export const SchoolRegistrationModal: React.FC<SchoolRegistrationModalProps> = (
                     type="text"
                     value={manualUpazila}
                     onChange={(e) => setManualUpazila(e.target.value)}
-                    placeholder="যেমন: রায়পুরা"
+                    placeholder={b('উপজেলার নাম লিখুন', 'Upazila name', lang)}
                     className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
                   />
                 </div>
@@ -696,7 +696,7 @@ export const SchoolRegistrationModal: React.FC<SchoolRegistrationModalProps> = (
                     type="text"
                     value={manualUnion}
                     onChange={(e) => setManualUnion(e.target.value)}
-                    placeholder="চানপুর"
+                    placeholder={b('ইউনিয়ন / ওয়ার্ডের নাম', 'Union / Ward name', lang)}
                     className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
                   />
                 </div>
@@ -706,7 +706,7 @@ export const SchoolRegistrationModal: React.FC<SchoolRegistrationModalProps> = (
                     type="text"
                     value={manualVillage}
                     onChange={(e) => setManualVillage(e.target.value)}
-                    placeholder="নতুন বাজার"
+                    placeholder={b('গ্রাম / এলাকার নাম', 'Village / Area name', lang)}
                     className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
                   />
                 </div>

@@ -316,7 +316,7 @@ export const TeacherAcademicWorkspace: React.FC<TeacherAcademicWorkspaceProps> =
   onManualAttendanceMark,
   onNotifyAllAbsentGuardians,
   notificationPreferences = DEFAULT_NOTIFICATION_PREFERENCES,
-  lastLoginIso = '2026-11-19T09:00:00',
+  lastLoginIso = '',
   onUpdateNotificationPreferences,
   onMarkNotificationRead,
   onMarkAllNotificationsRead,
@@ -963,6 +963,7 @@ export const TeacherAcademicWorkspace: React.FC<TeacherAcademicWorkspaceProps> =
           schoolSubjects={schoolSubjects}
           masterFramework={masterFramework}
           academicYear={schoolSetup?.academicYear ?? activeSchool?.academicYear}
+          gradingRules={gradingRules}
           teacherAssignments={teacherAssignments}
           onCreateLocalExam={onCreateLocalExam ?? (() => {})}
           onToggleCentralTermPublish={() => {}}

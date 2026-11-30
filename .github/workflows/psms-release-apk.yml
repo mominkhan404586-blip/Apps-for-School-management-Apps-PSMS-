@@ -14,15 +14,25 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v4
 
       - name: Setup Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: 'npm'
 
       - name: Install Dependencies
         run: npm install --no-audit --no-fund --legacy-peer-deps
+
+      - name: Validate Firebase Security Rules
+        run: |
+          if [ -f "firestore.rules" ]; then
+            npx eslint firestore.rules
+          fi
+          if [ -f "database.rules.json" ]; then
+            node -e "JSON.parse(require('fs').readFileSync('database.rules.json', 'utf8'))"
+          fi
 
       - name: TypeScript Lint
         run: npm run lint
@@ -39,7 +49,7 @@ jobs:
         run: npm run build
 
       - name: Upload Web Dist Artifact
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v4
         with:
           name: psms-web-dist
           path: dist
@@ -51,15 +61,16 @@ jobs:
     needs: verify-and-build-web
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v4
 
       - name: Setup Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: 'npm'
 
       - name: Setup Java 21
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '21'
@@ -151,7 +162,7 @@ jobs:
         run: rm -f "${RUNNER_TEMP}/psms-release.jks"
 
       - name: Upload Android APK Artifact
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v4
         with:
           name: psms-android-apk
           path: android-release-output/psms-android.apk

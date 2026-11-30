@@ -17,6 +17,7 @@ import type {
   AcademicSubjectConfig,
   ExamCategoryType,
   ExamRecord,
+  GradingRuleItem,
   Language,
   MasterSubjectFrameworkItem,
   Role,
@@ -37,7 +38,11 @@ import {
   isExamCentralPublished,
   type CreateLocalExamPayload,
 } from '../utils/examGovernanceEngine';
-import { calculateBDGradeAndGPA } from '../utils/rbacAndGrading';
+import {
+  DEFAULT_NCTB_GRADING_RULES,
+  calculateCustomGradeAndGPA,
+  computeEntryTotalMarks,
+} from '../utils/academicEngine';
 
 interface ExaminationManagementPanelProps {
   lang: Language;
@@ -54,6 +59,7 @@ interface ExaminationManagementPanelProps {
   schoolSubjects?: SchoolSubjectRecord[];
   masterFramework?: MasterSubjectFrameworkItem[];
   academicYear?: string;
+  gradingRules?: GradingRuleItem[];
   teacherAssignments?: TeacherSubjectAssignment[];
   onCreateLocalExam: (payload: CreateLocalExamPayload) => void;
   onToggleCentralTermPublish: (examId: string, publish: boolean) => void;
@@ -81,6 +87,7 @@ export const ExaminationManagementPanel: React.FC<ExaminationManagementPanelProp
   schoolSubjects = [],
   masterFramework = [],
   academicYear,
+  gradingRules = DEFAULT_NCTB_GRADING_RULES,
   teacherAssignments = [],
   onCreateLocalExam,
   onToggleCentralTermPublish,
@@ -100,8 +107,8 @@ export const ExaminationManagementPanel: React.FC<ExaminationManagementPanelProp
     teacher?.assignedClasses[0] ?? 'Class 1'
   );
   const [section, setSection] = useState('ক (A)');
+  const resolvedYear = academicYear ?? String(new Date().getFullYear());
   const availableSubjects = useMemo(() => {
-    const resolvedYear = academicYear ?? String(new Date().getFullYear());
     const fromRegistry = getActiveSubjectsForDropdown({
       schoolSubjects,
       schoolId: schoolId || '',
@@ -115,10 +122,12 @@ export const ExaminationManagementPanel: React.FC<ExaminationManagementPanelProp
       return subjects.map((s) => ({ code: s.code, nameBn: s.nameBn, nameEn: s.nameEn }));
     }
     return masterFramework.map((s) => ({ code: s.code, nameBn: s.nameBn, nameEn: s.nameEn }));
-  }, [schoolSubjects, schoolId, academicYear, className, subjects, masterFramework]);
+  }, [schoolSubjects, schoolId, resolvedYear, className, subjects, masterFramework]);
 
   const [subjectEn, setSubjectEn] = useState('');
-  const effectiveSubjectEn = subjectEn || availableSubjects[0]?.nameEn || '';
+  const effectiveSubjectEn = availableSubjects.some((s) => s.nameEn === subjectEn)
+    ? subjectEn
+    : (availableSubjects[0]?.nameEn ?? '');
   const [examDate, setExamDate] = useState(todayIso);
   const [startTime, setStartTime] = useState('10:30 AM');
   const [durationMins, setDurationMins] = useState(40);
@@ -166,6 +175,7 @@ export const ExaminationManagementPanel: React.FC<ExaminationManagementPanelProp
     const subMeta = availableSubjects.find((s) => s.nameEn === effectiveSubjectEn);
     onCreateLocalExam({
       schoolId,
+      academicYear: resolvedYear,
       titleBn: titleBn.trim(),
       titleEn: titleBn.trim(),
       examCategory,
@@ -177,6 +187,7 @@ export const ExaminationManagementPanel: React.FC<ExaminationManagementPanelProp
       startTime,
       durationMins,
       fullMarks,
+      passMarks: Math.round(fullMarks * 0.33),
       instructionsBn,
       createdByRole: role,
       createdByName: actorName,
@@ -292,7 +303,7 @@ export const ExaminationManagementPanel: React.FC<ExaminationManagementPanelProp
                 required
                 value={titleBn}
                 onChange={(e) => setTitleBn(e.target.value)}
-                placeholder={b('যেমন: Weekly Math Model Test 05', 'e.g. Weekly Math Quiz 05', lang)}
+                placeholder={b('পরীক্ষার শিরোনাম লিখুন', 'Enter examination title', lang)}
                 className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 outline-none"
               />
             </div>
@@ -508,7 +519,7 @@ export const ExaminationManagementPanel: React.FC<ExaminationManagementPanelProp
                         {b(myEntry.subjectBn, myEntry.subjectEn, lang)}
                       </span>
                       <span className="font-mono font-bold text-blue-700 dark:text-blue-400">
-                        {myEntry.written + (myEntry.mcq ?? 0) + myEntry.oral + myEntry.continuous} / {myEntry.fullMarks}
+                        {computeEntryTotalMarks(myEntry)} / {myEntry.fullMarks}
                       </span>
                     </div>
                   )}
@@ -592,10 +603,11 @@ export const ExaminationManagementPanel: React.FC<ExaminationManagementPanelProp
               const canEdit = canActorEditExamMarks(ex, role, teacher, teacherAssignments);
               const myEntry = studentId ? ex.entries.find((en) => en.studentId === studentId) : undefined;
               const myGrade = myEntry
-                ? calculateBDGradeAndGPA(
-                    myEntry.written + (myEntry.mcq ?? 0) + myEntry.oral + myEntry.continuous,
+                ? calculateCustomGradeAndGPA(
+                    computeEntryTotalMarks(myEntry),
                     myEntry.fullMarks,
-                    myEntry.passMarks
+                    myEntry.passMarks,
+                    gradingRules
                   )
                 : null;
 
@@ -694,8 +706,10 @@ export const ExaminationManagementPanel: React.FC<ExaminationManagementPanelProp
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {activeExamForMarks.entries.map((entry) => {
-                  const total = entry.written + (entry.mcq ?? 0) + entry.oral + entry.continuous;
-                  const g = calculateBDGradeAndGPA(total, entry.fullMarks, entry.passMarks);
+                  const total = computeEntryTotalMarks(entry);
+                  const g = calculateCustomGradeAndGPA(total, entry.fullMarks, entry.passMarks, gradingRules);
+                  const maxWritten = Math.max(0, entry.fullMarks - (entry.mcq ?? 0) - entry.oral - entry.continuous);
+                  const isLocked = activeExamForMarks.status === 'finalized' || activeExamForMarks.status === 'published';
                   return (
                     <tr key={`${entry.studentId}-${entry.subjectEn}`}>
                       <td className="py-2.5 px-3 font-bold text-slate-900 dark:text-white">
@@ -706,17 +720,19 @@ export const ExaminationManagementPanel: React.FC<ExaminationManagementPanelProp
                         <input
                           type="number"
                           min={0}
-                          max={entry.fullMarks}
+                          max={maxWritten}
+                          disabled={isLocked}
                           value={entry.written}
                           onChange={(e) =>
                             onUpdateExamMark(
                               activeExamForMarks.id,
                               entry.studentId,
                               entry.subjectEn,
-                              Number(e.target.value)
+                              Number(e.target.value),
+                              entry.mcq
                             )
                           }
-                          className="w-20 h-8 px-2 text-right font-mono rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                          className="w-20 h-8 px-2 text-right font-mono rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 disabled:opacity-50"
                         />
                       </td>
                       <td className="py-2.5 px-3 text-right font-mono font-bold text-blue-700 dark:text-blue-400">
@@ -738,6 +754,7 @@ export const ExaminationManagementPanel: React.FC<ExaminationManagementPanelProp
         exam={pdfReportExam}
         school={schools.find((s) => s.id === (pdfReportExam?.schoolId ?? schoolId))}
         students={students}
+        gradingRules={gradingRules}
         lockedStudentId={role === 'student' || role === 'guardian' ? studentId : undefined}
       />
     </div>

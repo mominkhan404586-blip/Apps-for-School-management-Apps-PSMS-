@@ -156,9 +156,11 @@ export function buildFirestoreTeacherPayload(teacher: TeacherRecord, ownerUid: s
   const status =
     teacher.status === 'active' ||
     teacher.status === 'pending' ||
+    teacher.status === 'under_review' ||
     teacher.status === 'suspended' ||
     teacher.status === 'rejected' ||
-    teacher.status === 'deactivated'
+    teacher.status === 'deactivated' ||
+    teacher.status === 'archived'
       ? teacher.status
       : 'pending';
 
@@ -183,9 +185,11 @@ export function buildFirestoreStudentPayload(student: StudentRecord, ownerUid: s
   const status =
     student.status === 'active' ||
     student.status === 'pending' ||
+    student.status === 'under_review' ||
     student.status === 'suspended' ||
     student.status === 'rejected' ||
-    student.status === 'deactivated'
+    student.status === 'deactivated' ||
+    student.status === 'archived'
       ? student.status
       : 'pending';
 

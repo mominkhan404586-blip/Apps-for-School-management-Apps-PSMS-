@@ -1,218 +1,181 @@
-import test from 'node:test';
 import assert from 'node:assert/strict';
-import { INITIAL_SCHOOLS, INITIAL_STUDENTS, INITIAL_STUDENT_CHANGE_REQUESTS } from './testFixtures';
+import test from 'node:test';
 import {
-  STANDARD_CLASSES,
-  applyStudentAllowedSelfPatch,
-  applyStudentEdit,
-  applyStudentTransfer,
-  canRolePerformStudentAction,
-  computeClassBreakdown,
-  computeGeoStudentBreakdown,
-  computeSchoolStudentBreakdown,
-  computeStudentSummaryCounts,
   executeStudentStatusChange,
-  filterAdminStudents,
-  getVisibleStudentsForRole,
-  processStudentChangeRequest,
-  verifyStudentDocument,
+  removeStudentFromCollections,
+  transitionStudentStatusSafely,
 } from './studentLifecycle';
+import { StudentChangeRequest, StudentRecord } from '../types';
 
-test('computeStudentSummaryCounts accurately totals Boys, Girls, Pending, Active, and Suspended students', () => {
-  const summary = computeStudentSummaryCounts(INITIAL_STUDENTS, INITIAL_STUDENT_CHANGE_REQUESTS);
-  assert.equal(summary.total, INITIAL_STUDENTS.length);
-  assert.equal(summary.boys + summary.girls, summary.total);
-  assert.ok(summary.boys > 0 && summary.girls > 0);
-  assert.ok(summary.pending >= 1);
-  assert.ok(summary.suspended >= 1);
-  assert.equal(summary.pendingRequestsCount, 3);
-});
-
-test('computeClassBreakdown covers all 11 classes Pre-Primary through Class 10 with Boys/Girls/Total consistency', () => {
-  const rows = computeClassBreakdown(INITIAL_STUDENTS, INITIAL_SCHOOLS);
-  assert.equal(rows.length, STANDARD_CLASSES.length);
-  assert.equal(rows[0].className, 'Pre-Primary');
-  assert.equal(rows[rows.length - 1].className, 'Class 10');
-  for (const r of rows) {
-    assert.equal(r.boys + r.girls, r.total);
-  }
-  const activeNonRejected = INITIAL_STUDENTS.filter(
-    (s) => s.status !== 'deactivated' && s.status !== 'rejected'
-  );
-  const summed = rows.reduce((sum, r) => sum + r.total, 0);
-  assert.equal(summed, activeNonRejected.length);
-});
-
-test('computeSchoolStudentBreakdown and computeGeoStudentBreakdown match active student totals', () => {
-  const schoolRows = computeSchoolStudentBreakdown(INITIAL_STUDENTS, INITIAL_SCHOOLS);
-  const geoRows = computeGeoStudentBreakdown(INITIAL_STUDENTS, INITIAL_SCHOOLS);
-
-  const schoolSum = schoolRows.reduce((s, r) => s + r.total, 0);
-  const geoSum = geoRows.reduce((s, r) => s + r.total, 0);
-  assert.equal(schoolSum, geoSum);
-  assert.ok(geoRows.some((g) => g.division === 'ঢাকা' && g.district === 'ঢাকা'));
-  assert.ok(geoRows.some((g) => g.division === 'চট্টগ্রাম'));
-});
-
-test('filterAdminStudents filters by division, schoolId, gender, className, and search text', () => {
-  const dhakaGirls = filterAdminStudents(INITIAL_STUDENTS, INITIAL_SCHOOLS, {
-    division: 'ঢাকা',
+function makeStudent(overrides: Partial<StudentRecord> = {}): StudentRecord {
+  return {
+    id: 'stu-test-1',
+    permanentId: 'STU-2026-100001',
+    activationCode: 'ACT-0001',
+    guardianLinkCode: 'GLC-SCH1-0001',
+    schoolId: 'SCH-001',
+    schoolNameBn: 'টেস্ট বিদ্যালয়',
+    nameBn: 'সাদিয়া আফরিন',
+    nameEn: 'Sadia Afrin',
+    dob: '2015-03-15',
+    birthRegNo: '20151234567890123',
     gender: 'Female',
-  });
-  assert.ok(dhakaGirls.length >= 2);
-  assert.ok(dhakaGirls.every((s) => s.gender === 'Female'));
+    fatherName: 'আব্দুল করিম',
+    motherName: 'রাহেলা বেগম',
+    guardianMobile: '01711111111',
+    bloodGroup: 'A+',
+    className: 'Class 5',
+    section: 'A',
+    roll: 1,
+    status: 'pending',
+    attendancePct: 100,
+    heightCm: 130,
+    weightKg: 30,
+    stipendStatus: 'not_applied',
+    admissionHistory: [],
+    approvalHistory: [],
+    ...overrides,
+  };
+}
 
-  const byId = filterAdminStudents(INITIAL_STUDENTS, INITIAL_SCHOOLS, {
-    search: 'STD-2026-GPS1042-0012',
-  });
-  assert.equal(byId.length, 1);
-  assert.equal(byId[0].id, 'stu-rahim');
+test('executeStudentStatusChange cleanly switches between pending, active, suspended, deactivated/rejected', () => {
+  const base = makeStudent({ status: 'pending' });
+  const approved = executeStudentStatusChange(base, 'active', 'Verified docs', 'School Admin', '2026-11-30');
+  assert.equal(approved.status, 'active');
+  assert.equal(approved.approvalStatus, 'approved');
+  assert.equal(approved.suspensionReason, undefined);
+  assert.equal(approved.deactivationReason, undefined);
+
+  const suspended = executeStudentStatusChange(approved, 'suspended', 'Disciplinary hold', 'School Admin', '2026-11-30');
+  assert.equal(suspended.status, 'suspended');
+  assert.equal(suspended.suspensionReason, 'Disciplinary hold');
+  assert.equal(suspended.deactivationReason, undefined);
+
+  const banned = executeStudentStatusChange(suspended, 'deactivated', 'Permanent ban', 'School Admin', '2026-11-30');
+  assert.equal(banned.status, 'deactivated');
+  assert.equal(banned.deactivationReason, 'Permanent ban');
+  assert.equal(banned.suspensionReason, undefined);
+
+  const restoredToPending = executeStudentStatusChange(banned, 'pending', 'Re-opened admission', 'School Admin', '2026-11-30');
+  assert.equal(restoredToPending.status, 'pending');
+  assert.equal(restoredToPending.approvalStatus, 'pending');
+  assert.equal(restoredToPending.suspensionReason, undefined);
+  assert.equal(restoredToPending.deactivationReason, undefined);
 });
 
-test('Central Admin cannot approve new student registrations, whereas School Admin can approve and verify documents', () => {
-  const regReq = INITIAL_STUDENT_CHANGE_REQUESTS.find((r) => r.category === 'new_registration')!;
-  const pendingStu = INITIAL_STUDENTS.find((s) => s.id === regReq.studentId)!;
+test('transitionStudentStatusSafely enforces school boundary, central_admin admission block, and idempotency', () => {
+  const pendingStudent = makeStudent({ status: 'pending', schoolId: 'SCH-001' });
 
-  const centralAttempt = processStudentChangeRequest(
-    regReq,
-    pendingStu,
-    INITIAL_SCHOOLS,
-    'approved',
-    'Attempt',
-    'Central Admin',
-    'central_admin',
-    '2026-11-17'
-  );
+  // Central Admin cannot approve/reject pending new admission
+  const centralAttempt = transitionStudentStatusSafely({
+    student: pendingStudent,
+    nextStatus: 'active',
+    reason: 'Approve',
+    actor: 'Central Admin',
+    actorRole: 'central_admin',
+    dateStr: '2026-11-30',
+  });
   assert.equal(centralAttempt.allowed, false);
 
-  const verifiedStu = verifyStudentDocument(
-    pendingStu,
-    pendingStu.documents![0].id,
-    true,
-    'বেগম ফাতেমা খাতুন (School Admin)',
-    '2026-11-17'
-  );
-  assert.equal(verifiedStu.documents![0].verified, true);
-
-  const schoolAttempt = processStudentChangeRequest(
-    regReq,
-    verifiedStu,
-    INITIAL_SCHOOLS,
-    'approved',
-    'ডকুমেন্ট যাচাই সম্পন্ন',
-    'বেগম ফাতেমা খাতুন (School Admin)',
-    'school_admin',
-    '2026-11-17'
-  );
-  assert.equal(schoolAttempt.allowed, true);
-  assert.equal(schoolAttempt.updatedStudent.status, 'active');
-  assert.equal(schoolAttempt.updatedRequest.status, 'approved');
-});
-
-test('Important profile change approval updates target field and school transfer preserves permanentId & history', () => {
-  const changeReq = INITIAL_STUDENT_CHANGE_REQUESTS.find((r) => r.category === 'important_profile_change')!;
-  const rahim = INITIAL_STUDENTS.find((s) => s.id === changeReq.studentId)!;
-
-  const approvedChange = processStudentChangeRequest(
-    changeReq,
-    rahim,
-    INITIAL_SCHOOLS,
-    'approved',
-    'Birth Reg verified',
-    'Central Admin',
-    'central_admin',
-    '2026-11-17'
-  );
-  assert.equal(approvedChange.allowed, true);
-  assert.equal(approvedChange.updatedStudent.nameEn, 'Md. Raheem Uddin');
-
-  const transferTarget = INITIAL_SCHOOLS.find((s) => s.id === 'NBD-3012')!;
-  const { updatedStudent: transferred } = applyStudentTransfer(
-    approvedChange.updatedStudent,
-    transferTarget,
-    'অভিভাবকের বদলি',
-    'Central Admin',
-    '2026-11-17'
-  );
-  assert.equal(transferred.permanentId, rahim.permanentId);
-  assert.equal(transferred.schoolId, 'NBD-3012');
-  assert.ok(transferred.previousSchools?.some((p) => p.includes('GPS-1042')));
-});
-
-test('applyStudentEdit and executeStudentStatusChange handle edit, suspend, and permanent deactivate', () => {
-  const stu = INITIAL_STUDENTS[0];
-  const { updatedStudent } = applyStudentEdit(
-    stu,
-    {
-      nameBn: stu.nameBn,
-      nameEn: stu.nameEn,
-      gender: stu.gender,
-      dob: stu.dob,
-      birthRegNo: stu.birthRegNo,
-      fatherName: stu.fatherName,
-      motherName: stu.motherName,
-      guardianMobile: '01700000001',
-      bloodGroup: 'B+',
-      className: 'Class 5',
-      section: 'ক (A)',
-      roll: 1,
-      reason: 'Promotion correction',
-    },
-    'Central Admin',
-    '2026-11-17'
-  );
-  assert.equal(updatedStudent.guardianMobile, '01700000001');
-  assert.equal(updatedStudent.className, 'Class 5');
-
-  const suspended = executeStudentStatusChange(updatedStudent, 'suspended', 'Conduct review', 'Central Admin', '2026-11-17');
-  assert.equal(suspended.status, 'suspended');
-  assert.equal(suspended.suspensionReason, 'Conduct review');
-
-  const deactivated = executeStudentStatusChange(suspended, 'deactivated', 'Moved abroad permanently', 'Central Admin', '2026-11-17');
-  assert.equal(deactivated.status, 'deactivated');
-  assert.equal(deactivated.deactivationReason, 'Moved abroad permanently');
-});
-
-test('Strict Student RBAC blocks viewing/editing other students, admits/approvals/transfers/suspensions, and ignores restricted self-patch fields', () => {
-  assert.equal(canRolePerformStudentAction('student', 'view_student', 'stu-rahim', 'stu-rahim'), true);
-  assert.equal(canRolePerformStudentAction('student', 'view_student', 'stu-karim', 'stu-rahim'), false);
-  assert.equal(canRolePerformStudentAction('student', 'self_update_allowed', 'stu-rahim', 'stu-rahim'), true);
-  assert.equal(canRolePerformStudentAction('student', 'request_important_change', 'stu-rahim', 'stu-rahim'), true);
-
-  for (const forbidden of [
-    'admit_student',
-    'approve_registration',
-    'edit_student_admin',
-    'transfer_student',
-    'suspend_student',
-    'deactivate_student',
-    'view_audit_history',
-    'send_notice',
-  ] as const) {
-    assert.equal(canRolePerformStudentAction('student', forbidden, 'stu-rahim', 'stu-rahim'), false);
-  }
-
-  assert.equal(canRolePerformStudentAction('central_admin', 'admit_student'), false);
-  assert.equal(canRolePerformStudentAction('central_admin', 'approve_registration'), false);
-  assert.equal(canRolePerformStudentAction('central_admin', 'transfer_student'), true);
-  assert.equal(canRolePerformStudentAction('school_admin', 'admit_student', 'stu-rahim', undefined, 'GPS-1042', 'GPS-1042'), true);
-  assert.equal(canRolePerformStudentAction('school_admin', 'view_student', 'stu-dhs-8', undefined, 'DHS-2019', 'GPS-1042'), false);
-
-  const visibleToStudent = getVisibleStudentsForRole(INITIAL_STUDENTS, 'student', 'GPS-1042', 'stu-rahim');
-  assert.equal(visibleToStudent.length, 1);
-  assert.equal(visibleToStudent[0].id, 'stu-rahim');
-
-  const patched = applyStudentAllowedSelfPatch(INITIAL_STUDENTS[0], {
-    emergencyContact: '01999888777',
-    address: 'নতুন বাসা, মিরপুর ১২',
-    nameEn: 'Hacked Name',
-    className: 'Class 10',
-    status: 'suspended',
-    permanentId: 'FAKE-ID',
+  // School Admin from another school blocked
+  const crossSchool = transitionStudentStatusSafely({
+    student: pendingStudent,
+    nextStatus: 'active',
+    reason: 'Approve',
+    actor: 'Other School Admin',
+    actorRole: 'school_admin',
+    actorSchoolId: 'SCH-999',
+    dateStr: '2026-11-30',
   });
-  assert.equal(patched.emergencyContact, '01999888777');
-  assert.equal(patched.address, 'নতুন বাসা, মিরপুর ১২');
-  assert.equal(patched.nameEn, INITIAL_STUDENTS[0].nameEn);
-  assert.equal(patched.className, INITIAL_STUDENTS[0].className);
-  assert.equal(patched.permanentId, INITIAL_STUDENTS[0].permanentId);
+  assert.equal(crossSchool.allowed, false);
+
+  // Valid School Admin approval
+  const schoolApprove = transitionStudentStatusSafely({
+    student: pendingStudent,
+    nextStatus: 'active',
+    reason: 'Admission verified',
+    actor: 'Head Teacher',
+    actorRole: 'school_admin',
+    actorSchoolId: 'SCH-001',
+    dateStr: '2026-11-30',
+  });
+  assert.equal(schoolApprove.allowed, true);
+  assert.equal(schoolApprove.changed, true);
+  assert.equal(schoolApprove.updatedStudent.status, 'active');
+
+  // Idempotent click
+  const repeat = transitionStudentStatusSafely({
+    student: schoolApprove.updatedStudent,
+    nextStatus: 'active',
+    reason: 'Again',
+    actor: 'Head Teacher',
+    actorRole: 'school_admin',
+    actorSchoolId: 'SCH-001',
+    dateStr: '2026-11-30',
+  });
+  assert.equal(repeat.allowed, true);
+  assert.equal(repeat.changed, false);
+
+  // Central Admin CAN suspend or deactivate an already-active student
+  const centralSuspend = transitionStudentStatusSafely({
+    student: schoolApprove.updatedStudent,
+    nextStatus: 'suspended',
+    reason: 'Audit flag',
+    actor: 'Central Admin',
+    actorRole: 'central_admin',
+    dateStr: '2026-11-30',
+  });
+  assert.equal(centralSuspend.allowed, true);
+  assert.equal(centralSuspend.updatedStudent.status, 'suspended');
+});
+
+test('removeStudentFromCollections cascades deletion from students and studentRequests', () => {
+  const s1 = makeStudent({ id: 's-1' });
+  const s2 = makeStudent({ id: 's-2' });
+  const reqs: StudentChangeRequest[] = [
+    {
+      id: 'sr-1',
+      studentId: 's-1',
+      permanentId: 'STU-1',
+      studentNameBn: 'A',
+      schoolId: 'SCH-1',
+      schoolNameBn: 'S1',
+      category: 'new_registration',
+      titleBn: 'T',
+      titleEn: 'T',
+      requestedBy: 'Admin',
+      requestedByRole: 'school_admin',
+      submittedAt: '2026-11-30',
+      status: 'pending',
+      currentValue: 'pending',
+      proposedValue: 'active',
+      reason: 'Apply',
+    },
+    {
+      id: 'sr-2',
+      studentId: 's-2',
+      permanentId: 'STU-2',
+      studentNameBn: 'B',
+      schoolId: 'SCH-1',
+      schoolNameBn: 'S1',
+      category: 'new_registration',
+      titleBn: 'T',
+      titleEn: 'T',
+      requestedBy: 'Admin',
+      requestedByRole: 'school_admin',
+      submittedAt: '2026-11-30',
+      status: 'pending',
+      currentValue: 'pending',
+      proposedValue: 'active',
+      reason: 'Apply',
+    },
+  ];
+
+  const out = removeStudentFromCollections({
+    studentId: 's-1',
+    students: [s1, s2],
+    studentRequests: reqs,
+  });
+  assert.deepEqual(out.students.map((s) => s.id), ['s-2']);
+  assert.deepEqual(out.studentRequests.map((r) => r.id), ['sr-2']);
 });

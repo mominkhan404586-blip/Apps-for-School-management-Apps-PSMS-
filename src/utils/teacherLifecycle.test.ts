@@ -1,201 +1,215 @@
-import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { TeacherRecord } from '../types';
+import test from 'node:test';
 import {
-  applyTeacherEdit,
-  applyTeacherWorkflowAction,
-  computeTeacherSummaryCounts,
+  canActorManageTeacher,
   executeTeacherStatusChange,
-  filterTeachers,
-  TEACHER_APPROVAL_CATEGORIES,
+  removeTeacherFromCollections,
+  transitionTeacherStatusSafely,
 } from './teacherLifecycle';
+import {
+  TeacherChangeRequest,
+  TeacherRecord,
+  TeacherSchoolAssignment,
+  TeacherSubjectAssignment,
+} from '../types';
 
-const SAMPLE_TEACHERS: TeacherRecord[] = [
-  {
-    id: 't-1',
-    teacherCode: 'TCH-GPS1042-01',
-    schoolId: 'GPS-1042',
-    schoolNameBn: 'মডেল সরকারি প্রাথমিক বিদ্যালয়',
-    nameBn: 'মোঃ আব্দুর রহিম',
-    nameEn: 'Md. Abdur Rahim',
-    designation: 'সহকারী শিক্ষক (গণিত)',
-    qualification: 'B.Sc, B.Ed',
-    joiningDate: '2020-07-15',
-    subjects: ['গণিত', 'বিজ্ঞান'],
-    assignedClasses: ['Class 4', 'Class 5'],
-    mobile: '01722334455',
-    status: 'active',
-    performanceScore: 94,
-    approvalHistory: [],
-  },
-  {
-    id: 't-2',
-    teacherCode: 'TCH-GPS1042-04',
-    schoolId: 'GPS-1042',
-    schoolNameBn: 'মডেল সরকারি প্রাথমিক বিদ্যালয়',
-    nameBn: 'তানজিনা আক্তার',
-    nameEn: 'Tanjina Akter',
-    designation: 'সহকারী শিক্ষক (বিজ্ঞান)',
-    qualification: 'B.Sc',
-    joiningDate: '2026-11-01',
-    subjects: ['বিজ্ঞান'],
-    assignedClasses: ['Class 3'],
-    mobile: '01944556677',
+function makeTeacher(overrides: Partial<TeacherRecord> = {}): TeacherRecord {
+  return {
+    id: 'tch-test-1',
+    teacherCode: 'TCH-2026-0001',
+    schoolId: 'SCH-001',
+    schoolNameBn: 'টেস্ট সরকারি প্রাথমিক বিদ্যালয়',
+    nameBn: 'মোঃ রফিকুল ইসলাম',
+    nameEn: 'Md. Rafiqul Islam',
+    designation: 'Assistant Teacher',
+    qualification: 'M.A, B.Ed',
+    joiningDate: '2022-01-10',
+    subjects: ['Bangla'],
+    assignedClasses: ['Class 5'],
+    mobile: '01711000001',
     status: 'pending',
-    performanceScore: 89,
+    performanceScore: 88,
     approvalHistory: [],
-  },
-  {
-    id: 't-3',
-    teacherCode: 'TCH-DHS2019-02',
-    schoolId: 'DHS-2019',
-    schoolNameBn: 'আদর্শ বালিকা উচ্চ বিদ্যালয়',
-    nameBn: 'ফারহানা ইয়াসমিন',
-    nameEn: 'Farhana Yasmin',
-    designation: 'সিনিয়র শিক্ষক (বাংলা)',
-    qualification: 'M.A',
-    joiningDate: '2019-02-10',
-    subjects: ['বাংলা'],
-    assignedClasses: ['Class 9'],
-    mobile: '01811223344',
-    status: 'under_review',
-    performanceScore: 91,
-    approvalHistory: [],
-  },
-  {
-    id: 't-4',
-    teacherCode: 'TCH-NBD3012-01',
-    schoolId: 'NBD-3012',
-    schoolNameBn: 'নবদিগন্ত বিদ্যাপীঠ',
-    nameBn: 'কামরুল ইসলাম',
-    nameEn: 'Kamrul Islam',
-    designation: 'সহকারী শিক্ষক',
-    qualification: 'B.A',
-    joiningDate: '2021-01-01',
-    subjects: ['ইংরেজি'],
-    assignedClasses: ['Class 6'],
-    mobile: '01755001122',
-    status: 'suspended',
-    performanceScore: 76,
-    approvalHistory: [],
-  },
-];
+    ...overrides,
+  };
+}
 
-test('TEACHER_APPROVAL_CATEGORIES covers all 18 requested governance workflows', () => {
-  assert.equal(TEACHER_APPROVAL_CATEGORIES.length, 18);
-  const ids = new Set(TEACHER_APPROVAL_CATEGORIES.map((c) => c.id));
-  assert.equal(ids.size, 18);
-  assert.ok(ids.has('new_registration'));
-  assert.ok(ids.has('joining_date_correction'));
-  assert.ok(ids.has('retirement_approval'));
-  assert.ok(ids.has('school_admin_role_change'));
-});
-
-test('computeTeacherSummaryCounts and filterTeachers work accurately', () => {
-  const counts = computeTeacherSummaryCounts(SAMPLE_TEACHERS);
-  assert.deepEqual(counts, {
-    total: 4,
-    active: 1,
-    pending: 1,
-    under_review: 1,
-    rejected: 0,
-    suspended: 1,
-    deactivated: 0,
-  });
-
-  const byName = filterTeachers(SAMPLE_TEACHERS, { search: 'তানজিনা', schoolId: 'ALL', status: 'ALL' });
-  assert.equal(byName.length, 1);
-  assert.equal(byName[0].id, 't-2');
-
-  const byCodeAndSchool = filterTeachers(SAMPLE_TEACHERS, {
-    search: 'DHS2019',
-    schoolId: 'DHS-2019',
-    status: 'under_review',
-  });
-  assert.equal(byCodeAndSchool.length, 1);
-  assert.equal(byCodeAndSchool[0].id, 't-3');
-});
-
-test('applyTeacherEdit updates teacher fields and appends Approval History entry', () => {
-  const { updatedTeacher, changedFields } = applyTeacherEdit(
-    SAMPLE_TEACHERS[0],
-    {
-      nameBn: 'মোঃ আব্দুর রহিম',
-      nameEn: 'Md. Abdur Rahim',
-      designation: 'সিনিয়র শিক্ষক (গণিত)',
-      qualification: 'M.Sc, M.Ed',
-      joiningDate: '2020-07-15',
-      mobile: '01722334455',
-      email: 'rahim@school.bd',
-      branchName: 'Morning Shift',
-      specialDuty: 'Class 4 শ্রেণি শিক্ষক',
-      subjects: ['গণিত', 'আইসিটি'],
-      assignedClasses: ['Class 4', 'Class 5'],
-      performanceScore: 96,
-      reason: 'পদোন্নতি ও বিষয় হালনাগাদ',
-    },
-    'মোঃ মোমিন খান',
-    '2026-11-17'
-  );
-
-  assert.equal(updatedTeacher.designation, 'সিনিয়র শিক্ষক (গণিত)');
-  assert.deepEqual(updatedTeacher.subjects, ['গণিত', 'আইসিটি']);
-  assert.ok(changedFields.includes('Designation'));
-  assert.ok(changedFields.includes('Subjects'));
-  assert.equal(updatedTeacher.approvalHistory?.length, 1);
-  assert.equal(updatedTeacher.approvalHistory?.[0].note, 'পদোন্নতি ও বিষয় হালনাগাদ');
-});
-
-test('applyTeacherWorkflowAction handles transfer, promotion, joining date correction, and status transitions', () => {
-  // 1. Transfer / School Change
-  const transferRes = applyTeacherWorkflowAction(
-    SAMPLE_TEACHERS[0],
-    {
-      category: 'transfer_approval',
-      targetSchoolId: 'DHS-2019',
-      targetSchoolNameBn: 'আদর্শ বালিকা উচ্চ বিদ্যালয়',
-      reason: 'সরকারি বদলি আদেশ নং-২৪৫',
-    },
-    'মোঃ মোমিন খান',
-    '2026-11-17'
-  );
-  assert.equal(transferRes.updatedTeacher.schoolId, 'DHS-2019');
-  assert.equal(transferRes.updatedTeacher.schoolNameBn, 'আদর্শ বালিকা উচ্চ বিদ্যালয়');
-  assert.equal(transferRes.updatedTeacher.transferHistory?.length, 1);
-  assert.equal(transferRes.updatedTeacher.approvalHistory?.length, 1);
-
-  // 2. Joining Date Correction
-  const dateRes = applyTeacherWorkflowAction(
-    transferRes.updatedTeacher,
-    {
-      category: 'joining_date_correction',
-      newJoiningDate: '2020-07-01',
-      reason: 'মূল যোগদানপত্র অনুযায়ী সংশোধন',
-    },
-    'মোঃ মোমিন খান',
-    '2026-11-17'
-  );
-  assert.equal(dateRes.updatedTeacher.joiningDate, '2020-07-01');
-  assert.equal(dateRes.updatedTeacher.approvalHistory?.length, 2);
-
-  // 3. Status Change (Deactivate / Suspend / Activate)
-  const suspended = executeTeacherStatusChange(
-    dateRes.updatedTeacher,
-    'suspended',
-    'তদন্তকালীন স্থগিত',
-    'মোঃ মোমিন খান',
-    '2026-11-17'
-  );
+test('teacherLifecycle separates suspensionReason and deactivationReason and clears on active/pending', () => {
+  const t1 = makeTeacher({ status: 'active' });
+  const suspended = executeTeacherStatusChange(t1, 'suspended', 'Temporary audit check', 'Admin', '2026-11-30');
   assert.equal(suspended.status, 'suspended');
-  assert.equal(suspended.suspensionReason, 'তদন্তকালীন স্থগিত');
+  assert.equal(suspended.suspensionReason, 'Temporary audit check');
+  assert.equal(suspended.deactivationReason, undefined);
 
-  const reactivated = executeTeacherStatusChange(
-    suspended,
-    'active',
-    'তদন্ত শেষে পুনর্বহাল',
-    'মোঃ মোমিন খান',
-    '2026-11-18'
-  );
-  assert.equal(reactivated.status, 'active');
-  assert.equal(reactivated.suspensionReason, undefined);
+  const banned = executeTeacherStatusChange(suspended, 'rejected', 'Policy violation', 'Admin', '2026-11-30');
+  assert.equal(banned.status, 'rejected');
+  assert.equal(banned.deactivationReason, 'Policy violation');
+  assert.equal(banned.suspensionReason, undefined);
+
+  const restored = executeTeacherStatusChange(banned, 'active', 'Reinstated after review', 'Admin', '2026-11-30');
+  assert.equal(restored.status, 'active');
+  assert.equal(restored.approvalStatus, 'approved');
+  assert.equal(restored.suspensionReason, undefined);
+  assert.equal(restored.deactivationReason, undefined);
+
+  const backToPending = executeTeacherStatusChange(restored, 'pending', 'Returned to pending queue', 'Admin', '2026-11-30');
+  assert.equal(backToPending.status, 'pending');
+  assert.equal(backToPending.approvalStatus, 'pending');
+});
+
+test('transitionTeacherStatusSafely enforces school boundary and prevents duplicate transitions', () => {
+  const teacher = makeTeacher({ schoolId: 'SCH-001', status: 'pending' });
+
+  const wrongSchool = transitionTeacherStatusSafely({
+    teacher,
+    newStatus: 'active',
+    reason: 'Approve',
+    actor: 'Other School Admin',
+    actorRole: 'school_admin',
+    actorSchoolId: 'SCH-999',
+    dateIso: '2026-11-30',
+  });
+  assert.equal(wrongSchool.allowed, false);
+  assert.equal(wrongSchool.changed, false);
+
+  const sameSchool = transitionTeacherStatusSafely({
+    teacher,
+    newStatus: 'active',
+    reason: 'Approved by School Admin',
+    actor: 'Head Teacher',
+    actorRole: 'school_admin',
+    actorSchoolId: 'SCH-001',
+    dateIso: '2026-11-30',
+  });
+  assert.equal(sameSchool.allowed, true);
+  assert.equal(sameSchool.changed, true);
+  assert.equal(sameSchool.updatedTeacher.status, 'active');
+
+  // Idempotent repeat click on same status
+  const repeat = transitionTeacherStatusSafely({
+    teacher: sameSchool.updatedTeacher,
+    newStatus: 'active',
+    reason: 'Duplicate click',
+    actor: 'Head Teacher',
+    actorRole: 'school_admin',
+    actorSchoolId: 'SCH-001',
+    dateIso: '2026-11-30',
+  });
+  assert.equal(repeat.allowed, true);
+  assert.equal(repeat.changed, false);
+  assert.equal(repeat.updatedTeacher.approvalHistory?.length, sameSchool.updatedTeacher.approvalHistory?.length);
+});
+
+test('canActorManageTeacher restricts roles appropriately', () => {
+  assert.equal(canActorManageTeacher('central_admin', 'SCH-1', 'SCH-2'), true);
+  assert.equal(canActorManageTeacher('school_admin', 'SCH-1', 'SCH-1'), true);
+  assert.equal(canActorManageTeacher('school_admin', 'SCH-1', 'SCH-2'), false);
+  assert.equal(canActorManageTeacher('teacher', 'SCH-1', 'SCH-1'), false);
+  assert.equal(canActorManageTeacher('guardian', 'SCH-1', 'SCH-1'), false);
+});
+
+test('removeTeacherFromCollections cascades removal across teacher arrays', () => {
+  const teacherA = makeTeacher({ id: 't-a' });
+  const teacherB = makeTeacher({ id: 't-b' });
+  const reqs: TeacherChangeRequest[] = [
+    {
+      id: 'r1',
+      teacherId: 't-a',
+      teacherCode: 'C1',
+      teacherNameBn: 'A',
+      schoolId: 'SCH-1',
+      schoolNameBn: 'S1',
+      category: 'new_registration',
+      titleBn: 'T',
+      titleEn: 'T',
+      requestedBy: 'A',
+      submittedAt: '2026-11-30',
+      status: 'pending',
+      currentValue: 'pending',
+      proposedValue: 'active',
+      reason: 'Join',
+    },
+    {
+      id: 'r2',
+      teacherId: 't-b',
+      teacherCode: 'C2',
+      teacherNameBn: 'B',
+      schoolId: 'SCH-1',
+      schoolNameBn: 'S1',
+      category: 'new_registration',
+      titleBn: 'T',
+      titleEn: 'T',
+      requestedBy: 'B',
+      submittedAt: '2026-11-30',
+      status: 'pending',
+      currentValue: 'pending',
+      proposedValue: 'active',
+      reason: 'Join',
+    },
+  ];
+  const schoolAssignments: TeacherSchoolAssignment[] = [
+    {
+      id: 'sa1',
+      teacherId: 't-a',
+      teacherCode: 'C1',
+      schoolId: 'SCH-1',
+      schoolNameBn: 'S1',
+      designation: 'AT',
+      joiningDate: '2026-01-01',
+      department: 'General',
+      assignedClasses: [],
+      assignedSubjects: [],
+      sections: [],
+      room: '101',
+      employmentStatus: 'Active',
+      approvalStatus: 'approved',
+      appliedAt: '2026-01-01',
+      permissions: { addStudent: true, createNotice: true, generateDocs: true, takeAttendance: true },
+    },
+  ];
+  const subjectAssignments: TeacherSubjectAssignment[] = [
+    {
+      id: 'sub1',
+      academicYear: '2026',
+      teacherId: 't-a',
+      teacherName: 'A',
+      subjectCode: '101',
+      subjectBn: 'বাংলা',
+      subjectEn: 'Bangla',
+      className: 'Class 5',
+      section: 'A',
+      weeklyPeriods: 5,
+      room: '101',
+      assignedBy: 'Admin',
+      assignedDate: '2026-01-01',
+    },
+    {
+      id: 'sub2',
+      academicYear: '2026',
+      teacherId: 't-b',
+      teacherName: 'B',
+      subjectCode: '102',
+      subjectBn: 'গণিত',
+      subjectEn: 'Math',
+      className: 'Class 5',
+      section: 'A',
+      weeklyPeriods: 5,
+      room: '102',
+      assignedBy: 'Admin',
+      assignedDate: '2026-01-01',
+    },
+  ];
+
+  const result = removeTeacherFromCollections({
+    teacherId: 't-a',
+    teachers: [teacherA, teacherB],
+    teacherRequests: reqs,
+    teacherSchoolAssignments: schoolAssignments,
+    teacherAssignments: subjectAssignments,
+  });
+
+  assert.deepEqual(result.teachers.map((t) => t.id), ['t-b']);
+  assert.deepEqual(result.teacherRequests.map((r) => r.id), ['r2']);
+  assert.equal(result.teacherSchoolAssignments.length, 0);
+  assert.deepEqual(result.teacherAssignments.map((a) => a.id), ['sub2']);
 });

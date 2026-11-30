@@ -119,7 +119,7 @@ export const EntityReportAndActivityModal: React.FC<EntityReportAndActivityModal
                   {b('ভর্তি ও স্থানান্তর ইতিহাস', 'Admission & Transfer History', lang)}
                 </div>
                 <ul className="space-y-1.5 bg-slate-50 dark:bg-slate-800/50 rounded-xl p-3 border border-slate-200 dark:border-slate-800">
-                  {target.entity.admissionHistory.map((act, idx) => (
+                  {(target.entity.admissionHistory ?? []).map((act, idx) => (
                     <li key={idx} className="text-slate-700 dark:text-slate-300">
                       • {act}
                     </li>
