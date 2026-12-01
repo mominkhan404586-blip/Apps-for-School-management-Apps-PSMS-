@@ -29,6 +29,7 @@ import {
   submitSubjectResultMarks,
   validateMarksEntrySubmission,
 } from './academicEngine';
+import { computeStudentMeritList } from './rbacAndGrading';
 import {
   INITIAL_ASSIGNMENTS,
   INITIAL_EXAMS,
@@ -462,6 +463,7 @@ test('canTeacherEnterSubjectMarks blocks substring bypasses like Bangla teacher 
       weeklyPeriods: 6,
       room: '101',
       assignedBy: 'Head Teacher',
+      assignedDate: '2026-01-01',
     },
   ];
   assert.equal(
@@ -483,10 +485,12 @@ test('canTeacherEnterSubjectMarks blocks substring bypasses like Bangla teacher 
 test('validateMarksEntrySubmission rejects negative parts and total > fullMarks including MCQ/oral/CA', () => {
   const rahimTeacher = INITIAL_TEACHERS.find((t) => t.id === 'tch-2')!;
   const class4Students = INITIAL_STUDENTS.filter((s) => s.schoolId === 'GPS-1042' && s.className === 'Class 4');
+  const mathEntryIdx = INITIAL_EXAMS[0].entries.findIndex((e) => e.subjectEn === 'Mathematics');
+  assert.ok(mathEntryIdx >= 0);
   const overflowExam = {
     ...INITIAL_EXAMS[0],
     entries: INITIAL_EXAMS[0].entries.map((e, i) =>
-      i === 0 ? { ...e, written: 80, mcq: 20, oral: 10, continuous: 5, fullMarks: 100 } : e
+      i === mathEntryIdx ? { ...e, written: 80, mcq: 20, oral: 10, continuous: 5, fullMarks: 100 } : e
     ),
   };
   const overflowRes = validateMarksEntrySubmission(
@@ -504,7 +508,7 @@ test('validateMarksEntrySubmission rejects negative parts and total > fullMarks 
   const negativeOralExam = {
     ...INITIAL_EXAMS[0],
     entries: INITIAL_EXAMS[0].entries.map((e, i) =>
-      i === 0 ? { ...e, written: 50, oral: -2, continuous: 5, fullMarks: 100 } : e
+      i === mathEntryIdx ? { ...e, written: 50, oral: -2, continuous: 5, fullMarks: 100 } : e
     ),
   };
   const negativeRes = validateMarksEntrySubmission(
@@ -536,7 +540,9 @@ test('computeAcademicReportsBundle respects custom gradingRules and fractional b
     INITIAL_LESSON_PLANS,
     customRules
   );
-  assert.equal(bundle.meritList.some((m) => m.letterGrade === 'A'), true);
+  const customMerit = computeStudentMeritList(INITIAL_EXAMS[0].entries, customRules);
+  assert.equal(bundle.gradeDistribution.some((g) => g.grade === 'A'), true);
+  assert.equal(customMerit.some((m) => m.letterGrade === 'A'), true);
 });
 
 

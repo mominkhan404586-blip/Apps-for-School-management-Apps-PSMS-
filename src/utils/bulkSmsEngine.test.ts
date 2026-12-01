@@ -4,11 +4,14 @@ import { INITIAL_STUDENTS, INITIAL_TEACHERS } from './testFixtures';
 import {
   buildAbsentStudentsSmsPayload,
   buildAudienceSmsRecipients,
+  buildBulkSmsTemplate,
+  buildPendingFeeStudentsSmsRecipients,
   maskPhoneNumber,
   normalizeBangladeshMobile,
   sanitizeSmsBody,
   validateCustomSmsGatewayUrl,
 } from './bulkSmsEngine';
+import type { FeeRecord, StudentRecord } from '../types';
 
 test('normalizeBangladeshMobile and maskPhoneNumber handle BD mobile formats safely', () => {
   assert.equal(normalizeBangladeshMobile('01712345678'), '+8801712345678');
@@ -66,6 +69,114 @@ test('buildAudienceSmsRecipients deduplicates numbers and scopes by school and r
   });
   assert.ok(payload.recipients.length >= 1);
   assert.ok(payload.defaultMessage.includes('2026-11-19'));
+});
+
+test('buildPendingFeeStudentsSmsRecipients filters defaulters by school/class, tracks missing phones, and deduplicates', () => {
+  const stuA: StudentRecord = {
+    ...INITIAL_STUDENTS[0],
+    id: 'stu-fee-a',
+    schoolId: 'SCH-FEE-1',
+    className: 'Class 5',
+    status: 'active',
+    guardianMobile: '01711000111',
+  };
+  const stuB: StudentRecord = {
+    ...INITIAL_STUDENTS[0],
+    id: 'stu-fee-b',
+    schoolId: 'SCH-FEE-1',
+    className: 'Class 4',
+    status: 'active',
+    guardianMobile: 'invalid-num',
+    emergencyContact: '',
+  };
+  const stuPaid: StudentRecord = {
+    ...INITIAL_STUDENTS[0],
+    id: 'stu-fee-paid',
+    schoolId: 'SCH-FEE-1',
+    className: 'Class 5',
+    status: 'active',
+    guardianMobile: '01811000222',
+  };
+
+  const fees: FeeRecord[] = [
+    {
+      id: 'fee-1',
+      receiptNo: 'R-1',
+      studentId: 'stu-fee-a',
+      studentName: stuA.nameBn,
+      className: 'Class 5',
+      schoolId: 'SCH-FEE-1',
+      categoryBn: 'বেতন',
+      categoryEn: 'Tuition',
+      month: 'Nov 2026',
+      totalAmount: 1200,
+      paidAmount: 400,
+      method: 'Cash',
+      transactionRef: 'T-1',
+      paidDate: '2026-11-01',
+    },
+    {
+      id: 'fee-2',
+      receiptNo: 'R-2',
+      studentId: 'stu-fee-b',
+      studentName: stuB.nameBn,
+      className: 'Class 4',
+      schoolId: 'SCH-FEE-1',
+      categoryBn: 'বেতন',
+      categoryEn: 'Tuition',
+      month: 'Nov 2026',
+      totalAmount: 500,
+      paidAmount: 0,
+      method: 'Cash',
+      transactionRef: 'T-2',
+      paidDate: '2026-11-01',
+    },
+    {
+      id: 'fee-3',
+      receiptNo: 'R-3',
+      studentId: 'stu-fee-paid',
+      studentName: stuPaid.nameBn,
+      className: 'Class 5',
+      schoolId: 'SCH-FEE-1',
+      categoryBn: 'বেতন',
+      categoryEn: 'Tuition',
+      month: 'Nov 2026',
+      totalAmount: 800,
+      paidAmount: 800,
+      method: 'bKash',
+      transactionRef: 'T-3',
+      paidDate: '2026-11-01',
+    },
+  ];
+
+  const allRes = buildPendingFeeStudentsSmsRecipients({
+    schoolId: 'SCH-FEE-1',
+    students: [stuA, stuB, stuPaid],
+    fees,
+  });
+  assert.equal(allRes.recipients.length, 1);
+  assert.equal(allRes.recipients[0].pendingAmount, 800);
+  assert.equal(allRes.skippedMissingPhoneCount, 1);
+  assert.equal(allRes.totalPendingAmount, 1300);
+
+  const class5Only = buildAudienceSmsRecipients({
+    schoolId: 'SCH-FEE-1',
+    audience: 'pending_fees',
+    classFilter: 'Class 5',
+    students: [stuA, stuB, stuPaid],
+    fees,
+  });
+  assert.equal(class5Only.length, 1);
+  assert.equal(class5Only[0].studentId, 'stu-fee-a');
+
+  const tpl = buildBulkSmsTemplate({
+    audience: 'pending_fees',
+    schoolName: 'Model Primary School',
+    lang: 'en',
+    className: 'Class 5',
+  });
+  assert.ok(tpl.includes('Model Primary School'));
+  assert.ok(tpl.includes('Class 5'));
 });
 
 test('validateCustomSmsGatewayUrl enforces HTTPS and blocks local/private SSRF targets', () => {

@@ -1,5 +1,6 @@
 import type {
   AdminAccount,
+  FeeRecord,
   NoticeItem,
   ParentAccountRecord,
   SchoolRecord,
@@ -50,6 +51,9 @@ export interface PersistedDomainState {
   parents?: ParentAccountRecord[];
   adminAccounts?: AdminAccount[];
   notices?: NoticeItem[];
+  fees?: FeeRecord[];
+  deletedStudentIds?: string[];
+  deletedTeacherIds?: string[];
   guardianProfile?: GuardianProfileState;
   updatedAtIso?: string;
 }
@@ -86,6 +90,12 @@ export function stripLegacyDemoRecords(state: PersistedDomainState | null): Pers
     students: cleanedStudents,
     teachers: cleanedTeachers,
     adminAccounts: cleanedAdmins,
+    deletedStudentIds: Array.isArray(state.deletedStudentIds)
+      ? state.deletedStudentIds.filter((id) => typeof id === 'string' && id.trim().length > 0)
+      : undefined,
+    deletedTeacherIds: Array.isArray(state.deletedTeacherIds)
+      ? state.deletedTeacherIds.filter((id) => typeof id === 'string' && id.trim().length > 0)
+      : undefined,
   };
 }
 
@@ -93,7 +103,7 @@ export function mergeDomainRecordsById<T extends { id: string }>(
   baseRecords: T[],
   overrideRecords?: T[] | null
 ): T[] {
-  if (!Array.isArray(overrideRecords) || overrideRecords.length === 0) {
+  if (!Array.isArray(overrideRecords)) {
     return baseRecords;
   }
   const byId = new Map<string, T>();

@@ -54,4 +54,23 @@ test('mergeDomainRecordsById preserves user edits and appended records cleanly',
   assert.equal(merged.length, 2);
   assert.equal(merged[0].name, 'Edited 1');
   assert.equal(merged[1].id, '3');
+
+  // Explicit empty override array means user deleted all records -> do not resurrect baseRecords
+  const emptied = mergeDomainRecordsById(base, []);
+  assert.deepEqual(emptied, []);
+});
+
+test('loadPersistedDomainState preserves deletedStudentIds and deletedTeacherIds tombstones', () => {
+  const storage = createMemoryStorage();
+  savePersistedDomainState(
+    {
+      version: 1,
+      deletedStudentIds: ['stu-del-1', 'stu-del-2'],
+      deletedTeacherIds: ['tch-del-1'],
+    },
+    storage
+  );
+  const restored = loadPersistedDomainState(storage);
+  assert.deepEqual(restored?.deletedStudentIds, ['stu-del-1', 'stu-del-2']);
+  assert.deepEqual(restored?.deletedTeacherIds, ['tch-del-1']);
 });

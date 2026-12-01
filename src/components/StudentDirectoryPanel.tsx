@@ -64,6 +64,7 @@ import {
 import { EntityReportAndActivityModal, type EntityModalTarget } from './EntityReportAndActivityModal';
 import { QrStickerPrintModal } from './QrStickerPrintModal';
 import { BulkStudentImportModal } from './BulkStudentImportModal';
+import { StudentQrGeneratorModal } from './StudentQrGeneratorModal';
 
 interface StudentDirectoryPanelProps {
   actorRole: 'central_admin' | 'school_admin';
@@ -158,6 +159,7 @@ export const StudentDirectoryPanel: React.FC<StudentDirectoryPanelProps> = ({
   const [deleteReasonInput, setDeleteReasonInput] = useState('');
   const [bulkImportOpen, setBulkImportOpen] = useState(false);
   const [qrStickersOpen, setQrStickersOpen] = useState(false);
+  const [qrModalStudent, setQrModalStudent] = useState<StudentRecord | null>(null);
 
   const can = (k: PermissionKey) => (hasPermission ? hasPermission(k) : true);
 
@@ -700,7 +702,7 @@ export const StudentDirectoryPanel: React.FC<StudentDirectoryPanelProps> = ({
           </div>
 
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl">
-            <div className="overflow-x-auto min-h-[320px]">
+            <div className={`overflow-x-auto min-h-[320px] ${openMoreId ? 'pb-48' : ''}`}>
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 text-slate-500">
@@ -839,6 +841,46 @@ export const StudentDirectoryPanel: React.FC<StudentDirectoryPanelProps> = ({
                                 >
                                   <Bell className="w-3.5 h-3.5 text-sky-700 dark:text-sky-400 shrink-0" />
                                   <span>{b('Notice', 'Notice', lang)}</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                data-testid={`student-qr-btn-${st.id}`}
+                                aria-label={`QR Code for ${st.permanentId}`}
+                                onClick={() => setQrModalStudent(st)}
+                                title={b('QR কোড তৈরি ও ডাউনলোড করুন', 'Generate & Download Student QR', lang)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold cursor-pointer"
+                              >
+                                <QrCode className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400 shrink-0" />
+                                <span>QR</span>
+                              </button>
+                              {can('student:transfer') && (
+                                <button
+                                  type="button"
+                                  data-testid={`student-transfer-btn-${st.id}`}
+                                  aria-label={`Transfer ${st.permanentId}`}
+                                  onClick={() => setTransferStudent(st)}
+                                  title={b('বিদ্যালয় পরিবর্তন / বদলি', 'Transfer School', lang)}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/30 font-semibold cursor-pointer"
+                                >
+                                  <ArrowRightLeft className="w-3.5 h-3.5 shrink-0" />
+                                  <span>{b('বদলি', 'Transfer', lang)}</span>
+                                </button>
+                              )}
+                              {can('student:delete_archive') && (
+                                <button
+                                  type="button"
+                                  data-testid={`student-delete-btn-${st.id}`}
+                                  aria-label={`Delete ${st.permanentId}`}
+                                  onClick={() => {
+                                    setDeleteReasonInput('');
+                                    setDeleteTargetStudent(st);
+                                  }}
+                                  title={b('শিক্ষার্থী ডিলিট করুন', 'Delete Student', lang)}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-red-200 dark:border-red-800 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 font-semibold cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                                  <span>{b('ডিলিট', 'Delete', lang)}</span>
                                 </button>
                               )}
                               <div className="relative">
@@ -1397,6 +1439,15 @@ export const StudentDirectoryPanel: React.FC<StudentDirectoryPanelProps> = ({
             </div>
           </div>
         </div>
+      )}
+      {qrModalStudent && (
+        <StudentQrGeneratorModal
+          open={true}
+          onClose={() => setQrModalStudent(null)}
+          student={qrModalStudent}
+          school={schools.find((s) => s.id === qrModalStudent.schoolId) ?? ownSchool}
+          lang={lang}
+        />
       )}
     </div>
   );

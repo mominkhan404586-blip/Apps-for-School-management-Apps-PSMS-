@@ -396,3 +396,43 @@ export function isDeactivationChecklistValid(d: Omit<SchoolDeactivationRecord, '
   }
   return { valid: true };
 }
+
+export function reconcileSchoolEntityCounts(
+  schools: SchoolRecord[],
+  students: Array<{ schoolId: string; status: string }>,
+  teachers: Array<{ schoolId: string; status: string }>
+): SchoolRecord[] {
+  const activeStudentCounts = new Map<string, number>();
+  for (const stu of students) {
+    if (!stu.schoolId) continue;
+    if (stu.status === 'active' || stu.status === 'approved' || stu.status === 'verified') {
+      activeStudentCounts.set(stu.schoolId, (activeStudentCounts.get(stu.schoolId) ?? 0) + 1);
+    }
+  }
+
+  const activeTeacherCounts = new Map<string, number>();
+  for (const tch of teachers) {
+    if (!tch.schoolId) continue;
+    if (tch.status === 'active' || tch.status === 'transferred') {
+      activeTeacherCounts.set(tch.schoolId, (activeTeacherCounts.get(tch.schoolId) ?? 0) + 1);
+    }
+  }
+
+  let anyChanged = false;
+  const next = schools.map((school) => {
+    const nextStudents = activeStudentCounts.get(school.id) ?? 0;
+    const nextTeachers = activeTeacherCounts.get(school.id) ?? 0;
+    if (school.studentCount === nextStudents && school.teacherCount === nextTeachers) {
+      return school;
+    }
+    anyChanged = true;
+    return {
+      ...school,
+      studentCount: nextStudents,
+      teacherCount: nextTeachers,
+    };
+  });
+
+  return anyChanged ? next : schools;
+}
+

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "lastSyncedAt": "2026-11-27T09:04:34.451Z",
+  "lastSyncedAt": "2026-12-01T08:42:10.541Z",
   "settings": {
     "version": 6,
     "updatedAt": "2026-11-27T09:04:34.451Z",
@@ -269,6 +269,30 @@
   },
   "auditLogs": [
     {
+      "id": "AUD-SMS-1796114530541",
+      "who": "School Admin",
+      "role": "school_admin",
+      "when": "2026-12-01 08:42",
+      "what": "Bulk SMS Dispatch (emergency_notice via preview_sandbox)",
+      "targetName": "pending_fees (3) (3/3)",
+      "schoolId": "SCH-E2E-1",
+      "requestId": "SMS-1796114530539-11",
+      "oldValue": "Queued",
+      "newValue": "3 Dispatched"
+    },
+    {
+      "id": "AUD-SMS-1796114049748",
+      "who": "জনাব রফিকুল ইসলাম",
+      "role": "school_admin",
+      "when": "2026-12-01 08:34",
+      "what": "Bulk SMS Dispatch (general_notice via preview_sandbox)",
+      "targetName": "all_guardians (2) (2/2)",
+      "schoolId": "SCH-E2E-1",
+      "requestId": "SMS-1796114049748-30",
+      "oldValue": "Queued",
+      "newValue": "2 Dispatched"
+    },
+    {
       "id": "AUD-PROF-1795770274429",
       "who": "মোঃ আব্দুর রহিম",
       "role": "teacher",
@@ -393,6 +417,68 @@
     "updatedBy": "মোঃ মোমিন খান"
   },
   "smsLogs": [
+    {
+      "id": "SMS-1796114530539-11",
+      "category": "emergency_notice",
+      "schoolId": "SCH-E2E-1",
+      "sentByRole": "school_admin",
+      "sentByName": "School Admin",
+      "message": "[মডেল সরকারি প্রাথমিক বিদ্যালয়] ফি পরিশোধের তাগিদ: আপনার সন্তানের বিদ্যালয়ের বকেয়া বেতন/ফি দ্রুত পরিশোধ করার জন্য অনুরোধ করা হচ্ছে।",
+      "recipientCount": 3,
+      "deliveredCount": 3,
+      "failedCount": 0,
+      "provider": "preview_sandbox",
+      "targetsSummary": "pending_fees (3)",
+      "recipientsMasked": [
+        {
+          "name": "আরিফ রহমান (৫ম শ্রেণি)",
+          "phoneMasked": "+88018****0001",
+          "status": "preview",
+          "sidOrRef": "SBX-30539-1"
+        },
+        {
+          "name": "নুসরাত জাহান (২য় শ্রেণি)",
+          "phoneMasked": "+88018****0002",
+          "status": "preview",
+          "sidOrRef": "SBX-30539-2"
+        },
+        {
+          "name": "তানভীর আহমেদ (১ম শ্রেণি)",
+          "phoneMasked": "+88018****0003",
+          "status": "preview",
+          "sidOrRef": "SBX-30539-3"
+        }
+      ],
+      "createdAtIso": "2026-12-01T08:42:10.539Z"
+    },
+    {
+      "id": "SMS-1796114049748-30",
+      "category": "general_notice",
+      "schoolId": "SCH-E2E-1",
+      "sentByRole": "school_admin",
+      "sentByName": "জনাব রফিকুল ইসলাম",
+      "message": "[মডেল সরকারি প্রাথমিক বিদ্যালয়] বিদ্যালয়ের বিজ্ঞপ্তি: অনুগ্রহ করে পোর্টাল থেকে সর্বশেষ একাডেমিক ও প্রশাসনিক নির্দেশনা দেখুন।",
+      "recipientCount": 2,
+      "deliveredCount": 2,
+      "failedCount": 0,
+      "provider": "preview_sandbox",
+      "targetsSummary": "all_guardians (2)",
+      "recipientsMasked": [
+        {
+          "name": "তানভীর আহমেদ (Guardian)",
+          "phoneMasked": "+88017****4441",
+          "status": "preview",
+          "sidOrRef": "SBX-49748-1"
+        },
+        {
+          "name": "মিম আক্তার (Guardian)",
+          "phoneMasked": "+88017****4442",
+          "status": "preview",
+          "sidOrRef": "SBX-49748-2"
+        }
+      ],
+      "createdAtIso": "2026-12-01T08:34:09.748Z"
+    },
     {
       "id": "SMS-1795598695226-77",
       "category": "absence_alert",

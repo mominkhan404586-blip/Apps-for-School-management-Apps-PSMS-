@@ -147,22 +147,22 @@ export const ApplicationStatusTrackerModal: React.FC<ApplicationStatusTrackerMod
   const [showFullNotes, setShowFullNotes] = useState(false);
 
   const matched = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = (query ?? '').trim().toLowerCase();
     const matchedReq =
       requests.find(
         (r) =>
-          r.id.toLowerCase() === q ||
-          r.schoolId.toLowerCase() === q ||
-          r.schoolName.toLowerCase().includes(q)
+          (r.id ?? '').toLowerCase() === q ||
+          (r.schoolId ?? '').toLowerCase() === q ||
+          (r.schoolName ?? '').toLowerCase().includes(q)
       ) ?? requests[0];
     const matchedSchool =
       schools.find(
         (s) =>
-          s.code.toLowerCase() === q ||
+          (s.code ?? '').toLowerCase() === q ||
           (s.registrationId ?? '').toLowerCase() === q ||
-          s.id.toLowerCase() === q ||
-          s.nameBn.toLowerCase().includes(q) ||
-          s.nameEn.toLowerCase().includes(q) ||
+          (s.id ?? '').toLowerCase() === q ||
+          (s.nameBn ?? '').toLowerCase().includes(q) ||
+          (s.nameEn ?? '').toLowerCase().includes(q) ||
           (matchedReq && s.id === matchedReq.schoolId)
       ) ?? schools[0];
     return { req: matchedReq, school: matchedSchool };

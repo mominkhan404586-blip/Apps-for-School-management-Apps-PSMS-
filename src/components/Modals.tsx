@@ -73,6 +73,11 @@ export const ActionConfirmModal: React.FC<{
   const [reason, setReason] = useState('');
   const [error, setError] = useState('');
 
+  useEffect(() => {
+    setReason('');
+    setError('');
+  }, [state?.open, state?.title, state?.message]);
+
   if (!state?.open) return null;
 
   const handleSubmit = (e: React.FormEvent) => {

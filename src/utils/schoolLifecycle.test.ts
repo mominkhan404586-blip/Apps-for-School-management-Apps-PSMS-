@@ -7,6 +7,7 @@ import {
   executeSchoolAdminAction,
   filterSchools,
   isDeactivationChecklistValid,
+  reconcileSchoolEntityCounts,
 } from './schoolLifecycle';
 
 test('computeSchoolSummaryCounts tallies active, pending, under_review, and suspended schools', () => {
@@ -129,4 +130,33 @@ test('isDeactivationChecklistValid enforces all permanent closure safety checks'
     finalApprovalBy: 'Central Admin',
   });
   assert.equal(complete.valid, true);
+});
+
+test('reconcileSchoolEntityCounts updates studentCount and teacherCount live across status changes, transfers, and deletions', () => {
+  const s1 = { ...INITIAL_SCHOOLS[0], id: 'SCH-A', studentCount: 99, teacherCount: 99 };
+  const s2 = { ...INITIAL_SCHOOLS[1], id: 'SCH-B', studentCount: 0, teacherCount: 0 };
+
+  const students = [
+    { schoolId: 'SCH-A', status: 'active' },
+    { schoolId: 'SCH-A', status: 'pending' },
+    { schoolId: 'SCH-A', status: 'suspended' },
+    { schoolId: 'SCH-A', status: 'deactivated' },
+    { schoolId: 'SCH-B', status: 'active' },
+    { schoolId: 'SCH-B', status: 'approved' },
+  ];
+  const teachers = [
+    { schoolId: 'SCH-A', status: 'active' },
+    { schoolId: 'SCH-A', status: 'pending' },
+    { schoolId: 'SCH-B', status: 'transferred' },
+  ];
+
+  const reconciled = reconcileSchoolEntityCounts([s1, s2], students, teachers);
+  assert.equal(reconciled[0].studentCount, 1);
+  assert.equal(reconciled[0].teacherCount, 1);
+  assert.equal(reconciled[1].studentCount, 2);
+  assert.equal(reconciled[1].teacherCount, 1);
+
+  // Calling again with identical counts returns same array reference (no unnecessary state churn)
+  const stable = reconcileSchoolEntityCounts(reconciled, students, teachers);
+  assert.equal(stable, reconciled);
 });

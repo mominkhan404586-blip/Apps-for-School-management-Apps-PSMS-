@@ -1,7 +1,13 @@
-import type { Language, Role, StudentRecord, TeacherRecord } from '../types';
+import type { FeeRecord, Language, Role, StudentRecord, TeacherRecord } from '../types';
 
 export type SmsGatewayProvider = 'twilio' | 'bd_sms_gateway' | 'preview_sandbox';
 export type BulkSmsCategory = 'absence_alert' | 'emergency_notice' | 'general_notice';
+export type BulkSmsAudienceFilter =
+  | 'all_guardians'
+  | 'absent_guardians'
+  | 'pending_fees'
+  | 'class_guardians'
+  | 'all_teachers';
 
 export interface BulkSmsRecipient {
   name: string;
@@ -9,6 +15,7 @@ export interface BulkSmsRecipient {
   studentId?: string;
   studentName?: string;
   className?: string;
+  pendingAmount?: number;
 }
 
 export interface BulkSmsDeliveryReceipt {
@@ -122,15 +129,87 @@ export function validateCustomSmsGatewayUrl(rawUrl: string): boolean {
   }
 }
 
+export function buildPendingFeeStudentsSmsRecipients(params: {
+  schoolId: string;
+  students: StudentRecord[];
+  fees: FeeRecord[];
+  classFilter?: string;
+}): {
+  recipients: BulkSmsRecipient[];
+  skippedMissingPhoneCount: number;
+  totalPendingAmount: number;
+} {
+  const { schoolId, students, fees, classFilter } = params;
+  const pendingByStudent = new Map<string, number>();
+
+  for (const f of fees) {
+    if (f.schoolId && f.schoolId !== schoolId) continue;
+    const due = Math.max(0, (Number(f.totalAmount) || 0) - (Number(f.paidAmount) || 0));
+    if (due <= 0 || !f.studentId) continue;
+    pendingByStudent.set(f.studentId, (pendingByStudent.get(f.studentId) ?? 0) + due);
+  }
+
+  const seenPhones = new Set<string>();
+  const recipients: BulkSmsRecipient[] = [];
+  let skippedMissingPhoneCount = 0;
+  let totalPendingAmount = 0;
+
+  for (const s of students) {
+    if (s.schoolId !== schoolId || s.status === 'deactivated') continue;
+    if (classFilter && classFilter !== 'all' && s.className !== classFilter) continue;
+    const due = pendingByStudent.get(s.id) ?? 0;
+    if (due <= 0) continue;
+
+    totalPendingAmount += due;
+    const phone = normalizeBangladeshMobile(s.guardianMobile || s.emergencyContact);
+    if (!phone) {
+      skippedMissingPhoneCount += 1;
+      continue;
+    }
+    if (seenPhones.has(phone)) continue;
+    seenPhones.add(phone);
+
+    recipients.push({
+      name: `${s.nameBn} (${s.className})`,
+      phone,
+      studentId: s.id,
+      studentName: s.nameBn,
+      className: s.className,
+      pendingAmount: due,
+    });
+  }
+
+  return { recipients, skippedMissingPhoneCount, totalPendingAmount };
+}
+
 export function buildAudienceSmsRecipients(params: {
   schoolId: string;
-  audience: 'all_guardians' | 'absent_guardians' | 'all_teachers' | 'class_guardians';
+  audience: BulkSmsAudienceFilter;
   classFilter?: string;
   students: StudentRecord[];
   teachers?: TeacherRecord[];
   absentStudentIds?: string[];
+  fees?: FeeRecord[];
 }): BulkSmsRecipient[] {
-  const { schoolId, audience, classFilter, students, teachers = [], absentStudentIds = [] } = params;
+  const {
+    schoolId,
+    audience,
+    classFilter,
+    students,
+    teachers = [],
+    absentStudentIds = [],
+    fees = [],
+  } = params;
+
+  if (audience === 'pending_fees') {
+    return buildPendingFeeStudentsSmsRecipients({
+      schoolId,
+      students,
+      fees,
+      classFilter,
+    }).recipients;
+  }
+
   const seenPhones = new Set<string>();
   const list: BulkSmsRecipient[] = [];
 
@@ -167,6 +246,37 @@ export function buildAudienceSmsRecipients(params: {
   return list;
 }
 
+export function buildBulkSmsTemplate(params: {
+  audience: BulkSmsAudienceFilter;
+  schoolName: string;
+  lang: Language;
+  dateIso?: string;
+  className?: string;
+}): string {
+  const { audience, schoolName, lang, dateIso = new Date().toISOString().slice(0, 10), className } = params;
+  const classSuffixBn = className && className !== 'all' ? ` (${className})` : '';
+  const classSuffixEn = className && className !== 'all' ? ` (${className})` : '';
+
+  if (audience === 'pending_fees') {
+    return lang === 'bn'
+      ? `[${schoolName}] ফি পরিশোধের তাগিদ${classSuffixBn}: আপনার সন্তানের বিদ্যালয়ের বকেয়া বেতন/ফি দ্রুত পরিশোধ করার জন্য অনুরোধ করা হচ্ছে।`
+      : `[${schoolName}] Fee Reminder${classSuffixEn}: Please clear your child's pending school tuition/fees at your earliest convenience.`;
+  }
+  if (audience === 'absent_guardians') {
+    return lang === 'bn'
+      ? `[${schoolName}] জরুরি উপস্থিতি বার্তা: আপনার সন্তান আজ (${dateIso}) বিদ্যালয়ে অনুপস্থিত রয়েছে। অনুগ্রহ করে শ্রেণি শিক্ষকের সাথে যোগাযোগ করুন।`
+      : `[${schoolName}] Absence Alert: Your child is marked absent today (${dateIso}). Please contact the class teacher.`;
+  }
+  if (audience === 'all_teachers') {
+    return lang === 'bn'
+      ? `[${schoolName}] জরুরি প্রশাসনিক বার্তা: সকল সম্মানিত শিক্ষককে নির্ধারিত সময়ে বিদ্যালয়ে উপস্থিত থাকার অনুরোধ করা যাচ্ছে।`
+      : `[${schoolName}] Staff Notice: All teachers are requested to attend the scheduled briefing at school.`;
+  }
+  return lang === 'bn'
+    ? `[${schoolName}] বিদ্যালয়ের বিজ্ঞপ্তি${classSuffixBn}: অনুগ্রহ করে পোর্টাল থেকে সর্বশেষ একাডেমিক ও প্রশাসনিক নির্দেশনা দেখুন।`
+    : `[${schoolName}] School Notice${classSuffixEn}: Please review the latest academic & administrative updates on the portal.`;
+}
+
 export function buildAbsentStudentsSmsPayload(params: {
   absentStudents: StudentRecord[];
   schoolName: string;
@@ -190,10 +300,12 @@ export function buildAbsentStudentsSmsPayload(params: {
     });
   }
 
-  const defaultMessage =
-    lang === 'bn'
-      ? `[${schoolName}] জরুরি উপস্থিতি বার্তা: আপনার সন্তান আজ (${dateIso}) বিদ্যালয়ে অনুপস্থিত রয়েছে। অনুগ্রহ করে শ্রেণি শিক্ষকের সাথে যোগাযোগ করুন।`
-      : `[${schoolName}] Absence Alert: Your child is marked absent today (${dateIso}). Please contact the class teacher.`;
+  const defaultMessage = buildBulkSmsTemplate({
+    audience: 'absent_guardians',
+    schoolName,
+    lang,
+    dateIso,
+  });
 
   return { recipients, defaultMessage };
 }

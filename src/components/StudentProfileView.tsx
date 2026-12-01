@@ -48,6 +48,7 @@ import { b } from '../i18n/translations';
 import { TrendLineChart } from './Charts';
 import { StudentQrIdCardPanel } from './StudentQrIdCardPanel';
 import { ComprehensiveResultsView } from './ComprehensiveResultsView';
+import { StudentQrGeneratorModal } from './StudentQrGeneratorModal';
 
 export type StudentProfileSubTab =
   | 'overview'
@@ -119,6 +120,7 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
   gradingRules = DEFAULT_NCTB_GRADING_RULES,
 }) => {
   const [subTab, setSubTab] = useState<StudentProfileSubTab>(initialSubTab);
+  const [qrModalOpen, setQrModalOpen] = useState(false);
   const bmi = calculateBMI(student.heightCm, student.weightKg);
   const studentAttendanceLogs = attendanceHistory.filter((h) => h.studentId === student.id);
 
@@ -226,6 +228,15 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="open-student-qr-modal-btn"
+              onClick={() => setQrModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-900 dark:bg-blue-600 hover:bg-slate-800 dark:hover:bg-blue-700 text-white whitespace-nowrap cursor-pointer"
+            >
+              <QrCode className="w-3.5 h-3.5 shrink-0" />
+              {b('QR কোড ডাউনলোড ও প্রিন্ট', 'QR Code Modal', lang)}
+            </button>
             {onInspectStudent && (
               <button
                 type="button"
@@ -494,7 +505,7 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
               </div>
               <div className="p-4 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex items-center gap-3">
                 <QrCode className="w-14 h-14 text-slate-900 dark:text-white shrink-0" />
-                <div className="text-xs space-y-1 min-w-0">
+                <div className="text-xs space-y-1 min-w-0 flex-1">
                   <div className="font-mono font-bold text-blue-700 dark:text-blue-400 truncate">{student.permanentId}</div>
                   <div className="font-mono text-slate-500 truncate">GLC: {student.guardianLinkCode}</div>
                   <div className="font-mono text-emerald-700 dark:text-emerald-400 truncate">ACT: {student.activationCode}</div>
@@ -503,6 +514,14 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
                   )}
                 </div>
               </div>
+              <button
+                type="button"
+                onClick={() => setQrModalOpen(true)}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold cursor-pointer"
+              >
+                <QrCode className="w-3.5 h-3.5 shrink-0" />
+                {b('ডাউনলোড ও প্রিন্টযোগ্য QR কোড তৈরি করুন', 'Open Downloadable & Printable QR Modal', lang)}
+              </button>
               <div className="text-xs space-y-1.5 border-t border-slate-200 dark:border-slate-800 pt-3">
                 <div className="flex justify-between">
                   <span className="text-slate-500">{b('উচ্চতা / ওজন:', 'Height / Weight:', lang)}</span>
@@ -1037,6 +1056,14 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
           </div>,
           document.body
         )}
+
+      <StudentQrGeneratorModal
+        open={qrModalOpen}
+        onClose={() => setQrModalOpen(false)}
+        student={student}
+        school={school}
+        lang={lang}
+      />
     </div>
   );
 };

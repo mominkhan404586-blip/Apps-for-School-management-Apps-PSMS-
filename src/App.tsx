@@ -200,6 +200,7 @@ import { getSchoolTypeConfig } from './utils/schoolConfigAndAddress';
 import {
   applySchoolInfoEdit,
   executeSchoolAdminAction,
+  reconcileSchoolEntityCounts,
   type AdminManagementPayload,
   type SchoolEditPatch,
 } from './utils/schoolLifecycle';
@@ -282,6 +283,7 @@ import type { RealtimeUserAccountRecord } from './utils/realtimeDatabaseSync';
 import {
   executeClientCascadeDelete,
   recordActivityLogInFirestore,
+  removeRtdbEntityNode,
   submitApplicationToFirestore,
   subscribeFirestoreMediaAssets,
   subscribeFirestoreNotices,
@@ -497,6 +499,21 @@ export default function App() {
 
   // Domain Data State (Auto-hydrated & persisted locally + synced to Firebase)
   const initialPersistedDomain = useMemo(() => loadPersistedDomainState(), []);
+  const [deletedStudentIds, setDeletedStudentIds] = useState<string[]>(() =>
+    initialPersistedDomain?.deletedStudentIds ?? []
+  );
+  const [deletedTeacherIds, setDeletedTeacherIds] = useState<string[]>(() =>
+    initialPersistedDomain?.deletedTeacherIds ?? []
+  );
+  const deletedStudentIdsRef = useRef<Set<string>>(new Set(deletedStudentIds));
+  const deletedTeacherIdsRef = useRef<Set<string>>(new Set(deletedTeacherIds));
+  useEffect(() => {
+    deletedStudentIdsRef.current = new Set(deletedStudentIds);
+  }, [deletedStudentIds]);
+  useEffect(() => {
+    deletedTeacherIdsRef.current = new Set(deletedTeacherIds);
+  }, [deletedTeacherIds]);
+
   const [schools, setSchools] = useState<SchoolRecord[]>(() => {
     const overrides = readStoredCoverOverrides();
     const mergedSchools = mergeDomainRecordsById(INITIAL_SCHOOLS, initialPersistedDomain?.schools);
@@ -519,12 +536,18 @@ export default function App() {
     mergeDomainRecordsById(INITIAL_ADMIN_ACCOUNTS, initialPersistedDomain?.adminAccounts)
   );
   const [currentAdminId] = useState<string>('adm-1');
-  const [students, setStudents] = useState<StudentRecord[]>(() =>
-    mergeDomainRecordsById(INITIAL_STUDENTS, initialPersistedDomain?.students)
-  );
-  const [teachers, setTeachers] = useState<TeacherRecord[]>(() =>
-    mergeDomainRecordsById(INITIAL_TEACHERS, initialPersistedDomain?.teachers)
-  );
+  const [students, setStudents] = useState<StudentRecord[]>(() => {
+    const tombstoneSet = new Set(initialPersistedDomain?.deletedStudentIds ?? []);
+    return mergeDomainRecordsById(INITIAL_STUDENTS, initialPersistedDomain?.students).filter(
+      (s) => !tombstoneSet.has(s.id)
+    );
+  });
+  const [teachers, setTeachers] = useState<TeacherRecord[]>(() => {
+    const tombstoneSet = new Set(initialPersistedDomain?.deletedTeacherIds ?? []);
+    return mergeDomainRecordsById(INITIAL_TEACHERS, initialPersistedDomain?.teachers).filter(
+      (t) => !tombstoneSet.has(t.id)
+    );
+  });
   const [registeredParents, setRegisteredParents] = useState<ParentAccountRecord[]>(
     () => initialPersistedDomain?.parents ?? []
   );
@@ -550,7 +573,9 @@ export default function App() {
     INITIAL_ATTENDANCE_HISTORY
   );
   const [exams, setExams] = useState<ExamRecord[]>(INITIAL_EXAMS);
-  const [fees, setFees] = useState<FeeRecord[]>(INITIAL_FEES);
+  const [fees, setFees] = useState<FeeRecord[]>(() =>
+    mergeDomainRecordsById(INITIAL_FEES, initialPersistedDomain?.fees)
+  );
   const [notices, setNotices] = useState<NoticeItem[]>(() =>
     mergeDomainRecordsById(INITIAL_NOTICES, initialPersistedDomain?.notices)
   );
@@ -731,17 +756,24 @@ export default function App() {
   });
 
   useEffect(() => {
+    setSchools((prev) => reconcileSchoolEntityCounts(prev, students, teachers));
+  }, [students, teachers]);
+
+  useEffect(() => {
     savePersistedDomainState({
-      version: 1,
+      version: 2,
       schools,
       teachers,
       students,
       adminAccounts,
       parents: registeredParents,
       notices,
+      fees,
+      deletedStudentIds,
+      deletedTeacherIds,
       guardianProfile,
     });
-  }, [schools, teachers, students, adminAccounts, registeredParents, notices, guardianProfile]);
+  }, [schools, teachers, students, adminAccounts, registeredParents, notices, fees, deletedStudentIds, deletedTeacherIds, guardianProfile]);
 
   useEffect(() => {
     let mounted = true;
@@ -1443,10 +1475,12 @@ export default function App() {
       setTeachers((prev) => {
         const next = [...prev];
         remoteTeachers.forEach((rt) => {
+          if (deletedTeacherIdsRef.current.has(rt.teacherId)) return;
           const idx = next.findIndex((t) => t.id === rt.teacherId);
           if (idx >= 0) {
             next[idx] = {
               ...next[idx],
+              schoolId: rt.schoolId || next[idx].schoolId,
               nameBn: rt.nameBn || next[idx].nameBn,
               nameEn: rt.nameEn || next[idx].nameEn,
               designation: rt.designation || next[idx].designation,
@@ -1483,10 +1517,12 @@ export default function App() {
       setStudents((prev) => {
         const next = [...prev];
         remoteStudents.forEach((rs) => {
+          if (deletedStudentIdsRef.current.has(rs.studentId)) return;
           const idx = next.findIndex((st) => st.id === rs.studentId);
           if (idx >= 0) {
             next[idx] = {
               ...next[idx],
+              schoolId: rs.schoolId || next[idx].schoolId,
               nameBn: rs.nameBn || next[idx].nameBn,
               nameEn: rs.nameEn || next[idx].nameEn,
               className: rs.className || next[idx].className,
@@ -2367,6 +2403,16 @@ export default function App() {
         : [],
     [studentRequests, schoolAdminOwnSchool]
   );
+
+  const schoolAdminFees = useMemo(() => {
+    if (!schoolAdminOwnSchool) return [];
+    const stuIds = new Set(schoolAdminStudents.map((s) => s.id));
+    return fees.filter(
+      (f) =>
+        (f.schoolId && f.schoolId === schoolAdminOwnSchool.id) ||
+        (!f.schoolId && stuIds.has(f.studentId))
+    );
+  }, [fees, schoolAdminOwnSchool, schoolAdminStudents]);
 
   const schoolAdminAuditLogs = useMemo(
     () =>
@@ -3464,11 +3510,13 @@ export default function App() {
     }
     const prevStudents = students;
     const prevStudentRequests = studentRequests;
+    const prevDeletedIds = deletedStudentIds;
     const nextCollections = removeStudentFromCollections({
       studentId,
       students,
       studentRequests,
     });
+    setDeletedStudentIds((prev) => (prev.includes(studentId) ? prev : [...prev, studentId]));
     setStudents(nextCollections.students);
     setStudentRequests(nextCollections.studentRequests);
 
@@ -3481,6 +3529,7 @@ export default function App() {
         actorRole,
       }).then((res) => {
         if (!res.ok) {
+          setDeletedStudentIds(prevDeletedIds);
           setStudents(prevStudents);
           setStudentRequests(prevStudentRequests);
           showToast(
@@ -3573,6 +3622,9 @@ export default function App() {
       new Date().toISOString().slice(0, 10)
     );
     setStudents((prev) => prev.map((s) => (s.id === studentId ? updatedStudent : s)));
+    if (auth.currentUser?.emailVerified) {
+      void syncStudentToFirestore(updatedStudent);
+    }
     appendAuditLog({
       who: actor,
       role: actorRole,
@@ -3605,6 +3657,10 @@ export default function App() {
     const target = students.find((s) => s.id === studentId);
     const destSchool = schools.find((s) => s.id === targetSchoolId);
     if (!target || !destSchool) return;
+    if (target.schoolId === destSchool.id) {
+      showToast(b('শিক্ষার্থী ইতিমধ্যেই এই বিদ্যালয়ে রয়েছেন।', 'Student is already in this school.', lang));
+      return;
+    }
     const actor =
       actorRole === 'school_admin'
         ? `${schoolAdminOwnSchool?.headTeacher ?? 'School Admin'} (School Admin)`
@@ -3618,6 +3674,19 @@ export default function App() {
       new Date().toISOString().slice(0, 10)
     );
     setStudents((prev) => prev.map((s) => (s.id === studentId ? updatedStudent : s)));
+    setStudentRequests((prev) =>
+      prev.map((r) =>
+        r.studentId === studentId && r.status === 'pending' && r.category === 'school_transfer'
+          ? { ...r, status: 'approved' }
+          : r
+      )
+    );
+    if (auth.currentUser?.emailVerified) {
+      void syncStudentToFirestore(updatedStudent);
+      if (prevSchoolId && prevSchoolId !== destSchool.id) {
+        void removeRtdbEntityNode(`schools/${prevSchoolId}/students/${updatedStudent.id}`);
+      }
+    }
     appendAuditLog({
       who: actor,
       role: actorRole,
@@ -3744,6 +3813,12 @@ export default function App() {
     setStudents((prev) =>
       prev.map((s) => (s.id === result.updatedStudent.id ? result.updatedStudent : s))
     );
+    if (auth.currentUser?.emailVerified) {
+      void syncStudentToFirestore(result.updatedStudent);
+      if (targetStudent.schoolId && targetStudent.schoolId !== result.updatedStudent.schoolId) {
+        void removeRtdbEntityNode(`schools/${targetStudent.schoolId}/students/${result.updatedStudent.id}`);
+      }
+    }
 
     appendAuditLog({
       who: actor,
@@ -4177,11 +4252,16 @@ export default function App() {
 
   const handleTeacherWorkflowAction = (
     teacherId: string,
-    payload: TeacherWorkflowActionPayload
+    payload: TeacherWorkflowActionPayload,
+    actorRole: 'central_admin' | 'school_admin' = 'central_admin'
   ) => {
-    const actor = `${CENTRAL_ADMIN_CREDENTIALS.displayNameBn} (Central Admin)`;
+    const actor =
+      actorRole === 'school_admin'
+        ? `${schoolAdminOwnSchool?.headTeacher ?? 'School Admin'} (School Admin)`
+        : `${CENTRAL_ADMIN_CREDENTIALS.displayNameBn} (Central Admin)`;
     const existing = teachers.find((t) => t.id === teacherId);
     if (!existing) return;
+    const prevSchoolId = existing.schoolId;
     const todayIso = new Date().toISOString().slice(0, 10);
     const { updatedTeacher, fromValue, toValue, categoryMeta } = applyTeacherWorkflowAction(
       existing,
@@ -4191,6 +4271,69 @@ export default function App() {
     );
 
     setTeachers((prev) => prev.map((t) => (t.id === teacherId ? updatedTeacher : t)));
+
+    if (prevSchoolId !== updatedTeacher.schoolId) {
+      setTeacherSchoolAssignments((prev) => {
+        const updatedAssignments = prev.map((a) =>
+          a.teacherId === teacherId && a.schoolId === prevSchoolId
+            ? {
+                ...a,
+                schoolId: updatedTeacher.schoolId,
+                schoolNameBn: updatedTeacher.schoolNameBn,
+                approvalStatus: 'approved' as const,
+                employmentStatus: 'Active' as const,
+                approvedAt: todayIso,
+                approvedBy: actor,
+              }
+            : a
+        );
+        const hasTarget = updatedAssignments.some(
+          (a) => a.teacherId === teacherId && a.schoolId === updatedTeacher.schoolId
+        );
+        if (!hasTarget) {
+          updatedAssignments.unshift({
+            id: `TSA-${Date.now().toString().slice(-5)}`,
+            teacherId: updatedTeacher.id,
+            teacherCode: updatedTeacher.teacherCode,
+            schoolId: updatedTeacher.schoolId,
+            schoolNameBn: updatedTeacher.schoolNameBn,
+            designation: updatedTeacher.designation,
+            joiningDate: todayIso,
+            department: updatedTeacher.subjects[0] || 'General',
+            assignedClasses: updatedTeacher.assignedClasses,
+            assignedSubjects: updatedTeacher.subjects,
+            sections: ['A'],
+            room: '101',
+            employmentStatus: 'Active',
+            approvalStatus: 'approved',
+            appliedAt: todayIso,
+            approvedAt: todayIso,
+            approvedBy: actor,
+            permissions: {
+              addStudent: true,
+              createNotice: true,
+              generateDocs: true,
+              takeAttendance: true,
+            },
+          });
+        }
+        return updatedAssignments;
+      });
+      setRoutineSlots((prev) =>
+        prev.map((slot) =>
+          slot.teacherId === teacherId && (!slot.schoolId || slot.schoolId === prevSchoolId)
+            ? { ...slot, teacherId: '', teacherName: `${slot.teacherName} (Transferred)` }
+            : slot
+        )
+      );
+    }
+
+    if (auth.currentUser?.emailVerified) {
+      void syncTeacherToFirestore(updatedTeacher);
+      if (prevSchoolId && prevSchoolId !== updatedTeacher.schoolId) {
+        void removeRtdbEntityNode(`schools/${prevSchoolId}/teachers/${updatedTeacher.id}`);
+      }
+    }
 
     // Sync Head Teacher / School Admin name if school_admin_role_change was executed
     if (payload.category === 'school_admin_role_change') {
@@ -4203,7 +4346,7 @@ export default function App() {
 
     appendAuditLog({
       who: actor,
-      role: 'central_admin',
+      role: actorRole,
       what: categoryMeta.labelBn,
       targetName: `${updatedTeacher.nameBn} (${updatedTeacher.teacherCode})`,
       schoolId: updatedTeacher.schoolId,
@@ -4221,9 +4364,38 @@ export default function App() {
       `${updatedTeacher.nameBn}-এর জন্য "${categoryMeta.labelBn}" অনুমোদিত ও কার্যকর হয়েছে। (${payload.reason})`,
       `"${categoryMeta.labelEn}" applied for ${updatedTeacher.nameEn}. (${payload.reason})`,
       updatedTeacher.status === 'active' ? 'success' : 'warning',
-      existing.schoolId
+      prevSchoolId
     );
     showToast(b(`${categoryMeta.labelBn} সম্পন্ন হয়েছে।`, `${categoryMeta.labelEn} applied.`, lang));
+  };
+
+  const handleTransferTeacher = (
+    teacherId: string,
+    targetSchoolId: string,
+    reason: string,
+    actorRole: 'central_admin' | 'school_admin' = role === 'school_admin' ? 'school_admin' : 'central_admin'
+  ) => {
+    const existing = teachers.find((t) => t.id === teacherId);
+    const destSchool = schools.find((s) => s.id === targetSchoolId);
+    if (!existing || !destSchool) return;
+    if (actorRole === 'school_admin' && schoolAdminOwnSchool && existing.schoolId !== schoolAdminOwnSchool.id) {
+      showToast(b('অন্য বিদ্যালয়ের শিক্ষক বদলি করা যাবে না।', 'Cannot transfer teacher from another school.', lang));
+      return;
+    }
+    if (existing.schoolId === destSchool.id) {
+      showToast(b('শিক্ষক ইতিমধ্যেই এই বিদ্যালয়ে কর্মরত আছেন।', 'Teacher is already assigned to this school.', lang));
+      return;
+    }
+    handleTeacherWorkflowAction(
+      teacherId,
+      {
+        category: 'transfer_approval',
+        targetSchoolId: destSchool.id,
+        targetSchoolNameBn: destSchool.nameBn,
+        reason: reason.trim() || b('প্রশাসনিক বদলি', 'Administrative Transfer', lang),
+      },
+      actorRole
+    );
   };
 
   const handleUpdateTeacherStatus = (
@@ -4331,6 +4503,8 @@ export default function App() {
     const prevRequests = teacherRequests;
     const prevSchoolAssignments = teacherSchoolAssignments;
     const prevAssignments = teacherAssignments;
+    const prevRoutineSlots = routineSlots;
+    const prevDeletedTeacherIds = deletedTeacherIds;
     const next = removeTeacherFromCollections({
       teacherId,
       teachers,
@@ -4338,10 +4512,18 @@ export default function App() {
       teacherSchoolAssignments,
       teacherAssignments,
     });
+    setDeletedTeacherIds((prev) => (prev.includes(teacherId) ? prev : [...prev, teacherId]));
     setTeachers(next.teachers);
     setTeacherRequests(next.teacherRequests);
     setTeacherSchoolAssignments(next.teacherSchoolAssignments);
     setTeacherAssignments(next.teacherAssignments);
+    setRoutineSlots((prev) =>
+      prev.map((slot) =>
+        slot.teacherId === teacherId
+          ? { ...slot, teacherId: '', teacherName: `${slot.teacherName} (Removed)` }
+          : slot
+      )
+    );
 
     if (auth.currentUser?.emailVerified) {
       void executeClientCascadeDelete({
@@ -4352,10 +4534,12 @@ export default function App() {
         actorRole,
       }).then((res) => {
         if (!res.ok) {
+          setDeletedTeacherIds(prevDeletedTeacherIds);
           setTeachers(prevTeachers);
           setTeacherRequests(prevRequests);
           setTeacherSchoolAssignments(prevSchoolAssignments);
           setTeacherAssignments(prevAssignments);
+          setRoutineSlots(prevRoutineSlots);
           showToast(
             b(
               `ক্লাউড থেকে শিক্ষক ডিলিট ব্যর্থ হয়েছে: ${res.errorMessage ?? 'Unknown error'}`,
@@ -4486,6 +4670,12 @@ export default function App() {
     }
 
     setTeachers((prev) => prev.map((t) => (t.id === updatedTeacher.id ? updatedTeacher : t)));
+    if (auth.currentUser?.emailVerified) {
+      void syncTeacherToFirestore(updatedTeacher);
+      if (targetTeacher.schoolId && targetTeacher.schoolId !== updatedTeacher.schoolId) {
+        void removeRtdbEntityNode(`schools/${targetTeacher.schoolId}/teachers/${updatedTeacher.id}`);
+      }
+    }
 
     appendAuditLog({
       who: actor,
@@ -6027,6 +6217,17 @@ export default function App() {
     showToast(b(`ফি আদায় সম্পন্ন (${method} · Ref: ${ref})`, `Fee collected via ${method}`, lang));
   };
 
+  const handleAddFeeRecord = (fee: FeeRecord) => {
+    setFees((prev) => [fee, ...prev]);
+    showToast(
+      b(
+        `${fee.studentName}-এর নতুন ফি রেকর্ড যুক্ত হয়েছে।`,
+        `Fee record created for ${fee.studentName}.`,
+        lang
+      )
+    );
+  };
+
   // Parent Handlers
   const handleLinkChildByCode = (schoolCode: string, studentIdOrGlc: string): string | null => {
     if (activeParentRecord) {
@@ -7554,7 +7755,7 @@ export default function App() {
               routineSlots={schoolAdminRoutineSlots}
               kioskScans={kioskScans}
               exams={schoolAdminExams}
-              fees={fees}
+              fees={schoolAdminFees}
               notices={notices}
               notifications={notifications}
               auditLogs={schoolAdminAuditLogs}
@@ -7590,6 +7791,7 @@ export default function App() {
               onToggleExamStatus={handleToggleExamStatus}
               onUpdateExamMark={handleUpdateExamMark}
               onCollectFee={handleCollectFee}
+              onAddFeeRecord={handleAddFeeRecord}
               onAddNotice={(n) => {
                 setNotices((prev) => [n, ...prev]);
                 if (auth.currentUser?.emailVerified) {
@@ -7605,6 +7807,9 @@ export default function App() {
               }
               onUpdateTeacherStatus={(teacherId, status, reason) =>
                 handleUpdateTeacherStatus(teacherId, status, reason, 'school_admin')
+              }
+              onTransferTeacher={(teacherId, targetSchoolId, reason) =>
+                handleTransferTeacher(teacherId, targetSchoolId, reason, 'school_admin')
               }
               onDeleteTeacher={(teacherId, reason) =>
                 handleDeleteTeacher(teacherId, reason, 'school_admin')

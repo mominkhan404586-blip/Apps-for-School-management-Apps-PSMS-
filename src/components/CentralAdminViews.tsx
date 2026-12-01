@@ -25,6 +25,7 @@ import {
   Ban,
   Download,
   ArrowRight,
+  ArrowRightLeft,
   KeyRound,
   Edit3,
   Bell,
@@ -2244,7 +2245,7 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
             </span>
           </div>
 
-          <div className="overflow-x-auto min-h-[280px]">
+          <div className={`overflow-x-auto min-h-[280px] ${openMoreTeacherId ? 'pb-48' : ''}`}>
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 text-slate-500">
@@ -2345,6 +2346,51 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
                               >
                                 <Bell className="w-3.5 h-3.5 text-sky-700 dark:text-sky-400 shrink-0" />
                                 <span>{b('নোটিশ', 'Notice', lang)}</span>
+                              </button>
+                            )}
+                            {can('teacher:transfer') && (
+                              <button
+                                type="button"
+                                data-testid={`central-teacher-transfer-btn-${t.id}`}
+                                aria-label={`Transfer ${t.teacherCode}`}
+                                onClick={() => setWorkflowTeacherState({ teacher: t, category: 'transfer_approval' })}
+                                title={b('বদলি / বিদ্যালয় পরিবর্তন', 'Transfer School', lang)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/30 font-semibold cursor-pointer"
+                              >
+                                <ArrowRightLeft className="w-3.5 h-3.5 shrink-0" />
+                                <span>{b('বদলি', 'Transfer', lang)}</span>
+                              </button>
+                            )}
+                            {can('teacher:delete_archive') && (
+                              <button
+                                type="button"
+                                data-testid={`central-teacher-delete-btn-${t.id}`}
+                                aria-label={`Delete ${t.teacherCode}`}
+                                onClick={() => {
+                                  onOpenConfirm({
+                                    title: b('শিক্ষক স্থায়ীভাবে ডিলিট করুন', 'Delete Teacher Permanently', lang),
+                                    message: b(
+                                      `"${t.nameBn}" (${t.teacherCode})-কে তালিকা থেকে স্থায়ীভাবে ডিলিট করতে চান? এই কাজটি আর ফিরিয়ে আনা যাবে না।`,
+                                      `Permanently delete "${t.nameEn}"? This removes the teacher and their assignments.`,
+                                      lang
+                                    ),
+                                    confirmLabel: b('ডিলিট করুন', 'Delete', lang),
+                                    danger: true,
+                                    requireReason: true,
+                                    onConfirm: (reason) => {
+                                      if (onDeleteTeacher) {
+                                        onDeleteTeacher(t.id, reason);
+                                      } else {
+                                        onUpdateTeacherStatus(t.id, 'archived', reason);
+                                      }
+                                    },
+                                  });
+                                }}
+                                title={b('শিক্ষক ডিলিট করুন', 'Delete Teacher', lang)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-red-200 dark:border-red-800 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 font-semibold cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                                <span>{b('ডিলিট', 'Delete', lang)}</span>
                               </button>
                             )}
                             <div className="relative">

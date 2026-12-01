@@ -778,6 +778,7 @@ export interface FeeRecord {
   method: 'Cash' | 'bKash' | 'Nagad' | 'Bank' | 'Unpaid';
   transactionRef: string;
   paidDate: string;
+  schoolId?: string;
 }
 
 export type NoticeTypeCategory = 'central' | 'school' | 'teacher' | 'student' | 'emergency';

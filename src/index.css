@@ -129,5 +129,22 @@
     display: block !important;
     width: 100% !important;
   }
+  body.printing-student-qr-modal {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    margin: 0 !important;
+    padding: 12mm !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  body.printing-student-qr-modal #root {
+    display: none !important;
+  }
+  body.printing-student-qr-modal .student-qr-modal-print-portal {
+    display: flex !important;
+    justify-content: center !important;
+    align-items: flex-start !important;
+    width: 100% !important;
+  }
 }
 

@@ -204,7 +204,7 @@ test('Bengali academic year formats match 2026 registry subjects and locks, and 
     weeklyPeriods: 2,
     fullMarks: 60,
     passMarks: 20,
-    type: 'Optional',
+    type: 'Co-Curricular',
     actorName: 'Head Teacher',
     lockConfigs: [],
   });
@@ -233,7 +233,7 @@ test('Bengali academic year formats match 2026 registry subjects and locks, and 
     weeklyPeriods: 2,
     fullMarks: 50,
     passMarks: 17,
-    type: 'Optional',
+    type: 'Co-Curricular',
     actorName: 'Head Teacher',
     lockConfigs: [],
   });
@@ -251,7 +251,7 @@ test('Bengali academic year formats match 2026 registry subjects and locks, and 
     weeklyPeriods: 1,
     fullMarks: 50,
     passMarks: 17,
-    type: 'Optional',
+    type: 'Co-Curricular',
     actorName: 'Head Teacher',
     lockConfigs: [{ schoolId, academicYear: '২০২৬ শিক্ষাবর্ষ', yearLocked: true, lockedClasses: [] }],
   });

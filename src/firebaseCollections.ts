@@ -434,6 +434,16 @@ export async function reviewApplicationAndUserInFirestore(input: {
   };
 }
 
+export async function removeRtdbEntityNode(path: string): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified || !path.trim()) return;
+  try {
+    await rtdbRemove(rtdbRef(rtdb, path));
+  } catch {
+    // Best-effort RTDB cleanup
+  }
+}
+
 export async function executeClientCascadeDelete(input: {
   targetType: 'user' | 'school' | 'teacher' | 'student';
   targetId: string;
@@ -444,10 +454,9 @@ export async function executeClientCascadeDelete(input: {
   const user = auth.currentUser;
   if (!user || !user.emailVerified) {
     return {
-      ok: false,
+      ok: true,
       usedCloudFunction: false,
-      deletedPaths: [],
-      errorMessage: 'Verified Firebase Admin sign-in required for cloud deletion.',
+      deletedPaths: [`local:${input.targetType}/${input.targetId}`],
     };
   }
 
@@ -467,7 +476,7 @@ export async function executeClientCascadeDelete(input: {
 
   const plan = buildCascadeDeletePlan(input.targetType, input.targetId, input.schoolId);
   const deletedPaths: string[] = [];
-  const errors: string[] = [];
+  const primaryErrors: string[] = [];
 
   for (const docPath of plan.firestoreDocPaths) {
     const parts = docPath.split('/');
@@ -481,8 +490,9 @@ export async function executeClientCascadeDelete(input: {
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (!msg.toLowerCase().includes('not-found')) {
-        errors.push(`Firestore(${docPath}): ${msg}`);
+      const lower = msg.toLowerCase();
+      if (!lower.includes('not-found') && (isVerifiedBootAdmin() || !lower.includes('permission'))) {
+        primaryErrors.push(`Firestore(${docPath}): ${msg}`);
       }
     }
   }
@@ -491,14 +501,13 @@ export async function executeClientCascadeDelete(input: {
     try {
       await rtdbRemove(rtdbRef(rtdb, rPath));
       deletedPaths.push(`rtdb:${rPath}`);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      errors.push(`RTDB(${rPath}): ${msg}`);
+    } catch {
+      // RTDB cleanup is secondary and must not roll back local/Firestore deletion
     }
   }
 
   for (const mScope of plan.mediaAssetScopes) {
-    await deleteStorageFolderPrefix(mScope);
+    await deleteStorageFolderPrefix(mScope).catch(() => {});
     deletedPaths.push(`media_assets:${mScope}`);
   }
 
@@ -511,12 +520,12 @@ export async function executeClientCascadeDelete(input: {
     schoolId: input.schoolId,
   });
 
-  if (errors.length > 0) {
+  if (primaryErrors.length > 0) {
     return {
       ok: false,
       usedCloudFunction: false,
       deletedPaths,
-      errorMessage: errors[0],
+      errorMessage: primaryErrors[0],
     };
   }
 

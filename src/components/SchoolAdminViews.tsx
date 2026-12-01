@@ -32,6 +32,8 @@ import {
   Search,
   ShieldAlert,
   Trash2,
+  ArrowRightLeft,
+  MessageSquare,
 } from 'lucide-react';
 import type {
   AcademicCalendarEvent,
@@ -145,6 +147,9 @@ import { StudentAttendanceQr } from './StudentAttendanceQr';
 import { createEmptySchoolSetupConfig } from '../utils/centralSubjectAndStructureEngine';
 import { AttendanceTrendsD3Chart } from './AttendanceTrendsD3Chart';
 import { AttendanceAndFeesExportBar } from './AttendanceAndFeesExportBar';
+import { FeeAnalyticsDashboard } from './FeeAnalyticsDashboard';
+import { BulkSmsModal } from './BulkSmsModal';
+import type { BulkSmsAudienceFilter } from '../utils/bulkSmsEngine';
 
 interface SchoolAdminViewsProps {
   activeTab: string;
@@ -184,10 +189,12 @@ interface SchoolAdminViewsProps {
   onToggleExamStatus: (examId: string, status: ExamRecord['status'], reason: string) => void;
   onUpdateExamMark: (examId: string, studentId: string, subjectEn: string, written: number, mcq?: number) => void;
   onCollectFee: (feeId: string, method: FeeRecord['method'], ref: string) => void;
+  onAddFeeRecord?: (fee: FeeRecord) => void;
   onAddNotice: (notice: NoticeItem) => void;
   onPromoteAllEligible: () => void;
   onApproveTeacher: (teacherId: string) => void;
   onUpdateTeacherStatus?: (teacherId: string, status: TeacherStatus, reason: string) => void;
+  onTransferTeacher?: (teacherId: string, targetSchoolId: string, reason: string) => void;
   onDeleteTeacher?: (teacherId: string, reason: string) => void;
   onRequestReactivation: (schoolId: string, note: string) => void;
   hasPermission?: (key: PermissionKey) => boolean;
@@ -407,10 +414,12 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
   onToggleExamStatus,
   onUpdateExamMark,
   onCollectFee,
+  onAddFeeRecord,
   onAddNotice,
   onPromoteAllEligible,
   onApproveTeacher,
   onUpdateTeacherStatus,
+  onTransferTeacher,
   onDeleteTeacher,
   onRequestReactivation,
   hasPermission,
@@ -520,10 +529,27 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
 }) => {
   const [classFilter, setClassFilter] = useState('all');
   const [payMethod, setPayMethod] = useState<FeeRecord['method']>('bKash');
+  const [showAddFeeForm, setShowAddFeeForm] = useState(false);
+  const [feeStudentId, setFeeStudentId] = useState('');
+  const [feeCategoryBn, setFeeCategoryBn] = useState('মাসিক বেতন');
+  const [feeMonth, setFeeMonth] = useState(() => new Date().toISOString().slice(0, 7));
+  const [feeTotalAmount, setFeeTotalAmount] = useState('1200');
+  const [feePaidAmount, setFeePaidAmount] = useState('0');
   const [teacherStatusFilter, setTeacherStatusFilter] = useState<'ALL' | 'active' | 'pending' | 'suspended' | 'deactivated'>('ALL');
   const [teacherSearch, setTeacherSearch] = useState('');
   const [selectedResultExamId, setSelectedResultExamId] = useState<string>('');
   const [, setRtdbRefreshNonce] = useState(0);
+  const [bulkSmsModalState, setBulkSmsModalState] = useState<{
+    open: boolean;
+    audience: BulkSmsAudienceFilter;
+    classFilter: string;
+  }>({ open: false, audience: 'pending_fees', classFilter: 'all' });
+  const [transferTeacherModal, setTransferTeacherModal] = useState<{
+    teacher: TeacherRecord;
+    targetSchoolId: string;
+    reason: string;
+    error?: string;
+  } | null>(null);
 
   const safeSchoolType = ownSchool?.schoolType ?? 'PRIMARY';
   const safeApprovedClasses = ownSchool?.approvedClasses ?? [];
@@ -534,6 +560,33 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
       : typeConfig.defaultClasses;
   const effectiveClassFilter = classFilter === 'all' || allowedClasses.includes(classFilter) ? classFilter : 'all';
   const filteredStudents = filterStudents(students, searchQuery, effectiveClassFilter);
+
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const currentSchoolId = ownSchool?.id ?? '';
+  const todayAbsentStudentIds = React.useMemo(() => {
+    if (!currentSchoolId) return [];
+    const latestStatusByStudent = new Map<string, string>();
+    for (const entry of attendanceHistory) {
+      if (entry.schoolId && entry.schoolId !== currentSchoolId) continue;
+      if (entry.dateIso === todayIso && !latestStatusByStudent.has(entry.studentId)) {
+        latestStatusByStudent.set(entry.studentId, entry.status);
+      }
+    }
+    const absentToday = Array.from(latestStatusByStudent.entries())
+      .filter(([, st]) => st === 'absent')
+      .map(([id]) => id);
+    if (absentToday.length > 0) return absentToday;
+    const latestOverall = new Map<string, string>();
+    for (const entry of attendanceHistory) {
+      if (entry.schoolId && entry.schoolId !== currentSchoolId) continue;
+      if (!latestOverall.has(entry.studentId)) {
+        latestOverall.set(entry.studentId, entry.status);
+      }
+    }
+    return Array.from(latestOverall.entries())
+      .filter(([, st]) => st === 'absent')
+      .map(([id]) => id);
+  }, [attendanceHistory, currentSchoolId, todayIso]);
 
   useSyncEffect({
     syncTick: rtdbSyncTick,
@@ -573,6 +626,136 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
       </div>
     );
   }
+
+  const sharedModals = (
+    <>
+      <BulkSmsModal
+        open={bulkSmsModalState.open}
+        onClose={() => setBulkSmsModalState((prev) => ({ ...prev, open: false }))}
+        lang={lang}
+        role="school_admin"
+        actorName={ownSchool.headTeacher}
+        school={ownSchool}
+        students={students}
+        teachers={teachers}
+        fees={fees}
+        absentStudentIds={todayAbsentStudentIds}
+        initialAudience={bulkSmsModalState.audience}
+        initialClassFilter={bulkSmsModalState.classFilter}
+      />
+      {transferTeacherModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setTransferTeacherModal(null);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            data-testid="school-teacher-transfer-modal"
+            className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4 shadow-2xl text-xs"
+          >
+            <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <ArrowRightLeft className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+              {b('শিক্ষক বদলি / বিদ্যালয় পরিবর্তন', 'Transfer Teacher to Another School', lang)}
+            </h3>
+            <p className="text-slate-600 dark:text-slate-300">
+              {transferTeacherModal.teacher.nameBn} ({transferTeacherModal.teacher.teacherCode}) — {b('বর্তমান বিদ্যালয়:', 'Current:', lang)} {ownSchool.nameBn}
+            </p>
+            {allSchools.filter((s) => s.id !== ownSchool.id).length === 0 ? (
+              <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300">
+                {b(
+                  'বদলি করার জন্য সিস্টেমে অন্য কোনো বিদ্যালয় নিবন্ধিত নেই। প্রথমে নতুন আরেকটি বিদ্যালয় যুক্ত করুন।',
+                  'No other destination school is registered yet. Register another school first.',
+                  lang
+                )}
+              </div>
+            ) : (
+              <>
+                <div className="space-y-1.5">
+                  <label className="block font-semibold text-slate-700 dark:text-slate-200">
+                    {b('গন্তব্য বিদ্যালয় নির্বাচন করুন', 'Destination School', lang)}
+                  </label>
+                  <select
+                    data-testid="teacher-transfer-target-select"
+                    value={transferTeacherModal.targetSchoolId}
+                    onChange={(e) =>
+                      setTransferTeacherModal((prev) =>
+                        prev ? { ...prev, targetSchoolId: e.target.value, error: undefined } : prev
+                      )
+                    }
+                    className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white"
+                  >
+                    <option value="">{b('-- বিদ্যালয় বাছাই করুন --', '-- Select School --', lang)}</option>
+                    {allSchools
+                      .filter((s) => s.id !== ownSchool.id)
+                      .map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.nameBn} ({s.code})
+                        </option>
+                      ))}
+                  </select>
+                </div>
+                <div className="space-y-1.5">
+                  <label className="block font-semibold text-slate-700 dark:text-slate-200">
+                    {b('বদলির কারণ / আদেশ নং', 'Transfer Reason / Order Note', lang)}
+                  </label>
+                  <input
+                    type="text"
+                    data-testid="teacher-transfer-reason-input"
+                    value={transferTeacherModal.reason}
+                    onChange={(e) =>
+                      setTransferTeacherModal((prev) =>
+                        prev ? { ...prev, reason: e.target.value, error: undefined } : prev
+                      )
+                    }
+                    placeholder={b('যেমন: জেলা শিক্ষা অফিসের বদলি আদেশ...', 'e.g. District education office transfer order...', lang)}
+                    className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white"
+                  />
+                </div>
+              </>
+            )}
+            {transferTeacherModal.error && (
+              <div className="text-red-600 dark:text-red-400 font-semibold">{transferTeacherModal.error}</div>
+            )}
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setTransferTeacherModal(null)}
+                className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 font-semibold cursor-pointer"
+              >
+                {b('বাতিল', 'Cancel', lang)}
+              </button>
+              {allSchools.filter((s) => s.id !== ownSchool.id).length > 0 && (
+                <button
+                  type="button"
+                  data-testid="teacher-transfer-confirm-btn"
+                  onClick={() => {
+                    if (!transferTeacherModal.targetSchoolId) {
+                      setTransferTeacherModal((prev) =>
+                        prev ? { ...prev, error: b('গন্তব্য বিদ্যালয় নির্বাচন করুন।', 'Select a destination school.', lang) } : prev
+                      );
+                      return;
+                    }
+                    const reason =
+                      transferTeacherModal.reason.trim() ||
+                      b('প্রশাসনিক বদলি আদেশ', 'Administrative transfer order', lang);
+                    const { teacher, targetSchoolId } = transferTeacherModal;
+                    setTransferTeacherModal(null);
+                    onTransferTeacher?.(teacher.id, targetSchoolId, reason);
+                  }}
+                  className="px-4 py-2 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white font-semibold cursor-pointer"
+                >
+                  {b('বদলি সম্পন্ন করুন', 'Confirm Transfer', lang)}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
 
   const classDistributionData = allowedClasses.slice(0, 6).map((cls) => {
     const actualCount = students.filter((s) => s.className === cls).length;
@@ -780,8 +963,8 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
           canEditCover={true}
           onOpenCoverGallery={onOpenCoverGallery}
           onOpenCustomBannerCrop={onOpenBannerCrop}
-          subtitleBn={`প্রধান শিক্ষক ড্যাশবোর্ড · ${ownSchool.headTeacher} · School ID: ${ownSchool.schoolPublicId ?? ownSchool.code}`}
-          subtitleEn={`Head Teacher / School Admin Portal · ${ownSchool.headTeacher} · ID: ${ownSchool.schoolPublicId ?? ownSchool.code}`}
+          subtitleBn={`প্রধান শিক্ষক ড্যাশবোর্ড · ${ownSchool.headTeacher || 'প্রধান শিক্ষক'} · School ID: ${ownSchool.schoolPublicId ?? ownSchool.code ?? ownSchool.id}`}
+          subtitleEn={`Head Teacher / School Admin Portal · ${ownSchool.headTeacher || 'Head Teacher'} · ID: ${ownSchool.schoolPublicId ?? ownSchool.code ?? ownSchool.id}`}
           rightSlot={
             <div className="flex flex-wrap items-center gap-2">
               <button
@@ -906,7 +1089,7 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
             {
               title: b('মোট শিক্ষার্থী', 'Total Students', lang),
               value: students.length.toString(),
-              growth: `${students.filter((s) => s.status === 'active').length} ${b('সক্রিয় প্রোফাইল', 'active profiles', lang)}`,
+              growth: `${students.filter((s) => s.status === 'active').length} ${b('সক্রিয়', 'active', lang)} · ${students.filter((s) => s.status === 'pending' || s.status === 'under_review').length} ${b('অপেক্ষমাণ', 'pending', lang)}`,
               tab: 'students',
               icon: GraduationCap,
               badge: 'bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-400',
@@ -914,7 +1097,7 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
             {
               title: b('মোট শিক্ষক', 'Total Teachers', lang),
               value: teachers.length.toString(),
-              growth: `${teachers.filter((t) => t.status === 'active').length} ${b('নিবন্ধিত শিক্ষক', 'active teachers', lang)}`,
+              growth: `${teachers.filter((t) => t.status === 'active').length} ${b('সক্রিয়', 'active', lang)} · ${teachers.filter((t) => t.status === 'pending' || t.status === 'under_review').length} ${b('অপেক্ষমাণ', 'pending', lang)}`,
               tab: 'teachers',
               icon: Users,
               badge: 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-400',
@@ -1612,14 +1795,31 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
             students={students}
             attendanceHistory={attendanceHistory}
           />
-          <button
-            type="button"
-            onClick={() => window.print()}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer no-print"
-          >
-            <Printer className="w-3.5 h-3.5" />
-            {tr('print', lang)}
-          </button>
+          <div className="flex flex-wrap items-center gap-2 no-print">
+            <button
+              type="button"
+              data-testid="open-absent-bulk-sms-modal-btn"
+              onClick={() =>
+                setBulkSmsModalState({
+                  open: true,
+                  audience: 'absent_guardians',
+                  classFilter: 'all',
+                })
+              }
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg bg-amber-600 hover:bg-amber-700 text-white cursor-pointer"
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+              {b('অনুপস্থিত অভিভাবক SMS', 'Bulk Absent SMS', lang)}
+            </button>
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              {tr('print', lang)}
+            </button>
+          </div>
         </div>
         <AttendanceTrendsD3Chart
           lang={lang}
@@ -1656,6 +1856,7 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
           onManualAttendanceMark={onManualAttendanceMark ?? (() => {})}
           onNotifyAllAbsentGuardians={onNotifyAllAbsentGuardians ?? (() => {})}
         />
+        {sharedModals}
       </div>
     );
   }
@@ -1926,6 +2127,32 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
             {b('আর্থিক ও ফি ব্যবস্থাপনা (Fee Ledger)', 'Fee & Financial Management', lang)}
           </h1>
           <div className="flex flex-wrap items-center gap-3 text-xs">
+            {onAddFeeRecord && (
+              <button
+                type="button"
+                data-testid="open-add-fee-form-btn"
+                onClick={() => setShowAddFeeForm((v) => !v)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                {b('নতুন ফি যোগ করুন', 'Add Fee Record', lang)}
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid="open-finance-bulk-sms-modal-btn"
+              onClick={() =>
+                setBulkSmsModalState({
+                  open: true,
+                  audience: 'pending_fees',
+                  classFilter: 'all',
+                })
+              }
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold cursor-pointer"
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+              {b('বকেয়া SMS পাঠান', 'Bulk Fee SMS', lang)}
+            </button>
             <AttendanceAndFeesExportBar
               mode="fees"
               lang={lang}
@@ -1948,6 +2175,137 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
             </div>
           </div>
         </div>
+
+        {showAddFeeForm && onAddFeeRecord && (
+          <form
+            data-testid="add-fee-record-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const targetStudent =
+                students.find((s) => s.id === feeStudentId) ??
+                students.find((s) => s.status !== 'deactivated');
+              if (!targetStudent) return;
+              const total = Math.max(1, Number(feeTotalAmount) || 0);
+              const paid = Math.min(total, Math.max(0, Number(feePaidAmount) || 0));
+              const isPaid = paid >= total;
+              const suffix = Date.now().toString().slice(-6);
+              onAddFeeRecord({
+                id: `fee-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                schoolId: ownSchool.id,
+                studentId: targetStudent.id,
+                studentName: lang === 'bn' ? targetStudent.nameBn : targetStudent.nameEn,
+                className: targetStudent.className,
+                categoryBn: feeCategoryBn.trim() || 'মাসিক বেতন',
+                categoryEn: feeCategoryBn.trim() || 'Tuition Fee',
+                month: feeMonth || new Date().toISOString().slice(0, 7),
+                totalAmount: total,
+                paidAmount: paid,
+                paidDate: paid > 0 ? new Date().toISOString().slice(0, 10) : '',
+                method: payMethod,
+                receiptNo: `${isPaid ? 'RCP' : 'DUE'}-${suffix}`,
+                transactionRef: `TXN-${suffix}`,
+              });
+              setShowAddFeeForm(false);
+            }}
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 text-xs items-end"
+          >
+            <div>
+              <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                {b('শিক্ষার্থী', 'Student', lang)}
+              </label>
+              <select
+                data-testid="add-fee-student-select"
+                value={feeStudentId || students.find((s) => s.status !== 'deactivated')?.id || ''}
+                onChange={(e) => setFeeStudentId(e.target.value)}
+                className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+              >
+                {students
+                  .filter((s) => s.status !== 'deactivated')
+                  .map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.nameBn} ({s.className})
+                    </option>
+                  ))}
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                {b('ফি খাত', 'Category', lang)}
+              </label>
+              <input
+                type="text"
+                value={feeCategoryBn}
+                onChange={(e) => setFeeCategoryBn(e.target.value)}
+                className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                {b('মাস (YYYY-MM)', 'Month', lang)}
+              </label>
+              <input
+                type="month"
+                value={feeMonth}
+                onChange={(e) => setFeeMonth(e.target.value)}
+                className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                {b('ধার্য টাকা (৳)', 'Assessed (৳)', lang)}
+              </label>
+              <input
+                type="number"
+                min={1}
+                value={feeTotalAmount}
+                onChange={(e) => setFeeTotalAmount(e.target.value)}
+                className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                {b('পরিশোধিত (৳)', 'Paid (৳)', lang)}
+              </label>
+              <input
+                type="number"
+                min={0}
+                value={feePaidAmount}
+                onChange={(e) => setFeePaidAmount(e.target.value)}
+                className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+              />
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="submit"
+                data-testid="add-fee-submit-btn"
+                disabled={students.filter((s) => s.status !== 'deactivated').length === 0}
+                className="flex-1 h-9 px-3 rounded-lg bg-blue-700 hover:bg-blue-800 disabled:opacity-45 text-white font-semibold cursor-pointer"
+              >
+                {b('সংরক্ষণ', 'Save Fee', lang)}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowAddFeeForm(false)}
+                className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 font-semibold cursor-pointer"
+              >
+                {b('বাতিল', 'Cancel', lang)}
+              </button>
+            </div>
+          </form>
+        )}
+
+        <FeeAnalyticsDashboard
+          lang={lang}
+          fees={fees}
+          students={students}
+          onOpenPendingFeesSms={(cls) =>
+            setBulkSmsModalState({
+              open: true,
+              audience: 'pending_fees',
+              classFilter: cls || 'all',
+            })
+          }
+        />
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
@@ -2016,6 +2374,7 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
             </table>
           </div>
         </div>
+        {sharedModals}
       </div>
     );
   }
@@ -2416,8 +2775,26 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
                     <Ban className="w-3.5 h-3.5" />
                     {b('নিষেধাজ্ঞা / বাতিল', 'Ban / Cancel', lang)}
                   </button>
+                  {onTransferTeacher && (
+                    <button
+                      type="button"
+                      data-testid={`school-teacher-transfer-btn-${t.id}`}
+                      onClick={() =>
+                        setTransferTeacherModal({
+                          teacher: t,
+                          targetSchoolId: allSchools.find((s) => s.id !== ownSchool.id)?.id ?? '',
+                          reason: '',
+                        })
+                      }
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/30 cursor-pointer"
+                    >
+                      <ArrowRightLeft className="w-3.5 h-3.5" />
+                      {b('বদলি', 'Transfer', lang)}
+                    </button>
+                  )}
                   <button
                     type="button"
+                    data-testid={`school-teacher-delete-btn-${t.id}`}
                     onClick={() =>
                       onOpenConfirm({
                         title: b('শিক্ষক স্থায়ীভাবে ডিলিট করুন', 'Delete Teacher Permanently', lang),
@@ -2458,6 +2835,7 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
             ))}
           </div>
         )}
+        {sharedModals}
       </div>
     );
   }
@@ -2466,6 +2844,26 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
   if (activeTab === 'notices') {
     return (
       <div className="space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3">
+          <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+            {b('দ্রুত অভিভাবক ও শিক্ষকদের বাল্ক SMS পাঠাতে মডাল খুলুন', 'Open quick batch SMS modal for parents & teachers', lang)}
+          </div>
+          <button
+            type="button"
+            data-testid="open-notices-bulk-sms-modal-btn"
+            onClick={() =>
+              setBulkSmsModalState({
+                open: true,
+                audience: 'all_guardians',
+                classFilter: 'all',
+              })
+            }
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold cursor-pointer"
+          >
+            <MessageSquare className="w-3.5 h-3.5" />
+            {b('বাল্ক SMS মডাল খুলুন', 'Open Bulk SMS Modal', lang)}
+          </button>
+        </div>
         <NoticeCommunicationCenter
           lang={lang}
           role="school_admin"
@@ -2515,6 +2913,7 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
           students={students}
           teachers={teachers}
         />
+        {sharedModals}
       </div>
     );
   }

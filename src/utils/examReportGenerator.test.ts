@@ -210,15 +210,46 @@ test('buildExamPdfReportData evaluates custom gradingRules and avoids fractional
     { id: 'r2', letterGrade: 'A', minPercent: 80, maxPercent: 89, gradePoint: 4.0, remarkBn: 'A', remarkEn: 'Very Good' },
     { id: 'r3', letterGrade: 'F', minPercent: 0, maxPercent: 79, gradePoint: 0.0, remarkBn: 'F', remarkEn: 'Fail' },
   ];
+  const tweakedExam: ExamRecord = {
+    ...sampleExam,
+    entries: sampleExam.entries.map((entry) =>
+      entry.studentId === 'stu-1' && entry.subjectEn === 'Mathematics'
+        ? { ...entry, written: 70 } // 70 + 10 + 8 = 88 -> A (4.0) instead of 90 (A+)
+        : entry
+    ),
+  };
   const report = buildExamPdfReportData({
-    exam: sampleExam,
+    exam: tweakedExam,
     school: sampleSchool,
     students: sampleStudents,
     gradingRules: strictRules,
   });
   const topRow = report.rows[0];
-  // stu-1 has 174/200 = 87% -> under strictRules should be A (4.0), not A+ (5.0)
+  // stu-1 has 172/200 = 86% (Math 88%, Bangla 84%) -> under strictRules both are A (4.0)
   assert.equal(topRow.gpa, 4);
   assert.equal(topRow.letterGrade, 'A');
+
+  // Verify 79.5% fractional score does not round up to 80% (A)
+  const boundaryExam: ExamRecord = {
+    ...sampleExam,
+    entries: [
+      {
+        ...sampleExam.entries[0],
+        written: 159,
+        oral: 0,
+        continuous: 0,
+        fullMarks: 200,
+        passMarks: 66,
+      },
+    ],
+  };
+  const boundaryReport = buildExamPdfReportData({
+    exam: boundaryExam,
+    school: sampleSchool,
+    students: sampleStudents,
+    gradingRules: strictRules,
+  });
+  assert.equal(boundaryReport.rows[0].letterGrade, 'F');
+  assert.equal(boundaryReport.rows[0].gpa, 0);
 });
 
