@@ -14,6 +14,7 @@ const config: CapacitorConfig = {
       '*.run.app',
       '*.web.app',
       '*.firebaseapp.com',
+      '*.github.io',
     ],
   },
   android: {

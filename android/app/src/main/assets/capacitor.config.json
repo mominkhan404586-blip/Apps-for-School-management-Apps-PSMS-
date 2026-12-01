@@ -11,7 +11,8 @@
 			"*.psms.gov.bd",
 			"*.run.app",
 			"*.web.app",
-			"*.firebaseapp.com"
+			"*.firebaseapp.com",
+			"*.github.io"
 		]
 	},
 	"android": {

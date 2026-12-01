@@ -213,7 +213,8 @@ export function detectRuntimeEnvironment(
     if (
       host.endsWith('.pages.dev') ||
       host.endsWith('.web.app') ||
-      host.endsWith('.firebaseapp.com')
+      host.endsWith('.firebaseapp.com') ||
+      host.endsWith('.github.io')
     ) {
       return 'production';
     }

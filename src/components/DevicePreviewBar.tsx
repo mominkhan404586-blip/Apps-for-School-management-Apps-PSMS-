@@ -316,7 +316,7 @@ export const DevicePreviewBar: React.FC<DevicePreviewControllerProps> = ({
                       <span className="text-[10px] text-slate-500 font-mono">Safe-Zone 512px</span>
                     </div>
                     <div className="rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 p-3 flex flex-col items-center gap-2 text-center">
-                      <img src="/apple-touch-icon.png" alt="Web App Icon" className="w-14 h-14 rounded-xl object-contain bg-white shadow-sm" />
+                      <img src={`${import.meta.env.BASE_URL}apple-touch-icon.png`} alt="Web App Icon" className="w-14 h-14 rounded-xl object-contain bg-white shadow-sm" />
                       <span className="font-semibold text-slate-800 dark:text-slate-200">Web App Icon</span>
                       <span className="text-[10px] text-slate-500 font-mono">192px & 512px</span>
                     </div>

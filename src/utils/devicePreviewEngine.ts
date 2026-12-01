@@ -4,9 +4,12 @@ export type DeviceViewMode = 'auto' | 'mobile' | 'tablet' | 'desktop';
 export type DeviceOrientation = 'portrait' | 'landscape';
 export type PlatformTarget = 'web' | 'android';
 
-export const OFFICIAL_APP_ICON_URL = '/official-app-icon.png';
-export const OFFICIAL_MASKABLE_ICON_URL = '/pwa-maskable-512x512.png';
-export const OFFICIAL_FAVICON_URL = '/favicon.png';
+const ASSET_BASE_URL =
+  (import.meta as unknown as { env?: { BASE_URL?: string } })?.env?.BASE_URL ?? '/';
+
+export const OFFICIAL_APP_ICON_URL = `${ASSET_BASE_URL}official-app-icon.png`;
+export const OFFICIAL_MASKABLE_ICON_URL = `${ASSET_BASE_URL}pwa-maskable-512x512.png`;
+export const OFFICIAL_FAVICON_URL = `${ASSET_BASE_URL}favicon.png`;
 
 export interface DeviceViewportSpec {
   mode: DeviceViewMode;

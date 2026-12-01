@@ -27,8 +27,11 @@ import type {
 export const NEUTRAL_USER_AVATAR =
   "data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 96 96' fill='none'%3E%3Crect width='96' height='96' rx='20' fill='%23E2E8F0'/%3E%3Ccircle cx='48' cy='36' r='16' fill='%2394A3B8'/%3E%3Cpath d='M20 80c0-14.359 12.536-26 28-26s28 11.641 28 26' fill='%2394A3B8'/%3E%3C/svg%3E";
 
+const ASSET_BASE_URL =
+  (import.meta as unknown as { env?: { BASE_URL?: string } })?.env?.BASE_URL ?? '/';
+
 export const AVATARS = {
-  centralAdmin: '/src/assets/images/avatar_central_admin_1794948103951.jpg',
+  centralAdmin: `${ASSET_BASE_URL}src/assets/images/avatar_central_admin_1794948103951.jpg`,
   headTeacher: NEUTRAL_USER_AVATAR,
   neutralUser: NEUTRAL_USER_AVATAR,
 };
@@ -47,28 +50,28 @@ export const RECOMMENDED_SCHOOL_COVERS: RecommendedCoverPreset[] = [
     titleBn: 'সবুজ ক্যাম্পাস ও একাডেমিক ভবন',
     titleEn: 'Sunny Campus & Academic Hall',
     categoryBn: 'প্রাথমিক ও আদর্শ ক্যাম্পাস',
-    url: '/src/assets/images/school_cover_campus_day_1795252299653.jpg',
+    url: `${ASSET_BASE_URL}src/assets/images/school_cover_campus_day_1795252299653.jpg`,
   },
   {
     id: 'cov-modern-hall',
     titleBn: 'আধুনিক উচ্চ বিদ্যালয় কমপ্লেক্স',
     titleEn: 'Modern High School Complex',
     categoryBn: 'আধুনিক ভবন',
-    url: '/src/assets/images/school_cover_modern_hall_1795252299637.jpg',
+    url: `${ASSET_BASE_URL}src/assets/images/school_cover_modern_hall_1795252299637.jpg`,
   },
   {
     id: 'cov-green-yard',
     titleBn: 'খেলার মাঠ ও বৃক্ষশোভিত প্রাঙ্গণ',
     titleEn: 'Green Courtyard & Playground',
     categoryBn: 'প্রাকৃতিক পরিবেশ',
-    url: '/src/assets/images/school_cover_green_yard_1795252300454.jpg',
+    url: `${ASSET_BASE_URL}src/assets/images/school_cover_green_yard_1795252300454.jpg`,
   },
   {
     id: 'cov-coastal-tech',
     titleBn: 'স্মার্ট ডিজিটাল শিক্ষাঙ্গন',
     titleEn: 'Smart Digital Campus',
     categoryBn: 'স্মার্ট ক্যাম্পাস',
-    url: '/src/assets/images/school_cover_coastal_tech_1795252301819.jpg',
+    url: `${ASSET_BASE_URL}src/assets/images/school_cover_coastal_tech_1795252301819.jpg`,
   },
 ];
 

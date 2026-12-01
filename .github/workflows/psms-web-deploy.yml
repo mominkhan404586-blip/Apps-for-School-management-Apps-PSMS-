@@ -1,4 +1,4 @@
-name: PSMS Web Deploy (Cloud Run)
+name: PSMS Live Web Deploy (GitHub Pages & Cloud Run)
 
 on:
   push:
@@ -6,17 +6,25 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
+  pages: write
   id-token: write
+
+concurrency:
+  group: psms-web-deploy-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   CLOUD_RUN_SERVICE: school-management-system-sms
   CLOUD_RUN_REGION: asia-southeast1
 
 jobs:
-  verify-build-and-deploy:
-    name: Verify, Build & Deploy Live Web App
+  build-and-publish-web:
+    name: 1. Build & Publish Live Web App
     runs-on: ubuntu-latest
+    outputs:
+      pages_build_type: ${{ steps.pages_meta.outputs.build_type }}
+      live_web_url: ${{ steps.pages_meta.outputs.live_url }}
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -25,12 +33,11 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: 'npm'
 
       - name: Install Dependencies
         run: npm install --no-audit --no-fund --legacy-peer-deps
 
-      - name: Validate Firebase Rules
+      - name: Validate Firebase Security Rules
         run: |
           if [ -f "firestore.rules" ]; then
             npx eslint firestore.rules
@@ -44,22 +51,76 @@ jobs:
           npm run lint
           npx --yes tsx --test src/utils/*.test.ts
 
-      - name: Build Production Bundle
+      - name: Resolve Live Web & APK URLs
+        id: pages_meta
         env:
-          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || 'https://school-management-system-sms-798667902569.asia-southeast1.run.app' }}
-          VITE_LIVE_WEB_APP_URL: ${{ vars.VITE_LIVE_WEB_APP_URL || 'https://school-management-system-sms-798667902569.asia-southeast1.run.app' }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          REPO_OWNER="${{ github.repository_owner }}"
+          REPO_NAME="${{ github.event.repository.name }}"
+          DEFAULT_GH_PAGES_URL="https://${REPO_OWNER}.github.io/${REPO_NAME}/"
+          BUILD_TYPE=$(gh api "repos/${{ github.repository }}/pages" --jq '.build_type // ""' 2>/dev/null || echo "")
+          EXISTING_URL=$(gh api "repos/${{ github.repository }}/pages" --jq '.html_url // ""' 2>/dev/null || echo "")
+          LIVE_URL="${{ vars.VITE_LIVE_WEB_APP_URL }}"
+          if [ -z "$LIVE_URL" ]; then
+            LIVE_URL="${EXISTING_URL:-$DEFAULT_GH_PAGES_URL}"
+          fi
+          echo "build_type=${BUILD_TYPE}" >> "$GITHUB_OUTPUT"
+          echo "live_url=${LIVE_URL}" >> "$GITHUB_OUTPUT"
+          echo "repo_base_path=/${REPO_NAME}/" >> "$GITHUB_OUTPUT"
+
+      - name: Build Web Bundle for GitHub Pages
+        env:
+          VITE_BASE_PATH: ${{ steps.pages_meta.outputs.repo_base_path }}
+          VITE_LIVE_WEB_APP_URL: ${{ steps.pages_meta.outputs.live_url }}
           VITE_ANDROID_APK_URL: ${{ vars.VITE_ANDROID_APK_URL || format('{0}/{1}/releases/latest/download/psms-android.apk', github.server_url, github.repository) }}
           VITE_GITHUB_REPO_URL: ${{ github.server_url }}/${{ github.repository }}
-        run: npm run build
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || 'https://school-management-system-sms-798667902569.asia-southeast1.run.app' }}
+        run: |
+          npm run build
+          cp dist/index.html dist/404.html
+          touch dist/.nojekyll
 
-      - name: Check Cloud Run Deployment Credentials
+      - name: Publish Static Site to gh-pages Branch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          WORK_DIR=$(mktemp -d)
+          cp -a dist/. "$WORK_DIR"/
+          cd "$WORK_DIR"
+          git init -b gh-pages
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "deploy(web): publish PSMS web app (${GITHUB_SHA::7})"
+          git push --force "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" gh-pages
+
+          if [ -z "${{ steps.pages_meta.outputs.build_type }}" ]; then
+            gh api -X POST "repos/${{ github.repository }}/pages" \
+              -f "source[branch]=gh-pages" \
+              -f "source[path]=/" >/dev/null 2>&1 || true
+          fi
+
+      - name: Upload GitHub Pages Artifact (Actions Source Mode)
+        if: steps.pages_meta.outputs.build_type == 'workflow'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+      - name: Upload Downloadable Web Dist Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: psms-web-dist
+          path: dist
+          if-no-files-found: error
+
+      - name: Check Optional Cloud Run Credentials
         id: gcp_check
         run: |
           if [ -n "${{ secrets.GCP_SA_KEY }}" ] && [ -n "${{ secrets.GCP_PROJECT_ID }}" ]; then
             echo "configured=true" >> "$GITHUB_OUTPUT"
           else
             echo "configured=false" >> "$GITHUB_OUTPUT"
-            echo "Notice: Configure GCP_PROJECT_ID and GCP_SA_KEY repository secrets to enable automatic Cloud Run deployment."
           fi
 
       - name: Authenticate to Google Cloud
@@ -68,7 +129,7 @@ jobs:
         with:
           credentials_json: ${{ secrets.GCP_SA_KEY }}
 
-      - name: Deploy to Cloud Run
+      - name: Deploy Full-Stack Server to Cloud Run
         if: steps.gcp_check.outputs.configured == 'true'
         uses: google-github-actions/deploy-cloudrun@v2
         with:
@@ -76,3 +137,28 @@ jobs:
           region: ${{ env.CLOUD_RUN_REGION }}
           source: .
           flags: '--allow-unauthenticated'
+
+      - name: Write Live Web Summary
+        run: |
+          APK_URL="${{ github.server_url }}/${{ github.repository }}/releases/latest/download/psms-android.apk"
+          {
+            echo "## PSMS Web App Ready"
+            echo ""
+            echo "- **Live Web Browser URL (GitHub Pages):** ${{ steps.pages_meta.outputs.live_url }}"
+            echo "- **Direct Android APK Download:** ${APK_URL}"
+            echo "- **GitHub Pages Branch Updated:** \`gh-pages\`"
+            echo "- **Commit:** \`${GITHUB_SHA::7}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  deploy-github-pages-action:
+    name: 2. Activate GitHub Pages Deployment
+    needs: build-and-publish-web
+    if: needs.build-and-publish-web.outputs.pages_build_type == 'workflow'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
