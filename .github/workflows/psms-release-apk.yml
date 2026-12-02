@@ -46,8 +46,8 @@ jobs:
       - name: Build Responsive Web App
         env:
           VITE_BASE_PATH: '/'
-          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || 'https://school-management-system-sms-798667902569.asia-southeast1.run.app' }}
-          VITE_LIVE_WEB_APP_URL: ${{ vars.VITE_LIVE_WEB_APP_URL || format('https://{0}.github.io/{1}/', github.repository_owner, github.event.repository.name) }}
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || 'https://ais-pre-4w57xuvknnfzbbvhv73pty-549117009752.asia-east1.run.app' }}
+          VITE_LIVE_WEB_APP_URL: ${{ vars.VITE_LIVE_WEB_APP_URL || 'https://ais-pre-4w57xuvknnfzbbvhv73pty-549117009752.asia-east1.run.app' }}
           VITE_ANDROID_APK_URL: ${{ vars.VITE_ANDROID_APK_URL || format('{0}/{1}/releases/latest/download/psms-android.apk', github.server_url, github.repository) }}
           VITE_GITHUB_REPO_URL: ${{ github.server_url }}/${{ github.repository }}
         run: npm run build
@@ -105,8 +105,8 @@ jobs:
       - name: Sync Web Bundle to Capacitor Android Project
         env:
           VITE_BASE_PATH: '/'
-          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || 'https://school-management-system-sms-798667902569.asia-southeast1.run.app' }}
-          VITE_LIVE_WEB_APP_URL: ${{ vars.VITE_LIVE_WEB_APP_URL || format('https://{0}.github.io/{1}/', github.repository_owner, github.event.repository.name) }}
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || 'https://ais-pre-4w57xuvknnfzbbvhv73pty-549117009752.asia-east1.run.app' }}
+          VITE_LIVE_WEB_APP_URL: ${{ vars.VITE_LIVE_WEB_APP_URL || 'https://ais-pre-4w57xuvknnfzbbvhv73pty-549117009752.asia-east1.run.app' }}
           VITE_ANDROID_APK_URL: ${{ vars.VITE_ANDROID_APK_URL || format('{0}/{1}/releases/latest/download/psms-android.apk', github.server_url, github.repository) }}
           VITE_GITHUB_REPO_URL: ${{ github.server_url }}/${{ github.repository }}
         run: npm run android:sync
@@ -174,7 +174,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="v2026.1.0"
-          LIVE_WEB_URL="${{ vars.VITE_LIVE_WEB_APP_URL || format('https://{0}.github.io/{1}/', github.repository_owner, github.event.repository.name) }}"
+          LIVE_WEB_URL="${{ vars.VITE_LIVE_WEB_APP_URL || 'https://ais-pre-4w57xuvknnfzbbvhv73pty-549117009752.asia-east1.run.app' }}"
           NOTES="PSMS Bangladesh Android APK (${{ steps.keystore.outputs.build_variant }}) · Build #${{ github.run_number }} (${GITHUB_SHA::7}) · Web Link: ${LIVE_WEB_URL}"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" android-release-output/psms-android.apk --clobber
@@ -192,7 +192,7 @@ jobs:
           APK_SHA=$(sha256sum android-release-output/psms-android.apk | cut -d' ' -f1)
           DOWNLOAD_URL="${{ github.server_url }}/${{ github.repository }}/releases/latest/download/psms-android.apk"
           RELEASE_URL="${{ github.server_url }}/${{ github.repository }}/releases/latest"
-          LIVE_WEB_URL="${{ vars.VITE_LIVE_WEB_APP_URL || format('https://{0}.github.io/{1}/', github.repository_owner, github.event.repository.name) }}"
+          LIVE_WEB_URL="${{ vars.VITE_LIVE_WEB_APP_URL || 'https://ais-pre-4w57xuvknnfzbbvhv73pty-549117009752.asia-east1.run.app' }}"
           {
             echo "## PSMS Bangladesh Android APK Ready"
             echo ""

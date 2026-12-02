@@ -48,6 +48,8 @@ test('placeholder, fake, or retired URLs are rejected and never treated as activ
 
   assert.equal(isRetiredDeploymentUrl('https://school-management-nexus-bd.pages.dev'), true);
   assert.equal(isRetiredDeploymentUrl('https://github.com/mominkhan404586-blip/School-Management-System'), true);
+  assert.equal(isRetiredDeploymentUrl('https://school-management-system-sms-798667902569.asia-southeast1.run.app'), true);
+  assert.equal(VERIFIED_PUBLISHED_WEB_APP_URL, 'https://ais-pre-4w57xuvknnfzbbvhv73pty-549117009752.asia-east1.run.app');
   assert.equal(isRetiredDeploymentUrl(VERIFIED_GITHUB_REPO_URL), false);
   assert.equal(isRetiredDeploymentUrl(VERIFIED_PUBLISHED_WEB_APP_URL), false);
 
@@ -154,7 +156,7 @@ test('detectRuntimeEnvironment & detectDeploymentEnvironment automatically disti
   );
 
   const prodProfile = detectDeploymentEnvironment(
-    { isProdBuild: true, buildMode: 'production', hostname: 'school-management-system-sms-798667902569.asia-southeast1.run.app' },
+    { isProdBuild: true, buildMode: 'production', hostname: 'ais-pre-4w57xuvknnfzbbvhv73pty-549117009752.asia-east1.run.app' },
     { androidApkUrl: VERIFIED_GITHUB_APK_RELEASE_URL }
   );
   assert.equal(prodProfile.isProduction, true);

@@ -61,7 +61,7 @@ jobs:
           DEFAULT_GH_PAGES_URL="https://${REPO_OWNER}.github.io/${REPO_NAME}/"
           BUILD_TYPE=$(gh api "repos/${{ github.repository }}/pages" --jq '.build_type // ""' 2>/dev/null || echo "")
           EXISTING_URL=$(gh api "repos/${{ github.repository }}/pages" --jq '.html_url // ""' 2>/dev/null || echo "")
-          LIVE_URL="${{ vars.VITE_LIVE_WEB_APP_URL }}"
+          LIVE_URL="${{ vars.VITE_LIVE_WEB_APP_URL || 'https://ais-pre-4w57xuvknnfzbbvhv73pty-549117009752.asia-east1.run.app' }}"
           if [ -z "$LIVE_URL" ]; then
             LIVE_URL="${EXISTING_URL:-$DEFAULT_GH_PAGES_URL}"
           fi
@@ -75,7 +75,7 @@ jobs:
           VITE_LIVE_WEB_APP_URL: ${{ steps.pages_meta.outputs.live_url }}
           VITE_ANDROID_APK_URL: ${{ vars.VITE_ANDROID_APK_URL || format('{0}/{1}/releases/latest/download/psms-android.apk', github.server_url, github.repository) }}
           VITE_GITHUB_REPO_URL: ${{ github.server_url }}/${{ github.repository }}
-          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || 'https://school-management-system-sms-798667902569.asia-southeast1.run.app' }}
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || 'https://ais-pre-4w57xuvknnfzbbvhv73pty-549117009752.asia-east1.run.app' }}
         run: |
           npm run build
           cp dist/index.html dist/404.html

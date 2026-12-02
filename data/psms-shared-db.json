@@ -409,10 +409,10 @@
     }
   ],
   "deploymentLinks": {
-    "webAppUrl": "https://school-management-system-sms-798667902569.asia-southeast1.run.app",
+    "webAppUrl": "https://ais-pre-4w57xuvknnfzbbvhv73pty-549117009752.asia-east1.run.app",
     "androidApkUrl": "https://github.com/mominkhan404586-blip/Apps-for-School-management-Apps-PSMS-/releases/latest/download/psms-android.apk",
     "githubRepoUrl": "https://github.com/mominkhan404586-blip/Apps-for-School-management-Apps-PSMS-",
-    "apiBaseUrl": "https://school-management-system-sms-798667902569.asia-southeast1.run.app",
+    "apiBaseUrl": "https://ais-pre-4w57xuvknnfzbbvhv73pty-549117009752.asia-east1.run.app",
     "updatedAt": "2026-11-23T08:50:00.000Z",
     "updatedBy": "মোঃ মোমিন খান"
   },

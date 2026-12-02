@@ -2,9 +2,9 @@ export const WEB_HOSTING_PROJECT_SLUG = 'school-management-system-sms';
 export const ANDROID_APP_PACKAGE_ID = 'bd.gov.dpe.psms';
 export const ANDROID_APP_VERSION = '2026.1.0';
 export const VERIFIED_PUBLISHED_WEB_APP_URL =
-  'https://school-management-system-sms-798667902569.asia-southeast1.run.app';
+  'https://ais-pre-4w57xuvknnfzbbvhv73pty-549117009752.asia-east1.run.app';
 export const VERIFIED_SHARED_API_BASE_URL =
-  'https://school-management-system-sms-798667902569.asia-southeast1.run.app';
+  'https://ais-pre-4w57xuvknnfzbbvhv73pty-549117009752.asia-east1.run.app';
 export const VERIFIED_GITHUB_REPO_URL =
   'https://github.com/mominkhan404586-blip/Apps-for-School-management-Apps-PSMS-';
 export const VERIFIED_GITHUB_APK_RELEASE_URL =
@@ -86,6 +86,7 @@ const PLACEHOLDER_PATTERNS = [
 const RETIRED_DEPLOYMENT_PATTERNS = [
   'school-management-nexus-bd.pages.dev',
   'mominkhan404586-blip/school-management-system',
+  'school-management-system-sms-798667902569.asia-southeast1.run.app',
 ];
 
 export function isPlaceholderOrFakeUrl(raw: string): boolean {
@@ -115,6 +116,14 @@ export function validateDeploymentUrl(
       normalized: '',
       errorEn: 'Placeholder or fake URLs cannot be saved. Enter a real published URL.',
       errorBn: 'নকল বা প্লেসহোল্ডার URL গ্রহণযোগ্য নয়। প্রকৃত প্রকাশিত URL দিন।',
+    };
+  }
+  if (isRetiredDeploymentUrl(trimmed)) {
+    return {
+      valid: false,
+      normalized: '',
+      errorEn: 'This old retired URL cannot be used. Please use the new live URL.',
+      errorBn: 'এই পুরোনো লিংকটি বাতিল করা হয়েছে। অনুগ্রহ করে নতুন লাইভ লিংক ব্যবহার করুন।',
     };
   }
   let parsed: URL;

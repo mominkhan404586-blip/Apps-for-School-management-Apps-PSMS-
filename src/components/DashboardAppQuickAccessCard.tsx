@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Download, ExternalLink, Globe, Share2, Smartphone, Sparkles } from 'lucide-react';
+import { Check, Copy, Download, ExternalLink, Globe, Share2, Smartphone, Sparkles } from 'lucide-react';
 import type { Language } from '../types';
 import { b } from '../i18n/translations';
 import {
@@ -29,6 +29,7 @@ export const DashboardAppQuickAccessCard: React.FC<DashboardAppQuickAccessCardPr
   );
   const [apkReleaseReady, setApkReleaseReady] = useState<boolean>(true);
   const [apkActionsUrl, setApkActionsUrl] = useState<string>('');
+  const [copiedWeb, setCopiedWeb] = useState<boolean>(false);
 
   useEffect(() => {
     let mounted = true;
@@ -104,6 +105,31 @@ export const DashboardAppQuickAccessCard: React.FC<DashboardAppQuickAccessCardPr
                 lang
               )}
             </p>
+            <div className="pt-1 flex flex-wrap items-center gap-2">
+              <a
+                href={webUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-testid="dashboard-live-web-url"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/15 border border-emerald-400/30 text-[11px] font-mono text-emerald-200 break-all transition-colors"
+              >
+                <Globe className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                <span>{webUrl}</span>
+              </a>
+              <button
+                type="button"
+                data-testid="dashboard-copy-live-web-url-btn"
+                onClick={() => {
+                  navigator.clipboard?.writeText(webUrl).catch(() => {});
+                  setCopiedWeb(true);
+                  window.setTimeout(() => setCopiedWeb(false), 2000);
+                }}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 border border-white/20 text-[11px] font-semibold text-white cursor-pointer transition-colors"
+              >
+                {copiedWeb ? <Check className="w-3 h-3 text-emerald-300" /> : <Copy className="w-3 h-3" />}
+                <span>{copiedWeb ? b('কপি হয়েছে', 'Copied', lang) : b('কপি লিংক', 'Copy Link', lang)}</span>
+              </button>
+            </div>
           </div>
         </div>
 

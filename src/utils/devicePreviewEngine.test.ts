@@ -147,11 +147,11 @@ test('shouldShowDeveloperDevicePreviewControls shows bar ONLY in Developer/Previ
     true
   );
 
-  // Hidden on Published Cloud Run URL, Shared Preview URL, Cloudflare Pages, Production build, and Android APK
+  // Hidden on Production Run URL, Shared Preview URL, Cloudflare Pages, Production build, and Android APK
   assert.equal(
     shouldShowDeveloperDevicePreviewControls({
       isDevBuild: false,
-      hostname: 'school-management-system-sms-798667902569.asia-southeast1.run.app',
+      hostname: 'ais-pre-4w57xuvknnfzbbvhv73pty-549117009752.asia-east1.run.app',
       search: '',
       isCapacitorNative: false,
       isEmbeddedPreview: false,

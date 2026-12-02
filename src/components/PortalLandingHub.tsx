@@ -314,6 +314,18 @@ export const PortalLandingHub: React.FC<PortalLandingHubProps> = ({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {onOpenAppDownloadAndShare && (
+              <button
+                type="button"
+                data-testid="landing-download-live-link-btn"
+                onClick={onOpenAppDownloadAndShare}
+                className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-xs font-bold text-emerald-800 dark:text-emerald-200 whitespace-nowrap cursor-pointer transition-colors"
+              >
+                <Share2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                <span>{b('লাইভ লিংক ও ডাউনলোড', 'Live Link & App', lang)}</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={onToggleLang}
@@ -1029,6 +1041,17 @@ export const PortalLandingHub: React.FC<PortalLandingHubProps> = ({
           </span>
 
           <div className="flex flex-wrap items-center gap-4">
+            {onOpenAppDownloadAndShare && (
+              <button
+                type="button"
+                data-testid="footer-download-live-link-btn"
+                onClick={onOpenAppDownloadAndShare}
+                className="inline-flex items-center gap-1.5 font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer whitespace-nowrap"
+              >
+                <Share2 className="w-3.5 h-3.5" />
+                <span>{b('অ্যাপ ডাউনলোড ও লাইভ লিংক', 'App Download & Live Link', lang)}</span>
+              </button>
+            )}
             <button
               type="button"
               data-testid="footer-account-help-btn"
