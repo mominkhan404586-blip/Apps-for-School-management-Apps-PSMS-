@@ -771,6 +771,17 @@ export { ErrorOverlay, createHotContext, injectQuery, removeStyle, updateStyle }
       next();
     });
 
+    const iconFiles = new Set([
+      'favicon.ico',
+      'favicon.png',
+      'favicon-32x32.png',
+      'apple-touch-icon.png',
+      'official-app-icon.png',
+      'pwa-192x192.png',
+      'pwa-512x512.png',
+      'pwa-maskable-512x512.png',
+    ]);
+
     app.use(
       express.static(distDir, {
         index: false,
@@ -784,6 +795,8 @@ export { ErrorOverlay, createHotContext, injectQuery, removeStyle, updateStyle }
             /^workbox-.*\.js$/i.test(base)
           ) {
             applyNoStoreHeaders(res);
+          } else if (iconFiles.has(base)) {
+            res.setHeader('Cache-Control', 'no-cache, must-revalidate');
           } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
             res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
           }

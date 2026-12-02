@@ -39,7 +39,7 @@ export const OfficialAppLogo: React.FC<OfficialAppLogoProps> = ({
         alt={alt}
         referrerPolicy="no-referrer"
         onError={() => setFailed(true)}
-        className="w-full h-full object-cover"
+        className="w-full h-full object-contain"
       />
     </div>
   );
