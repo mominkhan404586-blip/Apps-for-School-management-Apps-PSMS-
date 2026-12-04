@@ -36,7 +36,11 @@ import type {
   TeacherRecord,
 } from '../types';
 import {
+  checkLoginThrottle,
+  clearLoginThrottle,
   loadRememberedLoginIdentifier,
+  recordFailedLoginAttempt,
+  resolveUnifiedPortalLogin,
   saveRememberedLoginIdentifier,
   validateLoginIdentifierRealtime,
 } from '../utils/unifiedLoginEngine';
@@ -1145,6 +1149,7 @@ export const LoginModal: React.FC<{
   schools?: SchoolRecord[];
   teachers?: TeacherRecord[];
   registeredParents?: ParentAccountRecord[];
+  passwordOverrides?: Record<string, string>;
   initialMode?: LoginModalPresetMode;
   onClose: () => void;
   onLoginSuccess: (
@@ -1164,6 +1169,10 @@ export const LoginModal: React.FC<{
   onSuperAdminRecheckVerification?: () => Promise<{ ok: boolean; message?: string }>;
   onSuperAdminResendVerification?: () => Promise<{ ok: boolean; message?: string }>;
   onOpenFirebaseRecovery?: (email?: string) => void;
+  onUnifiedLoginSubmit?: (
+    identifier: string,
+    password: string
+  ) => Promise<{ ok: boolean; message?: string }>;
 }> = ({
   open,
   lang,
@@ -1171,6 +1180,7 @@ export const LoginModal: React.FC<{
   schools = [],
   teachers = [],
   registeredParents = [],
+  passwordOverrides = {},
   initialMode = 'teacher',
   onClose,
   onLoginSuccess,
@@ -1182,6 +1192,7 @@ export const LoginModal: React.FC<{
   onSuperAdminRecheckVerification,
   onSuperAdminResendVerification,
   onOpenFirebaseRecovery,
+  onUnifiedLoginSubmit,
 }) => {
   const [viewMode, setViewMode] = useState<LoginModalPresetMode>(initialMode);
   const [showForgotHelp, setShowForgotHelp] = useState(false);
@@ -1191,6 +1202,7 @@ export const LoginModal: React.FC<{
   const [adminIdentifier, setAdminIdentifier] = useState('');
   const [adminPassword, setAdminPassword] = useState('');
   const [superAdminLoading, setSuperAdminLoading] = useState(false);
+  const [portalSubmitting, setPortalSubmitting] = useState(false);
   const [superAdminUnverified, setSuperAdminUnverified] = useState(false);
   const [superAdminStatusMsg, setSuperAdminStatusMsg] = useState<string | null>(null);
   const [schoolAuthIdentifier, setSchoolAuthIdentifier] = useState('');
@@ -1245,6 +1257,19 @@ export const LoginModal: React.FC<{
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
+    const activeThrottleKey = activeIdentifierValue.trim();
+    const throttle = checkLoginThrottle(activeThrottleKey);
+    if (!throttle.allowed) {
+      setError(
+        b(
+          throttle.errorBn ?? 'অনুগ্রহ করে কিছুক্ষণ পর চেষ্টা করুন।',
+          throttle.errorEn ?? 'Please wait before trying again.',
+          lang
+        )
+      );
+      return;
+    }
+
     if (viewMode === 'super_admin') {
       const cleanEmail = adminIdentifier.trim();
       const emailCheck = validateLoginIdentifierRealtime(cleanEmail);
@@ -1278,6 +1303,7 @@ export const LoginModal: React.FC<{
       try {
         const res = await onSuperAdminFirebaseSignIn(cleanEmail, adminPassword);
         if (res.ok) {
+          clearLoginThrottle(cleanEmail);
           saveRememberedLoginIdentifier(cleanEmail, rememberMe);
           setAdminPassword('');
           onClose();
@@ -1294,13 +1320,16 @@ export const LoginModal: React.FC<{
               )
           );
         } else {
+          const nextThrottle = recordFailedLoginAttempt(cleanEmail);
           setError(
-            res.message ??
-              b(
-                'সুপার অ্যাডমিন ইমেইল বা পাসওয়ার্ড সঠিক নয়।',
-                'Invalid Super Admin email or password.',
-                lang
-              )
+            !nextThrottle.allowed
+              ? b(nextThrottle.errorBn ?? '', nextThrottle.errorEn ?? '', lang)
+              : res.message ??
+                  b(
+                    'সুপার অ্যাডমিন ইমেইল বা পাসওয়ার্ড সঠিক নয়।',
+                    'Invalid Super Admin email or password.',
+                    lang
+                  )
           );
         }
       } finally {
@@ -1311,30 +1340,113 @@ export const LoginModal: React.FC<{
 
     if (viewMode === 'school') {
       const schoolCheck = validateLoginIdentifierRealtime(schoolAuthIdentifier);
-      if (!schoolCheck.valid) {
-        setError(b(schoolCheck.messageBn, schoolCheck.messageEn, lang));
+      if (!schoolCheck.valid || !schoolAuthPassword.trim()) {
+        setError(
+          !schoolCheck.valid
+            ? b(schoolCheck.messageBn, schoolCheck.messageEn, lang)
+            : b('পাসওয়ার্ড দিন।', 'Please enter password.', lang)
+        );
         return;
       }
-      const auth = authenticateSchoolAccount(schools, schoolAuthIdentifier, schoolAuthPassword);
-      if (!auth.ok || !auth.school) {
-        setError(b(auth.errorBn ?? 'বিদ্যালয় লগইন সঠিক নয়।', auth.errorEn ?? 'Invalid school login.', lang));
+      if (onUnifiedLoginSubmit) {
+        setPortalSubmitting(true);
+        setError('');
+        try {
+          const res = await onUnifiedLoginSubmit(schoolAuthIdentifier, schoolAuthPassword);
+          if (res.ok) {
+            clearLoginThrottle(schoolAuthIdentifier);
+            saveRememberedLoginIdentifier(schoolAuthIdentifier, rememberMe);
+            setError('');
+            onClose();
+          } else {
+            const nextThrottle = recordFailedLoginAttempt(schoolAuthIdentifier);
+            setError(
+              !nextThrottle.allowed
+                ? b(nextThrottle.errorBn ?? '', nextThrottle.errorEn ?? '', lang)
+                : res.message || b('বিদ্যালয় লগইন সঠিক নয়।', 'Invalid school login.', lang)
+            );
+          }
+        } finally {
+          setPortalSubmitting(false);
+        }
         return;
       }
+      const unified = resolveUnifiedPortalLogin({
+        identifier: schoolAuthIdentifier,
+        password: schoolAuthPassword,
+        schools,
+        teachers: [],
+        students: [],
+        passwordOverrides,
+      });
+      if (unified.kind === 'portal_authenticated' && unified.role === 'school_admin') {
+        clearLoginThrottle(schoolAuthIdentifier);
+        saveRememberedLoginIdentifier(schoolAuthIdentifier, rememberMe);
+        setError('');
+        onLoginSuccess('school_admin', undefined, unified.schoolId);
+        onClose();
+        return;
+      }
+      const authRes = authenticateSchoolAccount(schools, schoolAuthIdentifier, schoolAuthPassword);
+      if (!authRes.ok || !authRes.school) {
+        const nextThrottle = recordFailedLoginAttempt(schoolAuthIdentifier);
+        setError(
+          !nextThrottle.allowed
+            ? b(nextThrottle.errorBn ?? '', nextThrottle.errorEn ?? '', lang)
+            : b(authRes.errorBn ?? 'বিদ্যালয় লগইন সঠিক নয়।', authRes.errorEn ?? 'Invalid school login.', lang)
+        );
+        return;
+      }
+      clearLoginThrottle(schoolAuthIdentifier);
       saveRememberedLoginIdentifier(schoolAuthIdentifier, rememberMe);
       setError('');
-      onLoginSuccess('school_admin', undefined, auth.school.id);
+      onLoginSuccess('school_admin', undefined, authRes.school.id);
       onClose();
       return;
     }
 
     if (viewMode === 'guardian') {
       const guardianCheck = validateLoginIdentifierRealtime(guardianIdentifier);
-      if (!guardianCheck.valid) {
-        setError(b(guardianCheck.messageBn, guardianCheck.messageEn, lang));
+      if (!guardianCheck.valid || !guardianPassword.trim()) {
+        setError(
+          !guardianCheck.valid
+            ? b(guardianCheck.messageBn, guardianCheck.messageEn, lang)
+            : b('পাসওয়ার্ড দিন।', 'Please enter password.', lang)
+        );
         return;
       }
-      const regParentAuth = authenticateRegisteredParent(registeredParents, students, guardianIdentifier, guardianPassword);
+      if (onUnifiedLoginSubmit) {
+        setPortalSubmitting(true);
+        setError('');
+        try {
+          const res = await onUnifiedLoginSubmit(guardianIdentifier, guardianPassword);
+          if (res.ok) {
+            clearLoginThrottle(guardianIdentifier);
+            saveRememberedLoginIdentifier(guardianIdentifier, rememberMe);
+            setError('');
+            onClose();
+          } else {
+            const nextThrottle = recordFailedLoginAttempt(guardianIdentifier);
+            setError(
+              !nextThrottle.allowed
+                ? b(nextThrottle.errorBn ?? '', nextThrottle.errorEn ?? '', lang)
+                : res.message || b('Parent লগইন তথ্য সঠিক নয়।', 'Invalid Parent credentials.', lang)
+            );
+          }
+        } finally {
+          setPortalSubmitting(false);
+        }
+        return;
+      }
+      const regParentAuth = authenticateRegisteredParent(
+        registeredParents,
+        students,
+        guardianIdentifier,
+        guardianPassword,
+        passwordOverrides
+      );
       if (regParentAuth.ok && regParentAuth.parent) {
+        clearLoginThrottle(guardianIdentifier);
         saveRememberedLoginIdentifier(guardianIdentifier, rememberMe);
         setError('');
         onLoginSuccess('guardian', regParentAuth.linkedStudentIds[0], undefined, {
@@ -1347,15 +1459,19 @@ export const LoginModal: React.FC<{
       }
       const guardianAuth = authenticateGuardianAccount(students, guardianIdentifier, guardianPassword);
       if (!guardianAuth.ok) {
+        const nextThrottle = recordFailedLoginAttempt(guardianIdentifier);
         setError(
-          b(
-            regParentAuth.errorBn ?? guardianAuth.errorBn ?? 'Parent লগইন তথ্য সঠিক নয়।',
-            regParentAuth.errorEn ?? guardianAuth.errorEn ?? 'Invalid Parent credentials.',
-            lang
-          )
+          !nextThrottle.allowed
+            ? b(nextThrottle.errorBn ?? '', nextThrottle.errorEn ?? '', lang)
+            : b(
+                regParentAuth.errorBn ?? guardianAuth.errorBn ?? 'Parent লগইন তথ্য সঠিক নয়।',
+                regParentAuth.errorEn ?? guardianAuth.errorEn ?? 'Invalid Parent credentials.',
+                lang
+              )
         );
         return;
       }
+      clearLoginThrottle(guardianIdentifier);
       saveRememberedLoginIdentifier(guardianIdentifier, rememberMe);
       setError('');
       onLoginSuccess('guardian', guardianAuth.linkedStudentIds?.[0], undefined, {
@@ -1379,8 +1495,61 @@ export const LoginModal: React.FC<{
       return;
     }
 
+    if (onUnifiedLoginSubmit) {
+      setPortalSubmitting(true);
+      setError('');
+      try {
+        const res = await onUnifiedLoginSubmit(rawId, rawPass);
+        if (res.ok) {
+          clearLoginThrottle(rawId);
+          saveRememberedLoginIdentifier(rawId, rememberMe);
+          setError('');
+          onClose();
+        } else {
+          const nextThrottle = recordFailedLoginAttempt(rawId);
+          setError(
+            !nextThrottle.allowed
+              ? b(nextThrottle.errorBn ?? '', nextThrottle.errorEn ?? '', lang)
+              : res.message ||
+                  b(
+                    'লগইন তথ্য বা পাসওয়ার্ড সঠিক নয়। অনুগ্রহ করে যাচাই করে আবার চেষ্টা করুন।',
+                    'Invalid credentials or password. Please verify and try again.',
+                    lang
+                  )
+          );
+        }
+      } finally {
+        setPortalSubmitting(false);
+      }
+      return;
+    }
+
+    const unifiedOutcome = resolveUnifiedPortalLogin({
+      identifier: rawId,
+      password: rawPass,
+      schools,
+      teachers,
+      students,
+      parents: registeredParents,
+      passwordOverrides,
+    });
+    if (unifiedOutcome.kind === 'portal_authenticated') {
+      clearLoginThrottle(rawId);
+      saveRememberedLoginIdentifier(rawId, rememberMe);
+      setError('');
+      onLoginSuccess(unifiedOutcome.role, unifiedOutcome.studentId, unifiedOutcome.schoolId, {
+        teacherId: unifiedOutcome.teacherId,
+        guardianMobile: unifiedOutcome.guardianMobile,
+        linkedStudentIds: unifiedOutcome.linkedStudentIds,
+        parentId: unifiedOutcome.parentId,
+      });
+      onClose();
+      return;
+    }
+
     const matchedSchool = authenticateSchoolAccount(schools, rawId, rawPass);
     if (matchedSchool.ok && matchedSchool.school) {
+      clearLoginThrottle(rawId);
       saveRememberedLoginIdentifier(rawId, rememberMe);
       setError('');
       onLoginSuccess('school_admin', undefined, matchedSchool.school.id);
@@ -1390,6 +1559,7 @@ export const LoginModal: React.FC<{
 
     const matchedTeacher = authenticateTeacherAccount(teachers, rawId, rawPass);
     if (matchedTeacher.ok && matchedTeacher.teacher) {
+      clearLoginThrottle(rawId);
       saveRememberedLoginIdentifier(rawId, rememberMe);
       setError('');
       onLoginSuccess('teacher', undefined, matchedTeacher.teacher.schoolId, {
@@ -1399,8 +1569,15 @@ export const LoginModal: React.FC<{
       return;
     }
 
-    const matchedParent = authenticateRegisteredParent(registeredParents, students, rawId, rawPass);
+    const matchedParent = authenticateRegisteredParent(
+      registeredParents,
+      students,
+      rawId,
+      rawPass,
+      passwordOverrides
+    );
     if (matchedParent.ok && matchedParent.parent) {
+      clearLoginThrottle(rawId);
       saveRememberedLoginIdentifier(rawId, rememberMe);
       setError('');
       onLoginSuccess('guardian', matchedParent.linkedStudentIds[0], undefined, {
@@ -1414,6 +1591,7 @@ export const LoginModal: React.FC<{
 
     const matchedGuardian = authenticateGuardianAccount(students, rawId, rawPass);
     if (matchedGuardian.ok) {
+      clearLoginThrottle(rawId);
       saveRememberedLoginIdentifier(rawId, rememberMe);
       setError('');
       onLoginSuccess('guardian', matchedGuardian.linkedStudentIds?.[0], undefined, {
@@ -1424,12 +1602,15 @@ export const LoginModal: React.FC<{
       return;
     }
 
+    const nextThrottle = recordFailedLoginAttempt(rawId);
     setError(
-      b(
-        'লগইন তথ্য বা পাসওয়ার্ড সঠিক নয়। অনুগ্রহ করে যাচাই করে আবার চেষ্টা করুন।',
-        'Invalid credentials or password. Please verify and try again.',
-        lang
-      )
+      !nextThrottle.allowed
+        ? b(nextThrottle.errorBn ?? '', nextThrottle.errorEn ?? '', lang)
+        : b(
+            'লগইন তথ্য বা পাসওয়ার্ড সঠিক নয়। অনুগ্রহ করে যাচাই করে আবার চেষ্টা করুন।',
+            'Invalid credentials or password. Please verify and try again.',
+            lang
+          )
     );
   };
 
@@ -1865,9 +2046,11 @@ export const LoginModal: React.FC<{
                 </button>
                 <button
                   type="submit"
+                  disabled={portalSubmitting}
                   data-testid="guardian-login-submit-btn"
-                  className="h-10 px-4 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold cursor-pointer"
+                  className="h-10 px-4 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold cursor-pointer disabled:opacity-60"
                 >
+                  {portalSubmitting ? <Loader2 className="w-4 h-4 animate-spin inline mr-1.5" /> : null}
                   {b('Parent প্রবেশ', 'Parent Sign In', lang)}
                 </button>
               </div>
@@ -1992,9 +2175,11 @@ export const LoginModal: React.FC<{
                 </button>
                 <button
                   type="submit"
+                  disabled={portalSubmitting}
                   data-testid="school-login-submit-btn"
-                  className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer"
+                  className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer disabled:opacity-60"
                 >
+                  {portalSubmitting ? <Loader2 className="w-4 h-4 animate-spin inline mr-1.5" /> : null}
                   {b('বিদ্যালয়ে প্রবেশ করুন', 'Sign In to School', lang)}
                 </button>
               </div>
@@ -2123,9 +2308,11 @@ export const LoginModal: React.FC<{
                 </button>
                 <button
                   type="submit"
+                  disabled={portalSubmitting}
                   data-testid="teacher-login-submit-btn"
-                  className="h-10 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold cursor-pointer"
+                  className="h-10 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold cursor-pointer disabled:opacity-60"
                 >
+                  {portalSubmitting ? <Loader2 className="w-4 h-4 animate-spin inline mr-1.5" /> : null}
                   {b('লগইন করুন', 'Sign In', lang)}
                 </button>
               </div>

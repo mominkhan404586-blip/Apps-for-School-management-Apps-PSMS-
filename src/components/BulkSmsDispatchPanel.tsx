@@ -3,8 +3,10 @@ import { AlertTriangle, CheckCircle2, Loader2, MessageSquareText, Radio, Send, U
 import type { Language, Role, SchoolRecord, StudentRecord, TeacherRecord } from '../types';
 import { b } from '../i18n/translations';
 import { resolveApiUrl } from '../utils/deploymentConfig';
+import { authorizedApiFetch, hasVerifiedFirebaseAuthSession } from '../utils/apiAuthClient';
 import {
   buildAudienceSmsRecipients,
+  maskPhoneNumber,
   sanitizeSmsBody,
   type BulkSmsCategory,
   type BulkSmsLogEntry,
@@ -98,8 +100,13 @@ export const BulkSmsDispatchPanel: React.FC<BulkSmsDispatchPanelProps> = ({
       })
       .catch(() => {});
 
-    fetch(resolveApiUrl(`/api/sms/history?schoolId=${encodeURIComponent(school.id)}`))
-      .then((r) => (r.ok ? r.json() : null))
+    hasVerifiedFirebaseAuthSession()
+      .then((hasAuth) =>
+        hasAuth
+          ? authorizedApiFetch(`/api/sms/history?schoolId=${encodeURIComponent(school.id)}`)
+          : null
+      )
+      .then((r) => (r && r.ok ? r.json() : null))
       .then((data) => {
         if (active && Array.isArray(data?.logs)) {
           setSmsLogs(data.logs);
@@ -143,13 +150,46 @@ export const BulkSmsDispatchPanel: React.FC<BulkSmsDispatchPanelProps> = ({
               ? b(`সকল শিক্ষক (${recipients.length} জন)`, `All Teachers (${recipients.length})`, lang)
               : b(`${classFilter} অভিভাবক (${recipients.length} জন)`, `${classFilter} Guardians (${recipients.length})`, lang);
 
-      const resp = await fetch(resolveApiUrl('/api/sms/send-bulk'), {
+      const hasFirebaseSession = await hasVerifiedFirebaseAuthSession();
+      if (!hasFirebaseSession) {
+        const previewLog: BulkSmsLogEntry = {
+          id: `SMS-${Date.now()}`,
+          schoolId: school.id,
+          category,
+          createdAtIso: new Date().toISOString(),
+          sentByRole: role,
+          sentByName: actorName,
+          message: bodyCheck.text,
+          targetsSummary: targetLabel,
+          recipientCount: recipients.length,
+          deliveredCount: recipients.length,
+          failedCount: 0,
+          provider: providerStatus.provider,
+          recipientsMasked: recipients.map((r, idx) => ({
+            name: r.studentName || r.name,
+            phoneMasked: maskPhoneNumber(r.phone),
+            status: 'preview' as const,
+            sidOrRef: `SBX-${Date.now().toString().slice(-6)}-${idx + 1}`,
+          })),
+        };
+        setSmsLogs((prev) => [previewLog, ...prev]);
+        onSmsDispatched?.(previewLog);
+        setDispatchSuccess(
+          b(
+            `${previewLog.deliveredCount}/${previewLog.recipientCount} নম্বরে স্যান্ডবক্স প্রিভিউ Bulk SMS প্রস্তুত হয়েছে (লাইভ SMS গেটওয়ের জন্য যাচাইকৃত Firebase অ্যাকাউন্টে লগইন করুন)।`,
+            `Sandbox preview prepared for ${previewLog.deliveredCount}/${previewLog.recipientCount} recipients (sign in with verified Firebase account for live SMS gateway dispatch).`,
+            lang
+          )
+        );
+        return;
+      }
+
+      const resp = await authorizedApiFetch('/api/sms/send-bulk', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           schoolId: school.id,
           category,
-          sentByRole: role,
           sentByName: actorName,
           message: bodyCheck.text,
           targetsSummary: targetLabel,

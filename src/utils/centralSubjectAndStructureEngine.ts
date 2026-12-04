@@ -28,6 +28,34 @@ export const SETUP_CLASS_RANGE_1_TO_10 = [
   'Class 10',
 ] as const;
 
+export const EXTENDED_DEFAULT_CLASS_LEVELS = [
+  'Pre-Primary',
+  'Playgroup',
+  'Nursery',
+  'KG',
+  'Class 1',
+  'Class 2',
+  'Class 3',
+  'Class 4',
+  'Class 5',
+  'Class 6',
+  'Class 7',
+  'Class 8',
+  'Class 9',
+  'Class 10',
+  'Class 11',
+  'Class 12',
+] as const;
+
+let uniqueStructureCounter = 0;
+
+export function nextUniqueStructureId(prefix = 'id'): string {
+  uniqueStructureCounter += 1;
+  const ts = Date.now().toString(36);
+  const rand = Math.random().toString(36).slice(2, 6);
+  return `${prefix}-${ts}-${uniqueStructureCounter}-${rand}`;
+}
+
 export const CLASS_STREAM_GROUPS: {
   id: ClassStreamGroup;
   labelBn: string;
@@ -44,12 +72,47 @@ export const SCHOOL_SETUP_TYPE_OPTIONS: {
   labelBn: string;
   labelEn: string;
 }[] = [
-  { id: 'PRIMARY', labelBn: 'প্রাথমিক', labelEn: 'Primary' },
-  { id: 'SECONDARY', labelBn: 'মাধ্যমিক', labelEn: 'Secondary' },
+  { id: 'PRIMARY', labelBn: 'প্রাথমিক', labelEn: 'Primary School' },
+  { id: 'SECONDARY', labelBn: 'মাধ্যমিক', labelEn: 'Secondary School' },
   { id: 'PRIMARY_SECONDARY', labelBn: 'প্রাথমিক ও মাধ্যমিক', labelEn: 'Primary & Secondary' },
+  { id: 'HIGHER_SECONDARY', labelBn: 'উচ্চ মাধ্যমিক কলেজ', labelEn: 'Higher Secondary College' },
   { id: 'KINDERGARTEN', labelBn: 'কিন্ডার গার্ডেন', labelEn: 'Kindergarten' },
   { id: 'MADRASA', labelBn: 'মাদ্রাসা', labelEn: 'Madrasa' },
 ];
+
+export function getPresetClassesForInstitutionType(
+  schoolType: SchoolSetupType | null | undefined
+): string[] {
+  switch (schoolType) {
+    case 'PRIMARY':
+      return ['Pre-Primary', 'Class 1', 'Class 2', 'Class 3', 'Class 4', 'Class 5'];
+    case 'SECONDARY':
+      return ['Class 6', 'Class 7', 'Class 8', 'Class 9', 'Class 10'];
+    case 'PRIMARY_SECONDARY':
+      return [...SETUP_CLASS_RANGE_1_TO_10];
+    case 'HIGHER_SECONDARY':
+      return ['Class 11', 'Class 12'];
+    case 'KINDERGARTEN':
+      return ['Playgroup', 'Nursery', 'KG', 'Class 1', 'Class 2', 'Class 3', 'Class 4', 'Class 5'];
+    case 'MADRASA':
+      return [
+        'ইবতেদায়ী ১ম',
+        'ইবতেদায়ী ২য়',
+        'ইবতেদায়ী ৩য়',
+        'ইবতেদায়ী ৪র্থ',
+        'ইবতেদায়ী ৫ম',
+        'দাখিল ৬ষ্ঠ',
+        'দাখিল ৭ম',
+        'দাখিল ৮ম',
+        'দাখিল ৯ম',
+        'দাখিল ১০ম',
+        'আলিম ১১শ',
+        'আলিম ১২শ',
+      ];
+    default:
+      return [...SETUP_CLASS_RANGE_1_TO_10];
+  }
+}
 
 export const INITIAL_GOVERNMENT_SUBJECT_FRAMEWORK: MasterSubjectFrameworkItem[] = [
   {
@@ -57,7 +120,11 @@ export const INITIAL_GOVERNMENT_SUBJECT_FRAMEWORK: MasterSubjectFrameworkItem[] 
     code: 'NCTB-101',
     nameBn: 'বাংলা',
     nameEn: 'Bangla',
-    applicableClasses: ['Class 1', 'Class 2', 'Class 3', 'Class 4', 'Class 5', 'Class 6', 'Class 7', 'Class 8', 'Class 9', 'Class 10'],
+    applicableClasses: [
+      'Class 1', 'Class 2', 'Class 3', 'Class 4', 'Class 5',
+      'Class 6', 'Class 7', 'Class 8', 'Class 9', 'Class 10',
+      'Class 11', 'Class 12',
+    ],
     weeklyPeriods: 6,
     fullMarks: 100,
     passMarks: 33,
@@ -69,7 +136,11 @@ export const INITIAL_GOVERNMENT_SUBJECT_FRAMEWORK: MasterSubjectFrameworkItem[] 
     code: 'NCTB-102',
     nameBn: 'ইংরেজি',
     nameEn: 'English',
-    applicableClasses: ['Class 1', 'Class 2', 'Class 3', 'Class 4', 'Class 5', 'Class 6', 'Class 7', 'Class 8', 'Class 9', 'Class 10'],
+    applicableClasses: [
+      'Class 1', 'Class 2', 'Class 3', 'Class 4', 'Class 5',
+      'Class 6', 'Class 7', 'Class 8', 'Class 9', 'Class 10',
+      'Class 11', 'Class 12',
+    ],
     weeklyPeriods: 6,
     fullMarks: 100,
     passMarks: 33,
@@ -81,7 +152,10 @@ export const INITIAL_GOVERNMENT_SUBJECT_FRAMEWORK: MasterSubjectFrameworkItem[] 
     code: 'NCTB-103',
     nameBn: 'গণিত',
     nameEn: 'Mathematics',
-    applicableClasses: ['Class 1', 'Class 2', 'Class 3', 'Class 4', 'Class 5', 'Class 6', 'Class 7', 'Class 8', 'Class 9', 'Class 10'],
+    applicableClasses: [
+      'Class 1', 'Class 2', 'Class 3', 'Class 4', 'Class 5',
+      'Class 6', 'Class 7', 'Class 8', 'Class 9', 'Class 10',
+    ],
     weeklyPeriods: 6,
     fullMarks: 100,
     passMarks: 33,
@@ -129,7 +203,7 @@ export const INITIAL_GOVERNMENT_SUBJECT_FRAMEWORK: MasterSubjectFrameworkItem[] 
     code: 'NCTB-107',
     nameBn: 'তথ্য ও যোগাযোগ প্রযুক্তি (ICT)',
     nameEn: 'ICT',
-    applicableClasses: ['Class 6', 'Class 7', 'Class 8', 'Class 9', 'Class 10'],
+    applicableClasses: ['Class 6', 'Class 7', 'Class 8', 'Class 9', 'Class 10', 'Class 11', 'Class 12'],
     weeklyPeriods: 3,
     fullMarks: 50,
     passMarks: 17,
@@ -141,7 +215,7 @@ export const INITIAL_GOVERNMENT_SUBJECT_FRAMEWORK: MasterSubjectFrameworkItem[] 
     code: 'NCTB-136',
     nameBn: 'পদার্থবিজ্ঞান',
     nameEn: 'Physics',
-    applicableClasses: ['Class 9', 'Class 10'],
+    applicableClasses: ['Class 9', 'Class 10', 'Class 11', 'Class 12'],
     groupName: 'science',
     weeklyPeriods: 4,
     fullMarks: 100,
@@ -154,7 +228,7 @@ export const INITIAL_GOVERNMENT_SUBJECT_FRAMEWORK: MasterSubjectFrameworkItem[] 
     code: 'NCTB-137',
     nameBn: 'রসায়ন',
     nameEn: 'Chemistry',
-    applicableClasses: ['Class 9', 'Class 10'],
+    applicableClasses: ['Class 9', 'Class 10', 'Class 11', 'Class 12'],
     groupName: 'science',
     weeklyPeriods: 4,
     fullMarks: 100,
@@ -167,7 +241,7 @@ export const INITIAL_GOVERNMENT_SUBJECT_FRAMEWORK: MasterSubjectFrameworkItem[] 
     code: 'NCTB-138',
     nameBn: 'জীববিজ্ঞান',
     nameEn: 'Biology',
-    applicableClasses: ['Class 9', 'Class 10'],
+    applicableClasses: ['Class 9', 'Class 10', 'Class 11', 'Class 12'],
     groupName: 'science',
     weeklyPeriods: 4,
     fullMarks: 100,
@@ -180,7 +254,7 @@ export const INITIAL_GOVERNMENT_SUBJECT_FRAMEWORK: MasterSubjectFrameworkItem[] 
     code: 'NCTB-153',
     nameBn: 'বাংলাদেশের ইতিহাস ও বিশ্বসভ্যতা',
     nameEn: 'History & World Civilization',
-    applicableClasses: ['Class 9', 'Class 10'],
+    applicableClasses: ['Class 9', 'Class 10', 'Class 11', 'Class 12'],
     groupName: 'humanities',
     weeklyPeriods: 4,
     fullMarks: 100,
@@ -193,7 +267,7 @@ export const INITIAL_GOVERNMENT_SUBJECT_FRAMEWORK: MasterSubjectFrameworkItem[] 
     code: 'NCTB-146',
     nameBn: 'হিসাববিজ্ঞান',
     nameEn: 'Accounting',
-    applicableClasses: ['Class 9', 'Class 10'],
+    applicableClasses: ['Class 9', 'Class 10', 'Class 11', 'Class 12'],
     groupName: 'business',
     weeklyPeriods: 4,
     fullMarks: 100,
@@ -222,6 +296,7 @@ export function createEmptySchoolSetupConfig(schoolId: string): SchoolSetupConfi
     schoolType: null,
     schoolTypeLocked: false,
     selectedClasses: [],
+    archivedClasses: [],
     classConfigs: {},
     updatedAt: new Date().toISOString(),
   };
@@ -229,61 +304,309 @@ export function createEmptySchoolSetupConfig(schoolId: string): SchoolSetupConfi
 
 export function saveSchoolTypePermanently(
   config: SchoolSetupConfig,
-  schoolType: SchoolSetupType
+  schoolType: SchoolSetupType,
+  lockType = false
 ): SchoolSetupConfig {
   return {
     ...config,
     schoolType,
-    schoolTypeLocked: true,
+    schoolTypeLocked: lockType,
     updatedAt: new Date().toISOString(),
   };
 }
 
+function buildDefaultClassConfig(
+  className: string,
+  orderIndex: number,
+  academicYear?: string,
+  existing?: ClassStructureConfig
+): ClassStructureConfig {
+  if (existing) {
+    return {
+      ...existing,
+      className,
+      orderIndex: existing.orderIndex ?? orderIndex,
+      academicYear: existing.academicYear ?? academicYear,
+      status: existing.status ?? 'active',
+    };
+  }
+  return {
+    className,
+    orderIndex,
+    academicYear,
+    status: 'active',
+    subjects: [],
+    selectedGroups: [],
+    groupSubjects: {},
+    sections: [
+      { id: nextUniqueStructureId(`sec-${className}-a`), divisionNameBn: 'বিভাগ ক', divisionNameEn: 'Section A', includedGroups: [] },
+      { id: nextUniqueStructureId(`sec-${className}-b`), divisionNameBn: 'বিভাগ খ', divisionNameEn: 'Section B', includedGroups: [] },
+    ],
+  };
+}
+
+/**
+ * Dynamic Unlimited Class Selection — supports 1, 2, 15, or 50+ classes
+ * across preset levels and custom admin-defined classes with sequence preservation.
+ */
 export function saveSelectedClassesStep(
   config: SchoolSetupConfig,
-  classes: string[]
+  classes: string[],
+  options?: { academicYear?: string }
 ): { ok: boolean; config?: SchoolSetupConfig; errorBn?: string; errorEn?: string } {
-  const unique = Array.from(new Set(classes)).filter((c) =>
-    (SETUP_CLASS_RANGE_1_TO_10 as readonly string[]).includes(c)
-  );
-  if (unique.length < 5 || unique.length > 10) {
+  const cleaned = classes
+    .map((c) => String(c || '').trim())
+    .filter((c) => c.length > 0 && c.length <= 64);
+
+  const unique: string[] = [];
+  const seenLower = new Set<string>();
+  for (const cls of cleaned) {
+    const key = cls.toLowerCase();
+    if (!seenLower.has(key)) {
+      seenLower.add(key);
+      unique.push(cls);
+    }
+  }
+
+  if (unique.length === 0) {
     return {
       ok: false,
-      errorBn: 'শ্রেণি ১ম থেকে ১০ম-এর মধ্যে সর্বনিম্ন ৫টি এবং সর্বোচ্চ ১০টি শ্রেণি নির্বাচন করুন।',
-      errorEn: 'Select between 5 and 10 classes from Class 1 to Class 10.',
+      errorBn: 'কমপক্ষে ১টি শ্রেণি নির্বাচন করুন বা নতুন শ্রেণি যোগ করুন।',
+      errorEn: 'Select or add at least 1 class.',
     };
   }
 
-  const ordered = SETUP_CLASS_RANGE_1_TO_10.filter((c) => unique.includes(c));
-  const nextClassConfigs = { ...config.classConfigs };
-  ordered.forEach((cls) => {
-    if (!nextClassConfigs[cls]) {
-      nextClassConfigs[cls] = {
-        className: cls,
-        subjects: [],
-        selectedGroups: [],
-        groupSubjects: {},
-        sections: [
-          { id: `sec-${cls}-a`, divisionNameBn: 'বিভাগ ক', divisionNameEn: 'Section A', includedGroups: [] },
-          { id: `sec-${cls}-b`, divisionNameBn: 'বিভাগ খ', divisionNameEn: 'Section B', includedGroups: [] },
-        ],
-      };
-    }
+  const nextClassConfigs: Record<string, ClassStructureConfig> = { ...config.classConfigs };
+  unique.forEach((cls, idx) => {
+    nextClassConfigs[cls] = buildDefaultClassConfig(
+      cls,
+      idx + 1,
+      options?.academicYear ?? config.academicYear,
+      nextClassConfigs[cls]
+    );
   });
+
+  const nextArchived = (config.archivedClasses ?? []).filter(
+    (c) => !unique.some((u) => u.toLowerCase() === c.toLowerCase())
+  );
 
   return {
     ok: true,
     config: {
       ...config,
-      selectedClasses: ordered,
+      ...(options?.academicYear ? { academicYear: options.academicYear } : {}),
+      selectedClasses: unique,
+      archivedClasses: nextArchived,
       classConfigs: nextClassConfigs,
       updatedAt: new Date().toISOString(),
     },
   };
 }
 
+export function addCustomClassToSetup(
+  config: SchoolSetupConfig,
+  rawClassName: string,
+  options?: {
+    academicYear?: string;
+    sections?: ClassSectionDivisionConfig[];
+    groups?: ClassStreamGroup[];
+  }
+): { ok: boolean; config?: SchoolSetupConfig; errorBn?: string; errorEn?: string } {
+  const cleanName = rawClassName.trim();
+  if (!cleanName || cleanName.length > 64) {
+    return {
+      ok: false,
+      errorBn: 'সঠিক শ্রেণির নাম লিখুন (১–৬৪ অক্ষর)।',
+      errorEn: 'Please provide a valid class name (1–64 characters).',
+    };
+  }
+
+  const exists = config.selectedClasses.some(
+    (c) => c.trim().toLowerCase() === cleanName.toLowerCase()
+  );
+  if (exists) {
+    return {
+      ok: false,
+      errorBn: `"${cleanName}" শ্রেণিটি ইতোমধ্যে যুক্ত আছে।`,
+      errorEn: `Class "${cleanName}" already exists.`,
+    };
+  }
+
+  const nextClasses = [...config.selectedClasses, cleanName];
+  const baseCfg = buildDefaultClassConfig(
+    cleanName,
+    nextClasses.length,
+    options?.academicYear ?? config.academicYear,
+    config.classConfigs[cleanName]
+  );
+  if (options?.sections && options.sections.length > 0) {
+    baseCfg.sections = [...options.sections];
+  }
+  if (options?.groups && options.groups.length > 0) {
+    baseCfg.selectedGroups = [...options.groups];
+  }
+
+  return {
+    ok: true,
+    config: {
+      ...config,
+      selectedClasses: nextClasses,
+      archivedClasses: (config.archivedClasses ?? []).filter(
+        (c) => c.toLowerCase() !== cleanName.toLowerCase()
+      ),
+      classConfigs: {
+        ...config.classConfigs,
+        [cleanName]: { ...baseCfg, status: 'active' },
+      },
+      updatedAt: new Date().toISOString(),
+    },
+  };
+}
+
+export function renameClassInSetup(
+  config: SchoolSetupConfig,
+  oldName: string,
+  rawNewName: string
+): { ok: boolean; config?: SchoolSetupConfig; errorBn?: string; errorEn?: string } {
+  const cleanNew = rawNewName.trim();
+  if (!cleanNew || cleanNew.length > 64) {
+    return {
+      ok: false,
+      errorBn: 'শ্রেণির নতুন নাম লিখুন।',
+      errorEn: 'Please enter a valid class name.',
+    };
+  }
+  if (oldName === cleanNew) {
+    return { ok: true, config };
+  }
+  const collision = config.selectedClasses.some(
+    (c) => c !== oldName && c.trim().toLowerCase() === cleanNew.toLowerCase()
+  );
+  if (collision) {
+    return {
+      ok: false,
+      errorBn: `"${cleanNew}" নামে ইতোমধ্যে আরেকটি শ্রেণি আছে।`,
+      errorEn: `Class "${cleanNew}" already exists.`,
+    };
+  }
+
+  const nextSelected = config.selectedClasses.map((c) => (c === oldName ? cleanNew : c));
+  const nextConfigs = { ...config.classConfigs };
+  const oldCfg = nextConfigs[oldName] ?? buildDefaultClassConfig(cleanNew, nextSelected.indexOf(cleanNew) + 1);
+  delete nextConfigs[oldName];
+  nextConfigs[cleanNew] = {
+    ...oldCfg,
+    className: cleanNew,
+  };
+
+  return {
+    ok: true,
+    config: {
+      ...config,
+      selectedClasses: nextSelected,
+      classConfigs: nextConfigs,
+      updatedAt: new Date().toISOString(),
+    },
+  };
+}
+
+export function reorderClassInSetup(
+  config: SchoolSetupConfig,
+  className: string,
+  direction: 'up' | 'down'
+): SchoolSetupConfig {
+  const list = [...config.selectedClasses];
+  const idx = list.indexOf(className);
+  if (idx === -1) return config;
+  const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
+  if (targetIdx < 0 || targetIdx >= list.length) return config;
+
+  const [moved] = list.splice(idx, 1);
+  list.splice(targetIdx, 0, moved);
+
+  const nextConfigs: Record<string, ClassStructureConfig> = { ...config.classConfigs };
+  list.forEach((cls, i) => {
+    nextConfigs[cls] = buildDefaultClassConfig(cls, i + 1, config.academicYear, nextConfigs[cls]);
+    nextConfigs[cls].orderIndex = i + 1;
+  });
+
+  return {
+    ...config,
+    selectedClasses: list,
+    classConfigs: nextConfigs,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export function archiveOrRestoreClassInSetup(
+  config: SchoolSetupConfig,
+  className: string,
+  archive: boolean
+): SchoolSetupConfig {
+  const archivedSet = new Set(config.archivedClasses ?? []);
+  let nextSelected = [...config.selectedClasses];
+  const nextConfigs = { ...config.classConfigs };
+
+  if (archive) {
+    archivedSet.add(className);
+    nextSelected = nextSelected.filter((c) => c !== className);
+    if (nextConfigs[className]) {
+      nextConfigs[className] = { ...nextConfigs[className], status: 'archived' };
+    }
+  } else {
+    archivedSet.delete(className);
+    if (!nextSelected.includes(className)) {
+      nextSelected.push(className);
+    }
+    nextConfigs[className] = buildDefaultClassConfig(
+      className,
+      nextSelected.indexOf(className) + 1,
+      config.academicYear,
+      nextConfigs[className]
+    );
+    nextConfigs[className].status = 'active';
+  }
+
+  return {
+    ...config,
+    selectedClasses: nextSelected,
+    archivedClasses: Array.from(archivedSet),
+    classConfigs: nextConfigs,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export function deleteClassFromSetup(
+  config: SchoolSetupConfig,
+  className: string
+): SchoolSetupConfig {
+  const nextSelected = config.selectedClasses.filter((c) => c !== className);
+  const nextArchived = (config.archivedClasses ?? []).filter((c) => c !== className);
+  const nextConfigs = { ...config.classConfigs };
+  delete nextConfigs[className];
+  return {
+    ...config,
+    selectedClasses: nextSelected,
+    archivedClasses: nextArchived,
+    classConfigs: nextConfigs,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
 export function isUpperSecondaryClass(className: string): boolean {
-  return className === 'Class 9' || className === 'Class 10';
+  const lower = className.toLowerCase();
+  return (
+    className === 'Class 9' ||
+    className === 'Class 10' ||
+    className === 'Class 11' ||
+    className === 'Class 12' ||
+    lower.includes('দাখিল ৯') ||
+    lower.includes('দাখিল ১০') ||
+    lower.includes('আলিম') ||
+    lower.includes('hsc') ||
+    lower.includes('eleven') ||
+    lower.includes('twelve')
+  );
 }
 
 export function saveClassSubjectsStep(
@@ -291,13 +614,7 @@ export function saveClassSubjectsStep(
   className: string,
   subjects: ClassSubjectDraftItem[]
 ): SchoolSetupConfig {
-  const existing = config.classConfigs[className] ?? {
-    className,
-    subjects: [],
-    selectedGroups: [],
-    groupSubjects: {},
-    sections: [],
-  };
+  const existing = config.classConfigs[className] ?? buildDefaultClassConfig(className, 1, config.academicYear);
   return {
     ...config,
     classConfigs: {
@@ -318,13 +635,7 @@ export function saveClassGroupsAndSubjectsStep(
   selectedGroups: ClassStreamGroup[],
   groupSubjects: Partial<Record<ClassStreamGroup, ClassSubjectDraftItem[]>>
 ): SchoolSetupConfig {
-  const existing = config.classConfigs[className] ?? {
-    className,
-    subjects: [],
-    selectedGroups: [],
-    groupSubjects: {},
-    sections: [],
-  };
+  const existing = config.classConfigs[className] ?? buildDefaultClassConfig(className, 1, config.academicYear);
   return {
     ...config,
     classConfigs: {
@@ -345,13 +656,7 @@ export function saveClassSectionsStep(
   className: string,
   sections: ClassSectionDivisionConfig[]
 ): SchoolSetupConfig {
-  const existing = config.classConfigs[className] ?? {
-    className,
-    subjects: [],
-    selectedGroups: [],
-    groupSubjects: {},
-    sections: [],
-  };
+  const existing = config.classConfigs[className] ?? buildDefaultClassConfig(className, 1, config.academicYear);
   return {
     ...config,
     classConfigs: {
@@ -447,6 +752,7 @@ export function importSubjectsFromMasterFramework(params: {
   targetClasses: string[];
   actorName: string;
   lockConfigs: SubjectYearLockConfig[];
+  institutionType?: SchoolSetupType;
 }): {
   addedCount: number;
   skippedLockedCount: number;
@@ -476,11 +782,12 @@ export function importSubjectsFromMasterFramework(params: {
       );
       if (dup) continue;
       next.push({
-        id: `ssub-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        id: nextUniqueStructureId('ssub'),
         schoolId: params.schoolId,
         academicYear: params.academicYear,
         className: cls,
         groupName: fw.groupName,
+        ...(params.institutionType ? { institutionType: params.institutionType } : {}),
         code: fw.code,
         nameBn: fw.nameBn,
         nameEn: fw.nameEn,
@@ -493,6 +800,7 @@ export function importSubjectsFromMasterFramework(params: {
         status: 'active',
         createdBy: params.actorName,
         createdAt: nowIso,
+        updatedAt: nowIso,
       });
       addedCount += 1;
     }
@@ -507,6 +815,9 @@ export function addInstitutionSubject(params: {
   academicYear: string;
   className: string;
   groupName?: ClassStreamGroup;
+  institutionType?: SchoolSetupType;
+  category?: string;
+  notes?: string;
   code: string;
   nameBn: string;
   nameEn: string;
@@ -516,7 +827,24 @@ export function addInstitutionSubject(params: {
   type: SchoolSubjectRecord['type'];
   actorName: string;
   lockConfigs: SubjectYearLockConfig[];
-}): { ok: boolean; nextSubjects: SchoolSubjectRecord[]; errorBn?: string; errorEn?: string } {
+}): { ok: boolean; nextSubjects: SchoolSubjectRecord[]; createdSubject?: SchoolSubjectRecord; errorBn?: string; errorEn?: string } {
+  if (!params.className.trim()) {
+    return {
+      ok: false,
+      nextSubjects: params.existingSchoolSubjects,
+      errorBn: 'শ্রেণি নির্বাচন করা আবশ্যক।',
+      errorEn: 'Class name is required.',
+    };
+  }
+  if (!params.code.trim() || !params.nameBn.trim()) {
+    return {
+      ok: false,
+      nextSubjects: params.existingSchoolSubjects,
+      errorBn: 'বিষয় কোড ও নাম লিখুন।',
+      errorEn: 'Subject code and name are required.',
+    };
+  }
+
   if (
     isYearOrClassLocked(
       params.lockConfigs,
@@ -557,15 +885,19 @@ export function addInstitutionSubject(params: {
     };
   }
 
+  const nowIso = new Date().toISOString();
   const record: SchoolSubjectRecord = {
-    id: `ssub-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    id: nextUniqueStructureId('ssub'),
     schoolId: params.schoolId,
     academicYear: params.academicYear,
-    className: params.className,
-    groupName: params.groupName,
+    className: params.className.trim(),
+    ...(params.groupName ? { groupName: params.groupName } : {}),
+    ...(params.institutionType ? { institutionType: params.institutionType } : {}),
+    ...(params.category?.trim() ? { category: params.category.trim() } : {}),
+    ...(params.notes?.trim() ? { notes: params.notes.trim() } : {}),
     code: params.code.trim(),
     nameBn: params.nameBn.trim(),
-    nameEn: params.nameEn.trim(),
+    nameEn: (params.nameEn || params.nameBn).trim(),
     weeklyPeriods: Math.max(1, Math.round(params.weeklyPeriods || 1)),
     fullMarks: safeFullMarks,
     passMarks: safePassMarks,
@@ -573,13 +905,134 @@ export function addInstitutionSubject(params: {
     origin: 'institution',
     status: 'active',
     createdBy: params.actorName,
-    createdAt: new Date().toISOString(),
+    createdAt: nowIso,
+    updatedAt: nowIso,
   };
 
   return {
     ok: true,
+    createdSubject: record,
     nextSubjects: [record, ...params.existingSchoolSubjects],
   };
+}
+
+export function updateSchoolSubject(params: {
+  subjectId: string;
+  patch: Partial<
+    Pick<
+      SchoolSubjectRecord,
+      | 'code'
+      | 'nameBn'
+      | 'nameEn'
+      | 'className'
+      | 'groupName'
+      | 'institutionType'
+      | 'academicYear'
+      | 'category'
+      | 'notes'
+      | 'weeklyPeriods'
+      | 'fullMarks'
+      | 'passMarks'
+      | 'type'
+      | 'status'
+    >
+  >;
+  existingSchoolSubjects: SchoolSubjectRecord[];
+  lockConfigs: SubjectYearLockConfig[];
+}): { ok: boolean; nextSubjects: SchoolSubjectRecord[]; updatedSubject?: SchoolSubjectRecord; errorBn?: string; errorEn?: string } {
+  const target = params.existingSchoolSubjects.find((s) => s.id === params.subjectId);
+  if (!target) {
+    return {
+      ok: false,
+      nextSubjects: params.existingSchoolSubjects,
+      errorBn: 'বিষয়টি পাওয়া যায়নি।',
+      errorEn: 'Subject not found.',
+    };
+  }
+
+  if (
+    target.isLocked ||
+    isYearOrClassLocked(params.lockConfigs, target.schoolId, target.academicYear, target.className)
+  ) {
+    return {
+      ok: false,
+      nextSubjects: params.existingSchoolSubjects,
+      errorBn: 'লক করা শ্রেণি বা শিক্ষাবর্ষের বিষয় পরিবর্তন করা যাবে না।',
+      errorEn: 'Cannot modify a subject inside a locked class or academic year.',
+    };
+  }
+
+  const nextCode = (params.patch.code ?? target.code).trim();
+  const nextBn = (params.patch.nameBn ?? target.nameBn).trim();
+  const nextEn = (params.patch.nameEn ?? target.nameEn).trim() || nextBn;
+  const nextClass = (params.patch.className ?? target.className).trim();
+  const nextYear = (params.patch.academicYear ?? target.academicYear).trim();
+  const nextGroup = params.patch.groupName !== undefined ? params.patch.groupName : target.groupName;
+
+  if (!nextCode || !nextBn || !nextClass) {
+    return {
+      ok: false,
+      nextSubjects: params.existingSchoolSubjects,
+      errorBn: 'কোড, নাম এবং শ্রেণি ফাঁকা রাখা যাবে না।',
+      errorEn: 'Code, subject name, and class cannot be empty.',
+    };
+  }
+
+  const normYear = normalizeAcademicYear(nextYear);
+  const dup = params.existingSchoolSubjects.some(
+    (s) =>
+      s.id !== target.id &&
+      s.schoolId === target.schoolId &&
+      normalizeAcademicYear(s.academicYear) === normYear &&
+      s.className === nextClass &&
+      (s.groupName ?? '') === (nextGroup ?? '') &&
+      (s.code.trim().toLowerCase() === nextCode.toLowerCase() ||
+        s.nameEn.trim().toLowerCase() === nextEn.toLowerCase() ||
+        s.nameBn.trim() === nextBn)
+  );
+  if (dup) {
+    return {
+      ok: false,
+      nextSubjects: params.existingSchoolSubjects,
+      errorBn: 'এই শ্রেণিতে একই কোড বা নামের আরেকটি বিষয় আছে।',
+      errorEn: 'Another subject with the same code or name exists in this class.',
+    };
+  }
+
+  const safeFullMarks = Math.max(1, Math.round(params.patch.fullMarks ?? target.fullMarks ?? 100));
+  const rawPass = params.patch.passMarks ?? target.passMarks ?? Math.round(safeFullMarks * 0.33);
+  const safePassMarks = Math.max(0, Math.min(Math.round(rawPass), safeFullMarks));
+
+  const updated: SchoolSubjectRecord = {
+    ...target,
+    ...params.patch,
+    code: nextCode,
+    nameBn: nextBn,
+    nameEn: nextEn,
+    className: nextClass,
+    academicYear: nextYear,
+    groupName: nextGroup,
+    weeklyPeriods: Math.max(1, Math.round(params.patch.weeklyPeriods ?? target.weeklyPeriods ?? 1)),
+    fullMarks: safeFullMarks,
+    passMarks: safePassMarks,
+    updatedAt: new Date().toISOString(),
+  };
+
+  return {
+    ok: true,
+    updatedSubject: updated,
+    nextSubjects: params.existingSchoolSubjects.map((s) => (s.id === target.id ? updated : s)),
+  };
+}
+
+export function restoreSchoolSubject(
+  subjectId: string,
+  existingSchoolSubjects: SchoolSubjectRecord[]
+): SchoolSubjectRecord[] {
+  const nowIso = new Date().toISOString();
+  return existingSchoolSubjects.map((s) =>
+    s.id === subjectId ? { ...s, status: 'active', updatedAt: nowIso } : s
+  );
 }
 
 export function bulkApplySubjectsToClasses(params: {
@@ -612,11 +1065,12 @@ export function bulkApplySubjectsToClasses(params: {
       if (dup) continue;
       next.push({
         ...src,
-        id: `ssub-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        id: nextUniqueStructureId('ssub'),
         className: cls,
         academicYear: params.academicYear,
         createdBy: params.actorName,
         createdAt: nowIso,
+        updatedAt: nowIso,
       });
       appliedCount += 1;
     }
@@ -653,10 +1107,11 @@ export function copySubjectsFromPreviousYear(params: {
     if (dup) continue;
     next.push({
       ...src,
-      id: `ssub-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      id: nextUniqueStructureId('ssub'),
       academicYear: params.toYear,
       createdBy: params.actorName,
       createdAt: nowIso,
+      updatedAt: nowIso,
     });
     copiedCount += 1;
   }
@@ -772,7 +1227,7 @@ export function removeOrArchiveSchoolSubject(params: {
         action: 'archived',
         usedIn: usage.usedIn,
         nextSubjects: params.existingSchoolSubjects.map((s) =>
-          s.id === params.subjectId ? { ...s, status: 'archived' } : s
+          s.id === params.subjectId ? { ...s, status: 'archived', updatedAt: new Date().toISOString() } : s
         ),
       };
     }

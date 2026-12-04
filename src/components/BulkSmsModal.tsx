@@ -29,6 +29,7 @@ import {
   type SmsGatewayProvider,
 } from '../utils/bulkSmsEngine';
 import { resolveApiUrl } from '../utils/deploymentConfig';
+import { authorizedApiFetch, hasVerifiedFirebaseAuthSession } from '../utils/apiAuthClient';
 import { b } from '../i18n/translations';
 
 interface BulkSmsModalProps {
@@ -213,13 +214,39 @@ export const BulkSmsModal: React.FC<BulkSmsModalProps> = ({
 
     setSending(true);
     try {
-      const res = await fetch(resolveApiUrl('/api/sms/send-bulk'), {
+      const hasFirebaseSession = await hasVerifiedFirebaseAuthSession();
+      if (!hasFirebaseSession) {
+        const previewLog: BulkSmsLogEntry = {
+          id: `SMS-${Date.now()}`,
+          schoolId: school.id,
+          category,
+          createdAtIso: new Date().toISOString(),
+          sentByRole: role,
+          sentByName: actorName,
+          message: smsStats.text,
+          targetsSummary: `${audience}${classFilter !== 'all' ? `:${classFilter}` : ''} (${selectedRecipients.length})`,
+          recipientCount: selectedRecipients.length,
+          deliveredCount: selectedRecipients.length,
+          failedCount: 0,
+          provider: gatewayProvider,
+          recipientsMasked: selectedRecipients.map((r, idx) => ({
+            name: r.studentName || r.name,
+            phoneMasked: maskPhoneNumber(r.phone),
+            status: 'preview' as const,
+            sidOrRef: `SBX-${Date.now().toString().slice(-6)}-${idx + 1}`,
+          })),
+        };
+        setLastResult(previewLog);
+        onSmsDispatched?.(previewLog);
+        return;
+      }
+
+      const res = await authorizedApiFetch('/api/sms/send-bulk', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           schoolId: school.id,
           category,
-          sentByRole: role,
           sentByName: actorName,
           message: smsStats.text,
           targetsSummary: `${audience}${classFilter !== 'all' ? `:${classFilter}` : ''} (${selectedRecipients.length})`,

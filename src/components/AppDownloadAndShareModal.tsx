@@ -7,11 +7,13 @@ import {
   Globe,
   Mail,
   MessageCircle,
+  QrCode,
   Send,
   Share2,
   Smartphone,
   X,
 } from 'lucide-react';
+import QRCode from 'qrcode';
 import type { Language } from '../types';
 import { b } from '../i18n/translations';
 import { usePWAInstall } from '../hooks/usePWAInstall';
@@ -48,6 +50,8 @@ export const AppDownloadAndShareModal: React.FC<AppDownloadAndShareModalProps> =
   const [copiedKey, setCopiedKey] = useState<'web' | 'apk' | 'invite' | null>(null);
   const [shareFeedback, setShareFeedback] = useState<string | null>(null);
   const [showInstallGuide, setShowInstallGuide] = useState<boolean>(false);
+  const [webQrDataUrl, setWebQrDataUrl] = useState<string>('');
+  const [apkQrDataUrl, setApkQrDataUrl] = useState<string>('');
 
   useEffect(() => {
     if (!open) return;
@@ -85,6 +89,24 @@ export const AppDownloadAndShareModal: React.FC<AppDownloadAndShareModalProps> =
       mounted = false;
     };
   }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    QRCode.toDataURL(webUrl, { width: 220, margin: 1, color: { dark: '#0f172a', light: '#ffffff' } })
+      .then((url) => {
+        if (active) setWebQrDataUrl(url);
+      })
+      .catch(() => {});
+    QRCode.toDataURL(apkUrl, { width: 220, margin: 1, color: { dark: '#0a2463', light: '#ffffff' } })
+      .then((url) => {
+        if (active) setApkQrDataUrl(url);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [open, webUrl, apkUrl]);
 
   useEffect(() => {
     if (!open) return;
@@ -454,6 +476,88 @@ export const AppDownloadAndShareModal: React.FC<AppDownloadAndShareModalProps> =
                 {copiedKey === 'invite' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
                 <span>{copiedKey === 'invite' ? b('কপি ✓', 'Copied', lang) : b('সব কপি', 'Copy All', lang)}</span>
               </button>
+            </div>
+          </div>
+
+          {/* 2B. Mobile Camera QR Quick-Scan (No Domain Typing Needed) */}
+          <div
+            data-testid="modal-qr-access-section"
+            className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-4 space-y-3"
+          >
+            <div className="flex items-center gap-2">
+              <div className="w-8 h-8 rounded-lg bg-teal-600 text-white flex items-center justify-center shrink-0">
+                <QrCode className="w-4 h-4" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  {b('QR কোড স্ক্যান করে মোবাইলে খুলুন (টাইপ ছাড়াই)', 'Scan QR Code on Any Phone (No URL Typing Needed)', lang)}
+                </h3>
+                <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                  {b(
+                    'ডোমেইন নাম ছাড়াই যেকোনো মোবাইল ক্যামেরা বা Google Lens দিয়ে স্ক্যান করে সরাসরি ওয়েব অ্যাপ ও APK খুলুন।',
+                    'Scan with any mobile camera or Google Lens to open the Web App or APK without typing a long URL.',
+                    lang
+                  )}
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-800/50 p-3 flex items-center gap-3">
+                {webQrDataUrl && (
+                  <img
+                    src={webQrDataUrl}
+                    alt="PSMS Web App QR Code"
+                    className="w-20 h-20 rounded-lg bg-white p-1 border border-slate-200 shrink-0"
+                  />
+                )}
+                <div className="min-w-0 space-y-1.5">
+                  <div className="text-xs font-bold text-slate-900 dark:text-white">
+                    {b('ওয়েব অ্যাপ QR', 'Web App QR', lang)}
+                  </div>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                    {b('স্ক্যান করে হোম স্ক্রিনে Add করুন', 'Scan & Add to Home Screen', lang)}
+                  </p>
+                  {webQrDataUrl && (
+                    <a
+                      href={webQrDataUrl}
+                      download="psms-web-qr.png"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold"
+                    >
+                      <Download className="w-3 h-3" />
+                      <span>{b('QR সেভ করুন', 'Save QR', lang)}</span>
+                    </a>
+                  )}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-800/50 p-3 flex items-center gap-3">
+                {apkQrDataUrl && (
+                  <img
+                    src={apkQrDataUrl}
+                    alt="PSMS Android APK QR Code"
+                    className="w-20 h-20 rounded-lg bg-white p-1 border border-slate-200 shrink-0"
+                  />
+                )}
+                <div className="min-w-0 space-y-1.5">
+                  <div className="text-xs font-bold text-slate-900 dark:text-white">
+                    {b('Android APK QR', 'Android APK QR', lang)}
+                  </div>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                    {b('স্ক্যান করে সরাসরি .apk ডাউনলোড', 'Scan for direct .apk download', lang)}
+                  </p>
+                  {apkQrDataUrl && (
+                    <a
+                      href={apkQrDataUrl}
+                      download="psms-apk-qr.png"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-semibold"
+                    >
+                      <Download className="w-3 h-3" />
+                      <span>{b('QR সেভ করুন', 'Save QR', lang)}</span>
+                    </a>
+                  )}
+                </div>
+              </div>
             </div>
           </div>
 

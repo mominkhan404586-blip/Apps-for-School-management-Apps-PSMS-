@@ -1,17 +1,22 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Archive,
+  ArrowDown,
+  ArrowUp,
   BookOpen,
   CheckCircle2,
   Copy,
   Download,
+  Edit3,
   Layers,
   Lock,
   Plus,
+  RotateCcw,
   Save,
   ShieldCheck,
   Trash2,
   Unlock,
+  X,
 } from 'lucide-react';
 import type {
   ClassSectionDivisionConfig,
@@ -33,23 +38,33 @@ import type {
 } from '../types';
 import { b } from '../i18n/translations';
 import {
+  addCustomClassToSetup,
   addInstitutionSubject,
+  archiveOrRestoreClassInSetup,
   bulkApplySubjectsToClasses,
   CLASS_STREAM_GROUPS,
   copySubjectsFromPreviousYear,
   createEmptySchoolSetupConfig,
+  deleteClassFromSetup,
+  EXTENDED_DEFAULT_CLASS_LEVELS,
+  getPresetClassesForInstitutionType,
   importSubjectsFromMasterFramework,
   isUpperSecondaryClass,
   isYearOrClassLocked,
+  nextUniqueStructureId,
+  normalizeAcademicYear,
   previewMasterFrameworkImport,
   removeOrArchiveSchoolSubject,
+  renameClassInSetup,
+  reorderClassInSetup,
+  restoreSchoolSubject,
   saveClassGroupsAndSubjectsStep,
   saveClassSectionsStep,
   saveClassSubjectsStep,
   saveSchoolTypePermanently,
   saveSelectedClassesStep,
   SCHOOL_SETUP_TYPE_OPTIONS,
-  SETUP_CLASS_RANGE_1_TO_10,
+  updateSchoolSubject,
 } from '../utils/centralSubjectAndStructureEngine';
 
 export interface SchoolClassSubjectWorkspaceProps {
@@ -102,12 +117,33 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
     setup.schoolType ?? 'PRIMARY_SECONDARY'
   );
   const [selectedClassSet, setSelectedClassSet] = useState<string[]>(setup.selectedClasses);
+  const [customClassInput, setCustomClassInput] = useState('');
+  const [setupAcademicYear, setSetupAcademicYear] = useState(setup.academicYear || '2026');
+  const [renamingClass, setRenamingClass] = useState<string | null>(null);
+  const [renameClassDraft, setRenameClassDraft] = useState('');
   const [activeClassTab, setActiveClassTab] = useState<string>(
     setup.selectedClasses[0] || 'Class 1'
   );
   const [classNotice, setClassNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
-  // Per-class incremental editing buffers
+  // Sync draft state whenever hydrated setup updates from Firebase / backend
+  useEffect(() => {
+    if (schoolSetup?.schoolType) {
+      setPendingType(schoolSetup.schoolType);
+    }
+    if (schoolSetup?.academicYear) {
+      setSetupAcademicYear(schoolSetup.academicYear);
+    }
+    if (schoolSetup?.selectedClasses) {
+      setSelectedClassSet(schoolSetup.selectedClasses);
+      setActiveClassTab((prev) =>
+        schoolSetup.selectedClasses.includes(prev)
+          ? prev
+          : schoolSetup.selectedClasses[0] || prev || 'Class 1'
+      );
+    }
+  }, [schoolSetup]);
+
   const activeClassConfig = setup.classConfigs[activeClassTab];
   const [subDraftNameBn, setSubDraftNameBn] = useState('');
   const [subDraftNameEn, setSubDraftNameEn] = useState('');
@@ -120,11 +156,26 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
     ]
   );
 
+  useEffect(() => {
+    const existing = setup.classConfigs[activeClassTab];
+    if (existing?.sections?.length) {
+      setSectionDrafts(existing.sections);
+    } else {
+      setSectionDrafts([
+        { id: `sec-${activeClassTab}-a`, divisionNameBn: 'বিভাগ ক', divisionNameEn: 'Section A', includedGroups: [] },
+        { id: `sec-${activeClassTab}-b`, divisionNameBn: 'বিভাগ খ', divisionNameEn: 'Section B', includedGroups: [] },
+      ]);
+    }
+  }, [activeClassTab, setup.classConfigs]);
+
   // Centralized Subject Registry state
   const [academicYear, setAcademicYear] = useState('২০২৬');
   const [copySourceYear, setCopySourceYear] = useState('২০২৫');
-  const [registryClassFilter, setRegistryClassFilter] = useState<string>('Class 4');
+  const [registryClassFilter, setRegistryClassFilter] = useState<string>(
+    setup.selectedClasses[0] || 'Class 4'
+  );
   const [registryGroupFilter, setRegistryGroupFilter] = useState<ClassStreamGroup | ''>('');
+  const [showArchivedSubjects, setShowArchivedSubjects] = useState(true);
   const [showImportPreview, setShowImportPreview] = useState(false);
 
   const [newSubCode, setNewSubCode] = useState('');
@@ -132,21 +183,70 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
   const [newSubEn, setNewSubEn] = useState('');
   const [newSubPeriods, setNewSubPeriods] = useState(5);
   const [newSubFullMarks, setNewSubFullMarks] = useState(100);
+  const [newSubPassMarks, setNewSubPassMarks] = useState(33);
   const [newSubType, setNewSubType] = useState<SchoolSubjectRecord['type']>('Compulsory');
+  const [newSubCategory, setNewSubCategory] = useState('');
   const [bulkTargetClasses, setBulkTargetClasses] = useState<string[]>([]);
   const [registryBanner, setRegistryBanner] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // Inline Subject Edit state
+  const [editingSubjectId, setEditingSubjectId] = useState<string | null>(null);
+  const [editSubCode, setEditSubCode] = useState('');
+  const [editSubBn, setEditSubBn] = useState('');
+  const [editSubEn, setEditSubEn] = useState('');
+  const [editSubClass, setEditSubClass] = useState('');
+  const [editSubPeriods, setEditSubPeriods] = useState(4);
+  const [editSubFullMarks, setEditSubFullMarks] = useState(100);
+  const [editSubPassMarks, setEditSubPassMarks] = useState(33);
+  const [editSubType, setEditSubType] = useState<SchoolSubjectRecord['type']>('Compulsory');
+  const [editSubCategory, setEditSubCategory] = useState('');
 
   const isSchoolAdmin = role === 'school_admin' || role === 'central_admin';
   const teacherCanEdit =
     isSchoolAdmin ||
     (role === 'teacher' && Boolean(teacherPermission?.allowAdd || teacherPermission?.allowEdit));
 
+  const effectiveInstitutionType = setup.schoolType ?? pendingType;
+
+  const presetClassesForType = useMemo(
+    () => getPresetClassesForInstitutionType(effectiveInstitutionType),
+    [effectiveInstitutionType]
+  );
+
+  const allAvailableClassOptions = useMemo(() => {
+    const merged: string[] = [];
+    const seen = new Set<string>();
+    const pushUnique = (name: string) => {
+      const clean = name.trim();
+      if (!clean) return;
+      const key = clean.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        merged.push(clean);
+      }
+    };
+    setup.selectedClasses.forEach(pushUnique);
+    selectedClassSet.forEach(pushUnique);
+    presetClassesForType.forEach(pushUnique);
+    schoolSubjects
+      .filter((s) => s.schoolId === schoolId)
+      .forEach((s) => pushUnique(s.className));
+    EXTENDED_DEFAULT_CLASS_LEVELS.forEach(pushUnique);
+    return merged;
+  }, [setup.selectedClasses, selectedClassSet, presetClassesForType, schoolSubjects, schoolId]);
+
+  useEffect(() => {
+    if (allAvailableClassOptions.length > 0 && !allAvailableClassOptions.includes(registryClassFilter)) {
+      setRegistryClassFilter(setup.selectedClasses[0] || allAvailableClassOptions[0]);
+    }
+  }, [allAvailableClassOptions, registryClassFilter, setup.selectedClasses]);
+
   const targetImportClasses = useMemo(
     () =>
       setup.selectedClasses.length > 0
         ? setup.selectedClasses
-        : [...SETUP_CLASS_RANGE_1_TO_10],
-    [setup.selectedClasses]
+        : presetClassesForType,
+    [setup.selectedClasses, presetClassesForType]
   );
 
   const importPreview = useMemo(
@@ -161,16 +261,19 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
     [masterFramework, schoolSubjects, schoolId, academicYear, targetImportClasses]
   );
 
+  const normSelectedYear = normalizeAcademicYear(academicYear);
+
   const filteredSchoolSubjects = useMemo(
     () =>
       schoolSubjects.filter(
         (s) =>
           s.schoolId === schoolId &&
-          s.academicYear === academicYear &&
+          normalizeAcademicYear(s.academicYear) === normSelectedYear &&
           (!registryClassFilter || s.className === registryClassFilter) &&
-          (!registryGroupFilter || s.groupName === registryGroupFilter)
+          (!registryGroupFilter || s.groupName === registryGroupFilter) &&
+          (showArchivedSubjects || s.status === 'active')
       ),
-    [schoolSubjects, schoolId, academicYear, registryClassFilter, registryGroupFilter]
+    [schoolSubjects, schoolId, normSelectedYear, registryClassFilter, registryGroupFilter, showArchivedSubjects]
   );
 
   const yearLocked = isYearOrClassLocked(lockConfigs, schoolId, academicYear);
@@ -207,17 +310,53 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
     );
   };
 
-  const handleSavePermanentSchoolType = () => {
-    const next = saveSchoolTypePermanently(setup, pendingType);
+  const handleSaveInstitutionType = (lockType = false) => {
+    const next = saveSchoolTypePermanently(
+      { ...setup, academicYear: setupAcademicYear },
+      pendingType,
+      lockType
+    );
     onSaveSchoolSetup(next);
     setClassNotice({
       ok: true,
-      text: b('বিদ্যালয়ের ধরন স্থায়ীভাবে সংরক্ষিত হয়েছে।', 'School Type permanently saved.', lang),
+      text: b(
+        'প্রতিষ্ঠানের ধরন ও শিক্ষাবর্ষ ডাটাবেজে সংরক্ষিত হয়েছে। এখন প্রয়োজনমতো শ্রেণি যোগ বা সম্পাদনা করুন।',
+        'Institution type and academic year saved to database. Add or edit unlimited classes below.',
+        lang
+      ),
     });
   };
 
+  const handleApplyPresetForType = () => {
+    const merged = Array.from(new Set([...selectedClassSet, ...presetClassesForType]));
+    setSelectedClassSet(merged);
+    const res = saveSelectedClassesStep(
+      { ...setup, schoolType: pendingType, academicYear: setupAcademicYear },
+      merged,
+      { academicYear: setupAcademicYear }
+    );
+    if (res.ok && res.config) {
+      onSaveSchoolSetup(res.config);
+      if (res.config.selectedClasses.length > 0) {
+        switchActiveClass(res.config.selectedClasses[0]);
+      }
+      setClassNotice({
+        ok: true,
+        text: b(
+          `${merged.length}টি শ্রেণি (প্রিসেটসহ) সংরক্ষিত হয়েছে।`,
+          `Saved ${merged.length} classes including institution preset.`,
+          lang
+        ),
+      });
+    }
+  };
+
   const handleSaveClassSelection = () => {
-    const res = saveSelectedClassesStep(setup, selectedClassSet);
+    const res = saveSelectedClassesStep(
+      { ...setup, schoolType: setup.schoolType ?? pendingType, academicYear: setupAcademicYear },
+      selectedClassSet,
+      { academicYear: setupAcademicYear }
+    );
     if (!res.ok || !res.config) {
       setClassNotice({
         ok: false,
@@ -226,21 +365,104 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
       return;
     }
     onSaveSchoolSetup(res.config);
-    if (res.config.selectedClasses.length > 0) {
+    if (res.config.selectedClasses.length > 0 && !res.config.selectedClasses.includes(activeClassTab)) {
       switchActiveClass(res.config.selectedClasses[0]);
     }
     setClassNotice({
       ok: true,
       text: b(
-        `${res.config.selectedClasses.length}টি শ্রেণি সংরক্ষিত হয়েছে। এখন ডানদিকের প্রতিটি শ্রেণি মেনুতে বিষয় ও ২টি বিভাগ সেভ করুন।`,
-        `${res.config.selectedClasses.length} classes saved. Save subjects and 2 sections in each class tab.`,
+        `${res.config.selectedClasses.length}টি শ্রেণি স্থায়ীভাবে সংরক্ষিত হয়েছে।`,
+        `${res.config.selectedClasses.length} classes saved permanently.`,
         lang
       ),
     });
   };
 
+  const handleAddCustomClass = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const res = addCustomClassToSetup(
+      { ...setup, schoolType: setup.schoolType ?? pendingType, academicYear: setupAcademicYear },
+      customClassInput,
+      { academicYear: setupAcademicYear }
+    );
+    if (!res.ok || !res.config) {
+      setClassNotice({
+        ok: false,
+        text: (lang === 'bn' ? res.errorBn : res.errorEn) || 'Error',
+      });
+      return;
+    }
+    onSaveSchoolSetup(res.config);
+    setSelectedClassSet(res.config.selectedClasses);
+    switchActiveClass(customClassInput.trim());
+    setCustomClassInput('');
+    setClassNotice({
+      ok: true,
+      text: b(
+        `নতুন শ্রেণি "${res.config.selectedClasses[res.config.selectedClasses.length - 1]}" ডাটাবেজে সংরক্ষিত হয়েছে।`,
+        `Custom class "${res.config.selectedClasses[res.config.selectedClasses.length - 1]}" saved to database.`,
+        lang
+      ),
+    });
+  };
+
+  const handleCommitRenameClass = (oldName: string) => {
+    const res = renameClassInSetup(setup, oldName, renameClassDraft);
+    if (!res.ok || !res.config) {
+      setClassNotice({ ok: false, text: (lang === 'bn' ? res.errorBn : res.errorEn) || 'Error' });
+      return;
+    }
+    onSaveSchoolSetup(res.config);
+    setSelectedClassSet(res.config.selectedClasses);
+    if (activeClassTab === oldName) {
+      setActiveClassTab(renameClassDraft.trim());
+    }
+    setRenamingClass(null);
+    setRenameClassDraft('');
+    setClassNotice({
+      ok: true,
+      text: b('শ্রেণির নাম সফলভাবে পরিবর্তন ও সংরক্ষিত হয়েছে।', 'Class renamed and saved.', lang),
+    });
+  };
+
+  const handleReorderClass = (cls: string, dir: 'up' | 'down') => {
+    const next = reorderClassInSetup(setup, cls, dir);
+    onSaveSchoolSetup(next);
+    setSelectedClassSet(next.selectedClasses);
+  };
+
+  const handleArchiveOrRestoreClass = (cls: string, archive: boolean) => {
+    const next = archiveOrRestoreClassInSetup(setup, cls, archive);
+    onSaveSchoolSetup(next);
+    setSelectedClassSet(next.selectedClasses);
+    if (archive && activeClassTab === cls && next.selectedClasses.length > 0) {
+      switchActiveClass(next.selectedClasses[0]);
+    } else if (!archive) {
+      switchActiveClass(cls);
+    }
+    setClassNotice({
+      ok: true,
+      text: archive
+        ? b(`"${cls}" আর্কাইভ করা হয়েছে।`, `Archived "${cls}".`, lang)
+        : b(`"${cls}" পুনরুদ্ধার করা হয়েছে।`, `Restored "${cls}".`, lang),
+    });
+  };
+
+  const handleDeleteClass = (cls: string) => {
+    const next = deleteClassFromSetup(setup, cls);
+    onSaveSchoolSetup(next);
+    setSelectedClassSet(next.selectedClasses);
+    if (activeClassTab === cls) {
+      setActiveClassTab(next.selectedClasses[0] || '');
+    }
+    setClassNotice({
+      ok: true,
+      text: b(`"${cls}" স্থায়ীভাবে মুছে ফেলা হয়েছে।`, `Deleted "${cls}" permanently.`, lang),
+    });
+  };
+
   const handleAddSubjectToClassTab = () => {
-    if (!subDraftNameBn.trim()) return;
+    if (!subDraftNameBn.trim() || !activeClassTab) return;
     const draft: ClassSubjectDraftItem = {
       code: subDraftCode.trim() || `SUB-${Math.floor(100 + Math.random() * 900)}`,
       nameBn: subDraftNameBn.trim(),
@@ -280,13 +502,14 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
   };
 
   const handleToggleYearLock = () => {
+    const norm = normalizeAcademicYear(academicYear);
     const existing = lockConfigs.find(
-      (l) => l.schoolId === schoolId && l.academicYear === academicYear
+      (l) => l.schoolId === schoolId && normalizeAcademicYear(l.academicYear) === norm
     );
     if (existing) {
       onChangeLockConfigs(
         lockConfigs.map((l) =>
-          l.schoolId === schoolId && l.academicYear === academicYear
+          l.schoolId === schoolId && normalizeAcademicYear(l.academicYear) === norm
             ? { ...l, yearLocked: !l.yearLocked }
             : l
         )
@@ -295,6 +518,7 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
       onChangeLockConfigs([
         ...lockConfigs,
         {
+          id: `${schoolId}__${academicYear}`,
           schoolId,
           academicYear,
           yearLocked: true,
@@ -304,6 +528,52 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
     }
   };
 
+  const beginEditSubject = (sub: SchoolSubjectRecord) => {
+    setEditingSubjectId(sub.id);
+    setEditSubCode(sub.code);
+    setEditSubBn(sub.nameBn);
+    setEditSubEn(sub.nameEn);
+    setEditSubClass(sub.className);
+    setEditSubPeriods(sub.weeklyPeriods);
+    setEditSubFullMarks(sub.fullMarks);
+    setEditSubPassMarks(sub.passMarks);
+    setEditSubType(sub.type);
+    setEditSubCategory(sub.category ?? '');
+  };
+
+  const handleSaveSubjectEdit = () => {
+    if (!editingSubjectId) return;
+    const res = updateSchoolSubject({
+      subjectId: editingSubjectId,
+      patch: {
+        code: editSubCode,
+        nameBn: editSubBn,
+        nameEn: editSubEn,
+        className: editSubClass,
+        weeklyPeriods: editSubPeriods,
+        fullMarks: editSubFullMarks,
+        passMarks: editSubPassMarks,
+        type: editSubType,
+        category: editSubCategory || undefined,
+      },
+      existingSchoolSubjects: schoolSubjects,
+      lockConfigs,
+    });
+    if (!res.ok) {
+      setRegistryBanner({
+        ok: false,
+        text: (lang === 'bn' ? res.errorBn : res.errorEn) || 'Error updating subject',
+      });
+      return;
+    }
+    onChangeSchoolSubjects(res.nextSubjects);
+    setEditingSubjectId(null);
+    setRegistryBanner({
+      ok: true,
+      text: b('বিষয়ের তথ্য সফলভাবে হালনাগাদ ও সংরক্ষিত হয়েছে।', 'Subject updated and saved to database.', lang),
+    });
+  };
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4">
@@ -311,13 +581,13 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
           <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
             <Layers className="w-5 h-5 text-emerald-700 dark:text-emerald-400" />
             {workspaceTab === 'setup'
-              ? b('বিদ্যালয় কার্যক্রম — ধাপে ধাপে স্থায়ী সেটআপ', 'School Setup — Permanent Class & Division Wizard', lang)
-              : b('শ্রেণীভিত্তিক বিষয় ব্যবস্থাপনা', 'Centralized Class-Wise Subject Registry', lang)}
+              ? b('প্রতিষ্ঠানের ধরন ও আনলিমিটেড শ্রেণি সেটআপ', 'Institution Type & Unlimited Dynamic Class Setup', lang)
+              : b('আনলিমিটেড শ্রেণীভিত্তিক বিষয় ব্যবস্থাপনা', 'Unlimited Class-Wise Subject Registry', lang)}
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
             {b(
-              'ধাপ-ভিত্তিক শ্রেণি ও গ্রুপ কনফিগারেশন এবং সরকারি কাঠামো থেকে বর্ষভিত্তিক বিষয় সিঙ্ক।',
-              'Incremental class & group setup plus academic-year scoped subject governance.',
+              'যেকোনো সংখ্যক শ্রেণি, কাস্টম শ্রেণি, শাখা/গ্রুপ এবং আনলিমিটেড বিষয় Firebase ডাটাবেজে সংরক্ষণ করুন।',
+              'Configure any institution type, unlimited custom classes, sections, and subjects synced to Firebase.',
               lang
             )}
           </p>
@@ -333,7 +603,7 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
                 : 'text-slate-600 dark:text-slate-300'
             }`}
           >
-            {b('বিদ্যালয় কার্যক্রম (Setup)', 'School Setup Wizard', lang)}
+            {b('প্রতিষ্ঠান ও শ্রেণি সেটআপ', 'Institution & Classes', lang)}
           </button>
           <button
             type="button"
@@ -352,18 +622,32 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
 
       {workspaceTab === 'setup' ? (
         <div className="space-y-4 text-xs">
-          {/* Step 1: Permanent School Type */}
+          {/* Step 1: Institution Type & Academic Year Management */}
           <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                {b('ধাপ ১: বিদ্যালয়ের ধরন (একবার সেভ করলে স্থায়ী)', 'Step 1: Permanent School Type', lang)}
+                {b('ধাপ ১: প্রতিষ্ঠানের ধরন ও শিক্ষাবর্ষ কনফিগারেশন', 'Step 1: Institution Type & Academic Year', lang)}
               </h3>
-              {setup.schoolTypeLocked && (
-                <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-semibold">
-                  <Lock className="w-3.5 h-3.5" />
-                  {b('স্থায়ীভাবে সংরক্ষিত', 'Locked Permanently', lang)}
-                </span>
-              )}
+              <div className="flex items-center gap-2">
+                {setup.schoolType && (
+                  <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-semibold">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    {SCHOOL_SETUP_TYPE_OPTIONS.find((o) => o.id === setup.schoolType)?.[
+                      lang === 'bn' ? 'labelBn' : 'labelEn'
+                    ] ?? setup.schoolType}
+                  </span>
+                )}
+                {setup.schoolTypeLocked && isSchoolAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => onSaveSchoolSetup({ ...setup, schoolTypeLocked: false, updatedAt: new Date().toISOString() })}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-amber-300 text-amber-800 dark:text-amber-300 font-semibold cursor-pointer"
+                  >
+                    <Unlock className="w-3 h-3" />
+                    {b('ধরন পরিবর্তন আনলক', 'Unlock Type', lang)}
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="flex flex-wrap gap-2">
@@ -376,7 +660,7 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
                   className={`px-3.5 py-2 rounded-xl border font-semibold cursor-pointer disabled:opacity-65 ${
                     (setup.schoolTypeLocked ? setup.schoolType : pendingType) === opt.id
                       ? 'border-emerald-600 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300'
-                      : 'border-slate-200 dark:border-slate-700'
+                      : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
                   }`}
                 >
                   {lang === 'bn' ? opt.labelBn : opt.labelEn}
@@ -384,60 +668,256 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
               ))}
             </div>
 
-            {!setup.schoolTypeLocked && isSchoolAdmin && (
-              <button
-                type="button"
-                data-testid="save-school-type-permanent-btn"
-                onClick={handleSavePermanentSchoolType}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-semibold cursor-pointer"
-              >
-                <Save className="w-3.5 h-3.5" />
-                {b('ধরন স্থায়ীভাবে সংরক্ষণ করুন', 'Save School Type Permanently', lang)}
-              </button>
-            )}
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <label className="font-semibold text-slate-600 dark:text-slate-300">
+                {b('বর্তমান শিক্ষাবর্ষ:', 'Academic Year:', lang)}
+              </label>
+              <input
+                type="text"
+                value={setupAcademicYear}
+                onChange={(e) => setSetupAcademicYear(e.target.value)}
+                className="w-28 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono"
+              />
+              {isSchoolAdmin && (
+                <>
+                  <button
+                    type="button"
+                    data-testid="save-school-type-permanent-btn"
+                    onClick={() => handleSaveInstitutionType(false)}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-semibold cursor-pointer"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    {b('প্রতিষ্ঠানের ধরন সংরক্ষণ করুন', 'Save Institution Type', lang)}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="apply-institution-preset-classes-btn"
+                    onClick={handleApplyPresetForType}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-blue-600 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/30 font-semibold cursor-pointer"
+                  >
+                    <Layers className="w-3.5 h-3.5" />
+                    {b('এই ধরনের ডিফল্ট শ্রেণি যুক্ত করুন', 'Load Preset Classes for Type', lang)}
+                  </button>
+                </>
+              )}
+            </div>
           </section>
 
-          {/* Step 2: Select 5-10 Classes */}
-          <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3">
+          {/* Step 2: Unlimited Dynamic Class Management */}
+          <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                {b('ধাপ ২: শ্রেণি নির্বাচন (সর্বনিম্ন ৫টি, সর্বোচ্চ ১০টি)', 'Step 2: Select 5–10 Classes (Class 1 – Class 10)', lang)}
-              </h3>
-              <span className="font-mono tabular-nums text-slate-500">
-                {b('নির্বাচিত', 'Selected', lang)}: {selectedClassSet.length}/10
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  {b(
+                    'ধাপ ২: আনলিমিটেড ডাইনামিক শ্রেণি ব্যবস্থাপনা (১টি থেকে ৫০+ শ্রেণি)',
+                    'Step 2: Unlimited Dynamic Class Management (Presets + Custom Classes)',
+                    lang
+                  )}
+                </h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  {b(
+                    'কিন্ডারগার্টেন, প্রাথমিক, মাধ্যমিক, উচ্চ মাধ্যমিক বা কাস্টম যেকোনো নামের শ্রেণি তৈরি, রিনেম, ক্রম নির্ধারণ ও আর্কাইভ করুন।',
+                    'Add any preset or custom class name, rename inline, reorder sequence, archive, or delete with permanent persistence.',
+                    lang
+                  )}
+                </p>
+              </div>
+              <span className="font-mono tabular-nums px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/30 text-blue-800 dark:text-blue-300 font-semibold">
+                {b('সক্রিয় শ্রেণি', 'Active Classes', lang)}: {setup.selectedClasses.length} ({b('নির্বাচিত', 'Checked', lang)}: {selectedClassSet.length})
               </span>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-              {SETUP_CLASS_RANGE_1_TO_10.map((cls) => {
+            {/* Preset Quick-Checkboxes (Unlimited) */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-2">
+              {Array.from(new Set([...presetClassesForType, ...EXTENDED_DEFAULT_CLASS_LEVELS, ...selectedClassSet])).map((cls) => {
                 const checked = selectedClassSet.includes(cls);
                 return (
                   <button
                     key={cls}
                     type="button"
                     onClick={() => toggleClassInSetup(cls)}
-                    className={`px-3 py-2 rounded-xl border font-semibold text-left cursor-pointer ${
+                    className={`px-3 py-2 rounded-xl border font-semibold text-left cursor-pointer truncate ${
                       checked
                         ? 'border-blue-600 bg-blue-50 dark:bg-blue-950/30 text-blue-800 dark:text-blue-300'
                         : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
                     }`}
+                    title={cls}
                   >
-                    {cls}
+                    {checked ? '✓ ' : ''}{cls}
                   </button>
                 );
               })}
             </div>
 
+            {/* Custom Unlimited Class Input + Save Selected */}
             {isSchoolAdmin && (
-              <button
-                type="button"
-                data-testid="save-selected-classes-btn"
-                onClick={handleSaveClassSelection}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-semibold cursor-pointer"
-              >
-                <Save className="w-3.5 h-3.5" />
-                {b('নির্বাচিত শ্রেণিসমূহ সংরক্ষণ করুন', 'Save Selected Classes', lang)}
-              </button>
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <form onSubmit={handleAddCustomClass} className="flex flex-wrap items-center gap-2 flex-1 min-w-64">
+                  <input
+                    type="text"
+                    data-testid="custom-class-name-input"
+                    value={customClassInput}
+                    onChange={(e) => setCustomClassInput(e.target.value)}
+                    placeholder={b('নতুন/কাস্টম শ্রেণির নাম (যেমন: Class 11, HSC Science, Alim)', 'Custom class name (e.g. Class 11, Play, Honours 1st)', lang)}
+                    className="flex-1 min-w-48 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                  />
+                  <button
+                    type="submit"
+                    data-testid="add-custom-class-btn"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-semibold cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    {b('নতুন শ্রেণি যোগ করুন', 'Add Custom Class', lang)}
+                  </button>
+                </form>
+
+                <button
+                  type="button"
+                  data-testid="save-selected-classes-btn"
+                  onClick={handleSaveClassSelection}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-semibold cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  {b('নির্বাচিত সকল শ্রেণি সংরক্ষণ করুন', 'Save All Selected Classes', lang)}
+                </button>
+              </div>
+            )}
+
+            {/* Dynamic Configured Classes Ordering, Rename, Archive & Delete List */}
+            {setup.selectedClasses.length > 0 && (
+              <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <div className="font-semibold text-slate-700 dark:text-slate-300">
+                  {b('সংরক্ষিত শ্রেণি তালিকা ও ক্রম (Sequence & Edit)', 'Saved Classes Directory (Reorder, Rename, Archive, Delete)', lang)}
+                </div>
+                <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden max-h-72 overflow-y-auto">
+                  {setup.selectedClasses.map((cls, idx) => {
+                    const isEditingName = renamingClass === cls;
+                    const cfg = setup.classConfigs[cls];
+                    return (
+                      <div key={cls} className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 bg-white dark:bg-slate-900">
+                        <div className="flex items-center gap-2 min-w-44">
+                          <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500">
+                            #{cfg?.orderIndex ?? idx + 1}
+                          </span>
+                          {isEditingName ? (
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="text"
+                                value={renameClassDraft}
+                                onChange={(e) => setRenameClassDraft(e.target.value)}
+                                className="px-2 py-1 rounded border border-blue-500 bg-white dark:bg-slate-800 text-xs"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => handleCommitRenameClass(cls)}
+                                className="px-2 py-1 rounded bg-emerald-700 text-white font-semibold cursor-pointer"
+                              >
+                                {b('সেভ', 'Save', lang)}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setRenamingClass(null)}
+                                className="p-1 text-slate-500 cursor-pointer"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="font-bold text-slate-900 dark:text-white">{cls}</span>
+                          )}
+                          <span className="text-[11px] text-slate-500">
+                            ({cfg?.sections?.length ?? 0} {b('শাখা', 'sec', lang)})
+                          </span>
+                        </div>
+                        {isSchoolAdmin && !isEditingName && (
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={idx === 0}
+                              onClick={() => handleReorderClass(cls, 'up')}
+                              title={b('উপরে নিন', 'Move Up', lang)}
+                              className="p-1.5 rounded border border-slate-200 dark:border-slate-700 disabled:opacity-40 cursor-pointer"
+                            >
+                              <ArrowUp className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={idx === setup.selectedClasses.length - 1}
+                              onClick={() => handleReorderClass(cls, 'down')}
+                              title={b('নিচে নিন', 'Move Down', lang)}
+                              className="p-1.5 rounded border border-slate-200 dark:border-slate-700 disabled:opacity-40 cursor-pointer"
+                            >
+                              <ArrowDown className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRenamingClass(cls);
+                                setRenameClassDraft(cls);
+                              }}
+                              title={b('নাম পরিবর্তন', 'Rename', lang)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                            >
+                              <Edit3 className="w-3 h-3" />
+                              {b('নাম পরিবর্তন', 'Rename', lang)}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleArchiveOrRestoreClass(cls, true)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-amber-200 text-amber-800 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/30 cursor-pointer"
+                            >
+                              <Archive className="w-3 h-3" />
+                              {b('আর্কাইভ', 'Archive', lang)}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteClass(cls)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-rose-200 text-rose-700 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Archived Classes Restore Bin */}
+            {(setup.archivedClasses ?? []).length > 0 && (
+              <div className="p-3 rounded-xl bg-amber-50/60 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800 space-y-2">
+                <div className="font-semibold text-amber-900 dark:text-amber-300">
+                  {b('আর্কাইভকৃত শ্রেণিসমূহ (পুনরুদ্ধারযোগ্য)', 'Archived Classes (Restorable)', lang)}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {(setup.archivedClasses ?? []).map((cls) => (
+                    <div key={cls} className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-700">
+                      <span>{cls}</span>
+                      {isSchoolAdmin && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleArchiveOrRestoreClass(cls, false)}
+                            className="text-emerald-700 font-semibold cursor-pointer inline-flex items-center gap-1"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            {b('পুনরুদ্ধার', 'Restore', lang)}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteClass(cls)}
+                            className="text-rose-600 font-semibold cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
             )}
           </section>
 
@@ -454,7 +934,7 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
           )}
 
           {/* Step 3: Dynamic Class Menu Board */}
-          {setup.selectedClasses.length > 0 && (
+          {setup.selectedClasses.length > 0 && activeClassTab && (
             <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
               <div className="flex flex-wrap gap-1.5 border-b border-slate-200 dark:border-slate-800 pb-3">
                 {setup.selectedClasses.map((cls) => (
@@ -474,7 +954,7 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
               </div>
 
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-                {/* Left: Class Subjects or Class 9-10 Groups + Subjects */}
+                {/* Left: Class Subjects or Groups + Subjects */}
                 <div className="space-y-3 p-4 rounded-xl border border-slate-200 dark:border-slate-800">
                   <h4 className="font-bold text-slate-900 dark:text-white">
                     {isUpperSecondaryClass(activeClassTab)
@@ -556,12 +1036,32 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
                   </div>
                 </div>
 
-                {/* Right: 2 Sections (বিভাগ ক ও বিভাগ খ) */}
+                {/* Right: Unlimited Sections (বিভাগ ক, খ, গ...) */}
                 <div className="space-y-3 p-4 rounded-xl border border-slate-200 dark:border-slate-800">
-                  <h4 className="font-bold text-slate-900 dark:text-white">
-                    {b(`${activeClassTab}: ২টি বিভাগ / শাখা (বিভাগ ক ও বিভাগ খ)`, `${activeClassTab}: 2 Sections / Divisions`, lang)}
-                  </h4>
-                  <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="font-bold text-slate-900 dark:text-white">
+                      {b(`${activeClassTab}: শাখা / বিভাগসমূহ`, `${activeClassTab}: Sections / Divisions`, lang)}
+                    </h4>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSectionDrafts((prev) => [
+                          ...prev,
+                          {
+                            id: nextUniqueStructureId(`sec-${activeClassTab}`),
+                            divisionNameBn: `শাখা ${prev.length + 1}`,
+                            divisionNameEn: `Section ${String.fromCharCode(65 + prev.length)}`,
+                            includedGroups: [],
+                          },
+                        ])
+                      }
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 font-semibold cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" />
+                      {b('শাখা যোগ করুন', 'Add Section', lang)}
+                    </button>
+                  </div>
+                  <div className="space-y-3 max-h-60 overflow-y-auto">
                     {sectionDrafts.map((sec, idx) => (
                       <div key={sec.id} className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/50 space-y-2">
                         <div className="flex gap-2">
@@ -589,6 +1089,17 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
                             }
                             className="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
                           />
+                          {sectionDrafts.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSectionDrafts((prev) => prev.filter((_, i) => i !== idx))
+                              }
+                              className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                         {isUpperSecondaryClass(activeClassTab) && (
                           <div className="flex flex-wrap gap-1.5">
@@ -634,8 +1145,8 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
                       setClassNotice({
                         ok: true,
                         text: b(
-                          `${activeClassTab}-এর ২টি বিভাগ সংরক্ষিত হয়েছে।`,
-                          `Sections saved for ${activeClassTab}.`,
+                          `${activeClassTab}-এর ${sectionDrafts.length}টি বিভাগ/শাখা সংরক্ষিত হয়েছে।`,
+                          `Saved ${sectionDrafts.length} section(s) for ${activeClassTab}.`,
                           lang
                         ),
                       });
@@ -651,7 +1162,7 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
           )}
         </div>
       ) : (
-        /* Centralized Year-Scoped Subject Registry */
+        /* Centralized Year-Scoped Unlimited Subject Registry */
         <div className="space-y-4 text-xs">
           {/* Academic Year, Lock, Copy & Gov Framework Import */}
           <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
@@ -668,17 +1179,19 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
                   <option value="২০২৫">২০২৫</option>
                   <option value="২০২৬">২০২৬</option>
                   <option value="২০২৭">২০২৭</option>
+                  <option value="২০২৮">২০২৮</option>
                 </select>
 
                 <label className="font-semibold text-slate-700 dark:text-slate-200 ml-2">
                   {b('শ্রেণি:', 'Class:', lang)}
                 </label>
                 <select
+                  data-testid="registry-class-filter-select"
                   value={registryClassFilter}
                   onChange={(e) => setRegistryClassFilter(e.target.value)}
                   className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-semibold"
                 >
-                  {SETUP_CLASS_RANGE_1_TO_10.map((cls) => (
+                  {allAvailableClassOptions.map((cls) => (
                     <option key={cls} value={cls}>
                       {cls}
                     </option>
@@ -699,6 +1212,15 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
                     ))}
                   </select>
                 )}
+
+                <label className="inline-flex items-center gap-1.5 ml-2 cursor-pointer text-slate-600 dark:text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={showArchivedSubjects}
+                    onChange={(e) => setShowArchivedSubjects(e.target.checked)}
+                  />
+                  {b('আর্কাইভ দেখুন', 'Show Archived', lang)}
+                </label>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -731,7 +1253,6 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
               </div>
             </div>
 
-            {/* Teacher Permission + Previous Year Copy Row */}
             {isSchoolAdmin && (
               <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
                 <label className="inline-flex items-center gap-2 cursor-pointer">
@@ -767,6 +1288,7 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
                   >
                     <option value="২০২৫">২০২৫</option>
                     <option value="২০২৬">২০২৬</option>
+                    <option value="২০২৭">২০২৭</option>
                   </select>
                   <button
                     type="button"
@@ -819,6 +1341,7 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
                         targetClasses: targetImportClasses,
                         actorName,
                         lockConfigs,
+                        institutionType: effectiveInstitutionType,
                       });
                       onChangeSchoolSubjects(res.nextSubjects);
                       setShowImportPreview(false);
@@ -853,11 +1376,15 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
             </div>
           )}
 
-          {/* Add Institution Subject + Bulk Apply */}
+          {/* Add Unlimited Institution Subject + Bulk Apply */}
           {teacherCanEdit && (
             <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3">
               <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                {b('প্রতিষ্ঠানের নিজস্ব বিষয় যোগ (Institution Custom Subject)', 'Add Institution Subject', lang)}
+                {b(
+                  `নতুন বিষয় যোগ (${registryClassFilter} — আনলিমিটেড বিষয় সাপোর্ট)`,
+                  `Add Unlimited Subject (${registryClassFilter})`,
+                  lang
+                )}
               </h3>
               <form
                 onSubmit={(e) => {
@@ -868,12 +1395,14 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
                     academicYear,
                     className: registryClassFilter,
                     groupName: registryGroupFilter || undefined,
+                    institutionType: effectiveInstitutionType,
+                    category: newSubCategory || undefined,
                     code: newSubCode,
                     nameBn: newSubBn,
                     nameEn: newSubEn || newSubBn,
                     weeklyPeriods: newSubPeriods,
                     fullMarks: newSubFullMarks,
-                    passMarks: Math.round(newSubFullMarks * 0.33),
+                    passMarks: newSubPassMarks,
                     type: newSubType,
                     actorName,
                     lockConfigs,
@@ -889,24 +1418,31 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
                   setNewSubCode('');
                   setNewSubBn('');
                   setNewSubEn('');
+                  setNewSubCategory('');
                   setRegistryBanner({
                     ok: true,
-                    text: b(`${registryClassFilter}-এ নতুন বিষয় যুক্ত হয়েছে।`, `Subject added to ${registryClassFilter}.`, lang),
+                    text: b(
+                      `${registryClassFilter}-এ নতুন বিষয় যুক্ত ও ডাটাবেজে সংরক্ষিত হয়েছে।`,
+                      `Subject added to ${registryClassFilter} and saved to database.`,
+                      lang
+                    ),
                   });
                 }}
-                className="grid grid-cols-1 sm:grid-cols-7 gap-2.5 items-end"
+                className="grid grid-cols-1 sm:grid-cols-4 lg:grid-cols-9 gap-2.5 items-end"
               >
                 <input
                   type="text"
                   required
+                  data-testid="new-subject-code-input"
                   value={newSubCode}
                   onChange={(e) => setNewSubCode(e.target.value)}
-                  placeholder="Code (e.g. SCH-401)"
+                  placeholder="Code (SCH-401)"
                   className="px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono"
                 />
                 <input
                   type="text"
                   required
+                  data-testid="new-subject-bn-input"
                   value={newSubBn}
                   onChange={(e) => setNewSubBn(e.target.value)}
                   placeholder={b('নাম (বাংলা)', 'Name (Bn)', lang)}
@@ -914,15 +1450,23 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
                 />
                 <input
                   type="text"
+                  data-testid="new-subject-en-input"
                   value={newSubEn}
                   onChange={(e) => setNewSubEn(e.target.value)}
                   placeholder="Name (English)"
                   className="px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
                 />
                 <input
+                  type="text"
+                  value={newSubCategory}
+                  onChange={(e) => setNewSubCategory(e.target.value)}
+                  placeholder={b('ক্যাটাগরি (যেমন: Core/Lab)', 'Category (Core/Lab)', lang)}
+                  className="px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                />
+                <input
                   type="number"
                   min={1}
-                  max={20}
+                  max={40}
                   value={newSubPeriods}
                   onChange={(e) => setNewSubPeriods(Number(e.target.value))}
                   aria-label={b('সাপ্তাহিক পিরিয়ড', 'Weekly Periods', lang)}
@@ -932,11 +1476,21 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
                 <input
                   type="number"
                   min={10}
-                  max={200}
+                  max={1000}
                   value={newSubFullMarks}
                   onChange={(e) => setNewSubFullMarks(Number(e.target.value))}
                   aria-label={b('পূর্ণমান', 'Full Marks', lang)}
-                  placeholder={b('পূর্ণমান (১০০)', 'Full Marks', lang)}
+                  placeholder={b('পূর্ণমান', 'Full Marks', lang)}
+                  className="px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono"
+                />
+                <input
+                  type="number"
+                  min={0}
+                  max={1000}
+                  value={newSubPassMarks}
+                  onChange={(e) => setNewSubPassMarks(Number(e.target.value))}
+                  aria-label={b('পাশ নম্বর', 'Pass Marks', lang)}
+                  placeholder={b('পাশ নম্বর', 'Pass Marks', lang)}
                   className="px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono"
                 />
                 <select
@@ -947,9 +1501,11 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
                   <option value="Compulsory">Compulsory</option>
                   <option value="Elective">Elective</option>
                   <option value="Optional">Optional</option>
+                  <option value="Co-Curricular">Co-Curricular</option>
                 </select>
                 <button
                   type="submit"
+                  data-testid="add-subject-submit-btn"
                   disabled={classLocked}
                   className="px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white font-semibold cursor-pointer"
                 >
@@ -962,7 +1518,7 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
                   <span className="font-semibold text-slate-600">
                     {b('অন্য শ্রেণিতে Bulk Apply:', 'Bulk Apply to Classes:', lang)}
                   </span>
-                  {SETUP_CLASS_RANGE_1_TO_10.filter((c) => c !== registryClassFilter).map((c) => (
+                  {allAvailableClassOptions.filter((c) => c !== registryClassFilter).map((c) => (
                     <button
                       key={c}
                       type="button"
@@ -1013,7 +1569,7 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
             </section>
           )}
 
-          {/* Subject List Table */}
+          {/* Subject List Table with Inline Edit, Archive/Restore, & Delete */}
           <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
             <div className="px-5 py-3 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
               <span className="font-bold text-slate-900 dark:text-white flex items-center gap-2">
@@ -1041,70 +1597,202 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
                   <thead>
                     <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
                       <th className="px-4 py-2.5">Code</th>
-                      <th className="px-4 py-2.5">{b('বিষয়', 'Subject', lang)}</th>
+                      <th className="px-4 py-2.5">{b('বিষয় ও ধরন', 'Subject & Type', lang)}</th>
                       <th className="px-4 py-2.5">{b('উৎস', 'Origin', lang)}</th>
-                      <th className="px-4 py-2.5">{b('পিরিয়ড/নম্বর', 'Periods / Marks', lang)}</th>
+                      <th className="px-4 py-2.5">{b('পিরিয়ড / পূর্ণমান / পাশ', 'Periods / Marks / Pass', lang)}</th>
                       <th className="px-4 py-2.5">{b('অবস্থা', 'Status', lang)}</th>
-                      {teacherCanEdit && <th className="px-4 py-2.5 text-right">{b('অ্যাকশন', 'Action', lang)}</th>}
+                      {teacherCanEdit && <th className="px-4 py-2.5 text-right">{b('অ্যাকশন', 'Actions', lang)}</th>}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {filteredSchoolSubjects.map((sub) => (
-                      <tr key={sub.id}>
-                        <td className="px-4 py-2.5 font-mono text-slate-600">{sub.code}</td>
-                        <td className="px-4 py-2.5 font-semibold text-slate-900 dark:text-white">
-                          {sub.nameBn} ({sub.nameEn})
-                          {sub.groupName ? ` · ${sub.groupName}` : ''}
-                        </td>
-                        <td className="px-4 py-2.5">
-                          {sub.origin === 'government'
-                            ? b('সরকারি (NCTB)', 'Government', lang)
-                            : b('প্রতিষ্ঠান (Custom)', 'Institution', lang)}
-                        </td>
-                        <td className="px-4 py-2.5 font-mono tabular-nums">
-                          {sub.weeklyPeriods}p / {sub.fullMarks}m
-                        </td>
-                        <td className="px-4 py-2.5">{sub.status}</td>
-                        {teacherCanEdit && (
-                          <td className="px-4 py-2.5 text-right">
+                    {filteredSchoolSubjects.map((sub) => {
+                      const isEditing = editingSubjectId === sub.id;
+                      return isEditing ? (
+                        <tr key={sub.id} className="bg-blue-50/40 dark:bg-blue-950/20">
+                          <td className="px-3 py-2">
+                            <input
+                              type="text"
+                              value={editSubCode}
+                              onChange={(e) => setEditSubCode(e.target.value)}
+                              className="w-24 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono"
+                            />
+                          </td>
+                          <td className="px-3 py-2 space-y-1">
+                            <div className="flex flex-wrap gap-1.5">
+                              <input
+                                type="text"
+                                value={editSubBn}
+                                onChange={(e) => setEditSubBn(e.target.value)}
+                                placeholder="Bangla"
+                                className="w-36 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                              />
+                              <input
+                                type="text"
+                                value={editSubEn}
+                                onChange={(e) => setEditSubEn(e.target.value)}
+                                placeholder="English"
+                                className="w-36 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                              />
+                              <select
+                                value={editSubClass}
+                                onChange={(e) => setEditSubClass(e.target.value)}
+                                className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                              >
+                                {allAvailableClassOptions.map((c) => (
+                                  <option key={c} value={c}>{c}</option>
+                                ))}
+                              </select>
+                              <select
+                                value={editSubType}
+                                onChange={(e) => setEditSubType(e.target.value as SchoolSubjectRecord['type'])}
+                                className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                              >
+                                <option value="Compulsory">Compulsory</option>
+                                <option value="Elective">Elective</option>
+                                <option value="Optional">Optional</option>
+                                <option value="Co-Curricular">Co-Curricular</option>
+                              </select>
+                              <input
+                                type="text"
+                                value={editSubCategory}
+                                onChange={(e) => setEditSubCategory(e.target.value)}
+                                placeholder="Category"
+                                className="w-28 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                              />
+                            </div>
+                          </td>
+                          <td className="px-3 py-2">{sub.origin}</td>
+                          <td className="px-3 py-2">
+                            <div className="flex items-center gap-1">
+                              <input
+                                type="number"
+                                min={1}
+                                value={editSubPeriods}
+                                onChange={(e) => setEditSubPeriods(Number(e.target.value))}
+                                className="w-14 px-1.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono"
+                              />
+                              <input
+                                type="number"
+                                min={1}
+                                value={editSubFullMarks}
+                                onChange={(e) => setEditSubFullMarks(Number(e.target.value))}
+                                className="w-16 px-1.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono"
+                              />
+                              <input
+                                type="number"
+                                min={0}
+                                value={editSubPassMarks}
+                                onChange={(e) => setEditSubPassMarks(Number(e.target.value))}
+                                className="w-14 px-1.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono"
+                              />
+                            </div>
+                          </td>
+                          <td className="px-3 py-2">{sub.status}</td>
+                          <td className="px-3 py-2 text-right whitespace-nowrap space-x-1.5">
                             <button
                               type="button"
-                              onClick={() => {
-                                const res = removeOrArchiveSchoolSubject({
-                                  subjectId: sub.id,
-                                  existingSchoolSubjects: schoolSubjects,
-                                  lockConfigs,
-                                  masterRoutines,
-                                  routineSlots,
-                                  examRoutines,
-                                  teacherAssignments,
-                                  exams,
-                                  preferArchiveIfUsed: true,
-                                });
-                                onChangeSchoolSubjects(res.nextSubjects);
-                                setRegistryBanner({
-                                  ok: res.action === 'deleted' || res.action === 'archived',
-                                  text:
-                                    res.action === 'deleted'
-                                      ? b('বিষয়টি মুছে ফেলা হয়েছে।', 'Subject deleted.', lang)
-                                      : res.action === 'archived'
-                                        ? b(
-                                            `বিষয়টি ${res.usedIn?.join(', ')}-এ ব্যবহৃত থাকায় Delete-এর পরিবর্তে Archive করা হয়েছে।`,
-                                            `Subject archived safely because it is referenced in ${res.usedIn?.join(', ')}.`,
-                                            lang
-                                          )
-                                        : b('লক করা বিষয় পরিবর্তন করা যায়নি।', 'Locked subject cannot be removed.', lang),
-                                });
-                              }}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 hover:bg-rose-50 hover:text-rose-700 cursor-pointer"
+                              onClick={handleSaveSubjectEdit}
+                              className="px-2.5 py-1 rounded bg-emerald-700 text-white font-semibold cursor-pointer"
                             >
-                              {sub.status === 'archived' ? <Archive className="w-3.5 h-3.5" /> : <Trash2 className="w-3.5 h-3.5" />}
-                              {sub.status === 'archived' ? 'Archived' : b('মুছুন / আর্কাইভ', 'Delete / Archive', lang)}
+                              {b('সংরক্ষণ', 'Save', lang)}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingSubjectId(null)}
+                              className="px-2 py-1 rounded border border-slate-300 cursor-pointer"
+                            >
+                              {b('বাতিল', 'Cancel', lang)}
                             </button>
                           </td>
-                        )}
-                      </tr>
-                    ))}
+                        </tr>
+                      ) : (
+                        <tr key={sub.id} className={sub.status === 'archived' ? 'opacity-65' : ''}>
+                          <td className="px-4 py-2.5 font-mono text-slate-600 dark:text-slate-300">{sub.code}</td>
+                          <td className="px-4 py-2.5">
+                            <div className="font-semibold text-slate-900 dark:text-white">
+                              {sub.nameBn} ({sub.nameEn})
+                            </div>
+                            <div className="text-[11px] text-slate-500">
+                              {sub.type}
+                              {sub.category ? ` · ${sub.category}` : ''}
+                              {sub.groupName ? ` · ${sub.groupName}` : ''}
+                            </div>
+                          </td>
+                          <td className="px-4 py-2.5">
+                            {sub.origin === 'government'
+                              ? b('সরকারি (NCTB)', 'Government', lang)
+                              : b('প্রতিষ্ঠান (Custom)', 'Institution', lang)}
+                          </td>
+                          <td className="px-4 py-2.5 font-mono tabular-nums">
+                            {sub.weeklyPeriods}p / {sub.fullMarks}m / {sub.passMarks}
+                          </td>
+                          <td className="px-4 py-2.5">{sub.status}</td>
+                          {teacherCanEdit && (
+                            <td className="px-4 py-2.5 text-right whitespace-nowrap space-x-1.5">
+                              <button
+                                type="button"
+                                onClick={() => beginEditSubject(sub)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 hover:bg-blue-50 dark:hover:bg-blue-950/30 cursor-pointer"
+                              >
+                                <Edit3 className="w-3 h-3" />
+                                {b('সম্পাদনা', 'Edit', lang)}
+                              </button>
+                              {sub.status === 'archived' ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onChangeSchoolSubjects(restoreSchoolSubject(sub.id, schoolSubjects));
+                                    setRegistryBanner({
+                                      ok: true,
+                                      text: b('বিষয় পুনরুদ্ধার করা হয়েছে।', 'Subject restored.', lang),
+                                    });
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded border border-emerald-300 text-emerald-700 cursor-pointer"
+                                >
+                                  <RotateCcw className="w-3 h-3" />
+                                  {b('পুনরুদ্ধার', 'Restore', lang)}
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const res = removeOrArchiveSchoolSubject({
+                                      subjectId: sub.id,
+                                      existingSchoolSubjects: schoolSubjects,
+                                      lockConfigs,
+                                      masterRoutines,
+                                      routineSlots,
+                                      examRoutines,
+                                      teacherAssignments,
+                                      exams,
+                                      preferArchiveIfUsed: true,
+                                    });
+                                    onChangeSchoolSubjects(res.nextSubjects);
+                                    setRegistryBanner({
+                                      ok: res.action === 'deleted' || res.action === 'archived',
+                                      text:
+                                        res.action === 'deleted'
+                                          ? b('বিষয়টি মুছে ফেলা হয়েছে।', 'Subject deleted.', lang)
+                                          : res.action === 'archived'
+                                            ? b(
+                                                `বিষয়টি ${res.usedIn?.join(', ')}-এ ব্যবহৃত থাকায় Delete-এর পরিবর্তে Archive করা হয়েছে।`,
+                                                `Subject archived safely because it is referenced in ${res.usedIn?.join(', ')}.`,
+                                                lang
+                                              )
+                                            : b('লক করা বিষয় পরিবর্তন করা যায়নি।', 'Locked subject cannot be removed.', lang),
+                                    });
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 hover:bg-rose-50 hover:text-rose-700 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  {b('মুছুন / আর্কাইভ', 'Delete / Archive', lang)}
+                                </button>
+                              )}
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

@@ -4,6 +4,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   query,
@@ -13,40 +14,86 @@ import {
   where,
   type QueryConstraint,
 } from 'firebase/firestore';
-import { ref as rtdbRef, remove as rtdbRemove, serverTimestamp as rtdbServerTimestamp, update as rtdbUpdate } from 'firebase/database';
+import {
+  ref as rtdbRef,
+  remove as rtdbRemove,
+  serverTimestamp as rtdbServerTimestamp,
+  update as rtdbUpdate,
+} from 'firebase/database';
 import { auth, db, rtdb, type FirestoreUserProfile } from './firebase';
 import { deleteStorageFolderPrefix } from './firebaseStorage';
-import { callApproveApplicationCloudFunction, callPermanentDeleteCascadeCloudFunction } from './firebaseFunctionsClient';
+import {
+  callApproveApplicationCloudFunction,
+  callPermanentDeleteCascadeCloudFunction,
+} from './firebaseFunctionsClient';
 import { BOOT_ADMIN_EMAIL } from './utils/authGuard';
 import {
   buildCascadeDeletePlan,
+  buildFirestoreAcademicYearPayload,
   buildFirestoreActivityLogPayload,
   buildFirestoreApplicationPayload,
+  buildFirestoreAppSettingsPayload,
   buildFirestoreAttendancePayload,
   buildFirestoreClassPayload,
   buildFirestoreExamPayload,
+  buildFirestoreExamRoutinePayload,
+  buildFirestoreFeePayload,
+  buildFirestoreInstitutionClassPayload,
+  buildFirestoreInstitutionPayload,
+  buildFirestoreInstitutionSubjectPayload,
+  buildFirestoreInstitutionYearPayload,
+  buildFirestoreLessonPayload,
   buildFirestoreNoticePayload,
+  buildFirestoreParentPayload,
   buildFirestoreResultPayload,
+  buildFirestoreResultSubmissionPayload,
+  buildFirestoreRoutinePayload,
+  buildFirestoreSchoolConfigPayload,
   buildFirestoreSchoolPayload,
   buildFirestoreStudentPayload,
   buildFirestoreSubjectPayload,
+  buildFirestoreTeacherAssignmentPayload,
   buildFirestoreTeacherPayload,
   resolveApprovalTransition,
   sanitizeFirestoreId,
+  stripUndefinedDeep,
+  toFirestoreSlugId,
   type ApprovalDecision,
+  type SchoolConfigRecordKind,
 } from './utils/firebaseDataSync';
 import type {
+  AcademicCalendarEvent,
   AcademicSubjectConfig,
+  AcademicYearRecord,
   ApprovalRequest,
+  AssignmentItem,
   ClassSectionRoomConfig,
+  ClassworkItem,
+  DailyLessonHomeworkItem,
   ExamMarkEntry,
   ExamRecord,
+  ExamRoutineRecord,
+  FeeRecord,
+  GradingRuleItem,
+  LessonPlanItem,
+  MasterRoutineRecord,
   NoticeItem,
+  ParentAccountRecord,
+  ResultAuditEntry,
   Role,
+  RoutineSlot,
   SchoolRecord,
+  SchoolSetupConfig,
+  SchoolSubjectRecord,
   StudentAttendanceHistoryEntry,
   StudentRecord,
+  SubjectResultSubmission,
+  SubstitutePermissionRecord,
+  TeacherAttendanceLog,
+  TeacherLeaveRecord,
   TeacherRecord,
+  TeacherSchoolAssignment,
+  TeacherSubjectAssignment,
 } from './types';
 
 export interface FirestoreApplicationRecord {
@@ -76,6 +123,25 @@ export interface FirestoreActivityLogRecord {
   createdAtLabel?: string;
 }
 
+export interface FirestoreQueryScope {
+  role?: Role;
+  schoolId?: string;
+  uid?: string;
+}
+
+export type CloudSyncErrorCode =
+  | 'NOT_AUTHENTICATED'
+  | 'PERMISSION_DENIED'
+  | 'VALIDATION_ERROR'
+  | 'NETWORK_ERROR'
+  | 'WRITE_FAILED';
+
+export interface CloudSyncOutcome {
+  ok: boolean;
+  errorCode?: CloudSyncErrorCode;
+  errorMessage?: string;
+}
+
 function isVerifiedBootAdmin(): boolean {
   const user = auth.currentUser;
   return Boolean(
@@ -91,9 +157,18 @@ function formatTs(raw: unknown): string {
   return dt.toISOString().replace('T', ' ').slice(0, 16);
 }
 
-export interface CloudSyncOutcome {
-  ok: boolean;
-  errorMessage?: string;
+function classifyFirestoreErrorCode(msg: string): CloudSyncErrorCode {
+  const lower = msg.toLowerCase();
+  if (lower.includes('permission-denied') || lower.includes('permission denied')) {
+    return 'PERMISSION_DENIED';
+  }
+  if (lower.includes('offline') || lower.includes('network') || lower.includes('unavailable')) {
+    return 'NETWORK_ERROR';
+  }
+  if (lower.includes('invalid-argument') || lower.includes('validation')) {
+    return 'VALIDATION_ERROR';
+  }
+  return 'WRITE_FAILED';
 }
 
 const IMMUTABLE_IDENTITY_KEYS = [
@@ -111,7 +186,11 @@ async function upsertFirestoreDocStrict(
 ): Promise<CloudSyncOutcome> {
   const user = auth.currentUser;
   if (!user || !user.emailVerified) {
-    return { ok: true };
+    return {
+      ok: false,
+      errorCode: 'NOT_AUTHENTICATED',
+      errorMessage: 'Verified Firebase sign-in required for direct Firestore persistence.',
+    };
   }
   const safeId = sanitizeFirestoreId(docId, 'doc');
   const docRef = doc(db, collectionName, safeId);
@@ -130,10 +209,11 @@ async function upsertFirestoreDocStrict(
       }
     }
 
+    const cleanPayload = stripUndefinedDeep(payload);
     await setDoc(
       docRef,
       {
-        ...payload,
+        ...cleanPayload,
         ...preservedIdentity,
         createdAt: existingData?.createdAt ?? serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -144,7 +224,118 @@ async function upsertFirestoreDocStrict(
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error(`Firestore sync error (${collectionName}/${safeId}):`, msg);
-    return { ok: false, errorMessage: msg };
+    return {
+      ok: false,
+      errorCode: classifyFirestoreErrorCode(msg),
+      errorMessage: msg,
+    };
+  }
+}
+
+export async function deleteFirestoreDocStrict(
+  collectionName: string,
+  docId: string
+): Promise<CloudSyncOutcome> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    return {
+      ok: false,
+      errorCode: 'NOT_AUTHENTICATED',
+      errorMessage: 'Verified Firebase sign-in required to delete Firestore document.',
+    };
+  }
+  const safeId = sanitizeFirestoreId(docId, 'doc');
+  try {
+    await deleteDoc(doc(db, collectionName, safeId));
+    return { ok: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.toLowerCase().includes('not-found')) {
+      return { ok: true };
+    }
+    return {
+      ok: false,
+      errorCode: classifyFirestoreErrorCode(msg),
+      errorMessage: msg,
+    };
+  }
+}
+
+async function upsertFirestoreDocPathStrict(
+  pathSegments: [string, string, ...string[]],
+  payload: Record<string, unknown>
+): Promise<CloudSyncOutcome> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    return {
+      ok: false,
+      errorCode: 'NOT_AUTHENTICATED',
+      errorMessage: 'Verified Firebase sign-in required for direct Firestore persistence.',
+    };
+  }
+  const docRef = doc(db, ...pathSegments);
+  try {
+    const existingSnap = await getDoc(docRef).catch(() => null);
+    const existingData = existingSnap?.exists()
+      ? (existingSnap.data() as Record<string, unknown>)
+      : null;
+
+    const preservedIdentity: Record<string, unknown> = {};
+    if (existingData) {
+      for (const key of IMMUTABLE_IDENTITY_KEYS) {
+        if (typeof existingData[key] === 'string' && existingData[key]) {
+          preservedIdentity[key] = existingData[key];
+        }
+      }
+    }
+
+    const cleanPayload = stripUndefinedDeep(payload);
+    await setDoc(
+      docRef,
+      {
+        ...cleanPayload,
+        ...preservedIdentity,
+        createdAt: existingData?.createdAt ?? serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+    return { ok: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`Firestore hierarchical sync error (${pathSegments.join('/')}):`, msg);
+    return {
+      ok: false,
+      errorCode: classifyFirestoreErrorCode(msg),
+      errorMessage: msg,
+    };
+  }
+}
+
+async function deleteFirestoreDocPathStrict(
+  pathSegments: [string, string, ...string[]]
+): Promise<CloudSyncOutcome> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    return {
+      ok: false,
+      errorCode: 'NOT_AUTHENTICATED',
+      errorMessage: 'Verified Firebase sign-in required to delete Firestore document.',
+    };
+  }
+  try {
+    await deleteDoc(doc(db, ...pathSegments));
+    return { ok: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.toLowerCase().includes('not-found')) {
+      return { ok: true };
+    }
+    return {
+      ok: false,
+      errorCode: classifyFirestoreErrorCode(msg),
+      errorMessage: msg,
+    };
   }
 }
 
@@ -155,9 +346,11 @@ export async function recordActivityLogInFirestore(input: {
   targetId: string;
   summary: string;
   schoolId?: string;
-}): Promise<void> {
+}): Promise<CloudSyncOutcome> {
   const user = auth.currentUser;
-  if (!user || !user.emailVerified) return;
+  if (!user || !user.emailVerified) {
+    return { ok: false, errorCode: 'NOT_AUTHENTICATED', errorMessage: 'Verified Firebase sign-in required.' };
+  }
   try {
     const payload = buildFirestoreActivityLogPayload({
       ...input,
@@ -167,15 +360,21 @@ export async function recordActivityLogInFirestore(input: {
       ...payload,
       createdAt: serverTimestamp(),
     });
-  } catch {
-    // Non-blocking in portal preview mode
+    return { ok: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, errorCode: classifyFirestoreErrorCode(msg), errorMessage: msg };
   }
 }
 
 export async function syncSchoolToFirestore(school: SchoolRecord): Promise<CloudSyncOutcome> {
   const user = auth.currentUser;
   if (!user || !user.emailVerified) {
-    return { ok: true };
+    return {
+      ok: false,
+      errorCode: 'NOT_AUTHENTICATED',
+      errorMessage: 'Verified Firebase sign-in required.',
+    };
   }
   const payload = buildFirestoreSchoolPayload(school, user.uid);
   const fsOutcome = await upsertFirestoreDocStrict('schools', payload.schoolId, payload);
@@ -198,17 +397,19 @@ export async function syncSchoolToFirestore(school: SchoolRecord): Promise<Cloud
   });
 
   if (!fsOutcome.ok) {
-    return { ok: false, errorMessage: fsOutcome.errorMessage };
+    return fsOutcome;
   }
   if (rtdbError && !rtdbError.toLowerCase().includes('permission')) {
-    return { ok: false, errorMessage: rtdbError };
+    return { ok: false, errorCode: 'WRITE_FAILED', errorMessage: rtdbError };
   }
   return { ok: true };
 }
 
 export async function syncTeacherToFirestore(teacher: TeacherRecord): Promise<CloudSyncOutcome> {
   const user = auth.currentUser;
-  if (!user || !user.emailVerified) return { ok: true };
+  if (!user || !user.emailVerified) {
+    return { ok: false, errorCode: 'NOT_AUTHENTICATED', errorMessage: 'Verified Firebase sign-in required.' };
+  }
   const payload = buildFirestoreTeacherPayload(teacher, user.uid);
   const fsOutcome = await upsertFirestoreDocStrict('teachers', payload.teacherId, payload);
 
@@ -229,17 +430,19 @@ export async function syncTeacherToFirestore(teacher: TeacherRecord): Promise<Cl
   });
 
   if (!fsOutcome.ok) {
-    return { ok: false, errorMessage: fsOutcome.errorMessage };
+    return fsOutcome;
   }
   if (rtdbError && !rtdbError.toLowerCase().includes('permission')) {
-    return { ok: false, errorMessage: rtdbError };
+    return { ok: false, errorCode: 'WRITE_FAILED', errorMessage: rtdbError };
   }
   return { ok: true };
 }
 
 export async function syncStudentToFirestore(student: StudentRecord): Promise<CloudSyncOutcome> {
   const user = auth.currentUser;
-  if (!user || !user.emailVerified) return { ok: true };
+  if (!user || !user.emailVerified) {
+    return { ok: false, errorCode: 'NOT_AUTHENTICATED', errorMessage: 'Verified Firebase sign-in required.' };
+  }
   const payload = buildFirestoreStudentPayload(student, user.uid);
   const fsOutcome = await upsertFirestoreDocStrict('students', payload.studentId, payload);
 
@@ -261,76 +464,388 @@ export async function syncStudentToFirestore(student: StudentRecord): Promise<Cl
   });
 
   if (!fsOutcome.ok) {
-    return { ok: false, errorMessage: fsOutcome.errorMessage };
+    return fsOutcome;
   }
   if (rtdbError && !rtdbError.toLowerCase().includes('permission')) {
-    return { ok: false, errorMessage: rtdbError };
+    return { ok: false, errorCode: 'WRITE_FAILED', errorMessage: rtdbError };
   }
   return { ok: true };
+}
+
+export async function syncParentToFirestore(
+  parent: ParentAccountRecord,
+  schoolId?: string
+): Promise<CloudSyncOutcome> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    return { ok: false, errorCode: 'NOT_AUTHENTICATED', errorMessage: 'Verified Firebase sign-in required.' };
+  }
+  const payload = buildFirestoreParentPayload(parent, user.uid, schoolId);
+  return upsertFirestoreDocStrict('parents', payload.parentId, payload);
 }
 
 export async function syncClassToFirestore(
   cls: ClassSectionRoomConfig,
   schoolId: string
-): Promise<void> {
+): Promise<CloudSyncOutcome> {
   const user = auth.currentUser;
-  if (!user || !user.emailVerified) return;
+  if (!user || !user.emailVerified) {
+    return { ok: false, errorCode: 'NOT_AUTHENTICATED', errorMessage: 'Verified Firebase sign-in required.' };
+  }
   const payload = buildFirestoreClassPayload(cls, schoolId, user.uid);
-  await upsertFirestoreDocStrict('classes', payload.classId, payload);
+  const flatOutcome = await upsertFirestoreDocStrict('classes', payload.classId, payload);
+  const yearId = toFirestoreSlugId(cls.academicYear || '2026', 'AY', 32);
+  const instClassPayload = buildFirestoreInstitutionClassPayload(
+    payload.schoolId,
+    yearId,
+    cls.className,
+    user.uid,
+    undefined,
+    cls.orderIndex ?? 0,
+    cls.status ?? 'active'
+  );
+  await upsertFirestoreDocPathStrict(
+    ['institutions', payload.schoolId, 'academicYears', yearId, 'classes', payload.classId],
+    {
+      ...instClassPayload,
+      classId: payload.classId,
+    }
+  ).catch(() => {});
+  return flatOutcome;
 }
 
 export async function syncSubjectToFirestore(
   subject: AcademicSubjectConfig,
   schoolId: string
-): Promise<void> {
+): Promise<CloudSyncOutcome> {
   const user = auth.currentUser;
-  if (!user || !user.emailVerified) return;
+  if (!user || !user.emailVerified) {
+    return { ok: false, errorCode: 'NOT_AUTHENTICATED', errorMessage: 'Verified Firebase sign-in required.' };
+  }
   const payload = buildFirestoreSubjectPayload(subject, schoolId, user.uid);
-  await upsertFirestoreDocStrict('subjects', payload.subjectId, payload);
+  const flatOutcome = await upsertFirestoreDocStrict('subjects', payload.subjectId, payload);
+  const yearId = toFirestoreSlugId(subject.academicYear || '2026', 'AY', 32);
+  const classId = toFirestoreSlugId(subject.className || subject.classRange || 'general', 'CLS', 64);
+  await upsertFirestoreDocPathStrict(
+    ['institutions', payload.schoolId, 'academicYears', yearId, 'classes', classId, 'subjects', payload.subjectId],
+    {
+      ...payload,
+      institutionId: payload.schoolId,
+      yearId,
+      classId,
+      subjectType: subject.type,
+      status: subject.status ?? 'active',
+    }
+  ).catch(() => {});
+  return flatOutcome;
+}
+
+export async function syncSchoolHierarchyToFirestore(
+  setup: SchoolSetupConfig,
+  school?: SchoolRecord,
+  academicYear = '2026'
+): Promise<CloudSyncOutcome> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    return { ok: false, errorCode: 'NOT_AUTHENTICATED', errorMessage: 'Verified Firebase sign-in required.' };
+  }
+  const instPayload = buildFirestoreInstitutionPayload(setup, user.uid, school);
+  const instOutcome = await upsertFirestoreDocPathStrict(
+    ['institutions', instPayload.institutionId],
+    instPayload
+  );
+  if (!instOutcome.ok) return instOutcome;
+
+  const yearPayload = buildFirestoreInstitutionYearPayload(
+    instPayload.institutionId,
+    academicYear,
+    user.uid,
+    setup
+  );
+  await upsertFirestoreDocPathStrict(
+    ['institutions', instPayload.institutionId, 'academicYears', yearPayload.yearId],
+    yearPayload
+  );
+
+  const activeList = setup.selectedClasses ?? [];
+  const archivedList = setup.archivedClasses ?? [];
+  const allClasses = [
+    ...activeList.map((name, idx) => ({ name, idx, status: 'active' as const })),
+    ...archivedList.map((name, idx) => ({ name, idx: activeList.length + idx, status: 'archived' as const })),
+  ];
+  await Promise.allSettled(
+    allClasses.map(({ name, idx, status }) => {
+      const cfg = setup.classConfigs?.[name];
+      const clsPayload = buildFirestoreInstitutionClassPayload(
+        instPayload.institutionId,
+        yearPayload.yearId,
+        name,
+        user.uid,
+        cfg,
+        idx,
+        status
+      );
+      return upsertFirestoreDocPathStrict(
+        ['institutions', instPayload.institutionId, 'academicYears', yearPayload.yearId, 'classes', clsPayload.classId],
+        clsPayload
+      );
+    })
+  );
+  return { ok: true };
+}
+
+export async function syncSchoolSubjectHierarchyToFirestore(
+  subject: SchoolSubjectRecord
+): Promise<CloudSyncOutcome> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    return { ok: false, errorCode: 'NOT_AUTHENTICATED', errorMessage: 'Verified Firebase sign-in required.' };
+  }
+  const flatCfgOutcome = await syncSchoolConfigToFirestore(
+    'school_subject',
+    subject.id,
+    subject.schoolId,
+    subject as unknown as Record<string, unknown>
+  );
+  const instSubPayload = buildFirestoreInstitutionSubjectPayload(subject, user.uid);
+  const hierOutcome = await upsertFirestoreDocPathStrict(
+    [
+      'institutions',
+      instSubPayload.institutionId,
+      'academicYears',
+      instSubPayload.yearId,
+      'classes',
+      instSubPayload.classId,
+      'subjects',
+      instSubPayload.subjectId,
+    ],
+    instSubPayload
+  );
+  return flatCfgOutcome.ok ? hierOutcome : flatCfgOutcome;
+}
+
+export async function deleteSchoolSubjectFromFirestore(
+  subject: SchoolSubjectRecord
+): Promise<CloudSyncOutcome> {
+  const flatRes = await deleteFirestoreDocStrict('school_configs', subject.id);
+  const cleanInst = sanitizeFirestoreId(subject.schoolId, 'SCH').slice(0, 64);
+  const cleanYear = toFirestoreSlugId(subject.academicYear || '2026', 'AY', 32);
+  const cleanClass = toFirestoreSlugId(subject.className || 'general', 'CLS', 64);
+  const cleanSub = sanitizeFirestoreId(subject.id, 'SUBJ').slice(0, 64);
+  const hierRes = await deleteFirestoreDocPathStrict([
+    'institutions',
+    cleanInst,
+    'academicYears',
+    cleanYear,
+    'classes',
+    cleanClass,
+    'subjects',
+    cleanSub,
+  ]);
+  return flatRes.ok ? hierRes : flatRes;
+}
+
+export async function deleteInstitutionClassFromFirestore(
+  institutionId: string,
+  academicYear: string,
+  className: string
+): Promise<CloudSyncOutcome> {
+  const cleanInst = sanitizeFirestoreId(institutionId, 'SCH').slice(0, 64);
+  const cleanYear = toFirestoreSlugId(academicYear || '2026', 'AY', 32);
+  const cleanClass = toFirestoreSlugId(className, 'CLS', 64);
+  return deleteFirestoreDocPathStrict([
+    'institutions',
+    cleanInst,
+    'academicYears',
+    cleanYear,
+    'classes',
+    cleanClass,
+  ]);
+}
+
+export async function syncAcademicYearRecordToFirestore(
+  recordKind: 'year' | 'calendar_event',
+  item: AcademicYearRecord | AcademicCalendarEvent,
+  schoolId = 'global'
+): Promise<CloudSyncOutcome> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    return { ok: false, errorCode: 'NOT_AUTHENTICATED', errorMessage: 'Verified Firebase sign-in required.' };
+  }
+  const payload = buildFirestoreAcademicYearPayload(recordKind, item, user.uid, schoolId);
+  return upsertFirestoreDocStrict('academic_years', payload.yearId, payload);
+}
+
+export async function syncTeacherAssignmentToFirestore(
+  recordKind: 'subject_assignment' | 'school_assignment' | 'teacher_attendance' | 'teacher_leave',
+  item:
+    | TeacherSubjectAssignment
+    | TeacherSchoolAssignment
+    | TeacherAttendanceLog
+    | TeacherLeaveRecord,
+  schoolId = 'global'
+): Promise<CloudSyncOutcome> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    return { ok: false, errorCode: 'NOT_AUTHENTICATED', errorMessage: 'Verified Firebase sign-in required.' };
+  }
+  const payload = buildFirestoreTeacherAssignmentPayload(recordKind, item, user.uid, schoolId);
+  return upsertFirestoreDocStrict('teacher_assignments', payload.assignmentId, payload);
+}
+
+export async function syncRoutineToFirestore(
+  recordKind: 'master' | 'slot' | 'substitute_permission',
+  item: MasterRoutineRecord | RoutineSlot | SubstitutePermissionRecord,
+  schoolId = 'global'
+): Promise<CloudSyncOutcome> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    return { ok: false, errorCode: 'NOT_AUTHENTICATED', errorMessage: 'Verified Firebase sign-in required.' };
+  }
+  const payload = buildFirestoreRoutinePayload(recordKind, item, user.uid, schoolId);
+  return upsertFirestoreDocStrict('routines', payload.routineId, payload);
+}
+
+export async function syncLessonToFirestore(
+  recordKind: 'daily_lesson' | 'lesson_plan' | 'classwork' | 'homework',
+  item: DailyLessonHomeworkItem | LessonPlanItem | ClassworkItem | AssignmentItem,
+  schoolId = 'global'
+): Promise<CloudSyncOutcome> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    return { ok: false, errorCode: 'NOT_AUTHENTICATED', errorMessage: 'Verified Firebase sign-in required.' };
+  }
+  const payload = buildFirestoreLessonPayload(recordKind, item, user.uid, schoolId);
+  return upsertFirestoreDocStrict('lessons', payload.lessonId, payload);
+}
+
+export async function syncExamRoutineToFirestore(
+  routine: ExamRoutineRecord
+): Promise<CloudSyncOutcome> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    return { ok: false, errorCode: 'NOT_AUTHENTICATED', errorMessage: 'Verified Firebase sign-in required.' };
+  }
+  const payload = buildFirestoreExamRoutinePayload(routine, user.uid);
+  return upsertFirestoreDocStrict('exam_routines', payload.routineId, payload);
 }
 
 export async function syncAttendanceToFirestore(
   entry: StudentAttendanceHistoryEntry
-): Promise<void> {
+): Promise<CloudSyncOutcome> {
   const user = auth.currentUser;
-  if (!user || !user.emailVerified) return;
+  if (!user || !user.emailVerified) {
+    return { ok: false, errorCode: 'NOT_AUTHENTICATED', errorMessage: 'Verified Firebase sign-in required.' };
+  }
   const payload = buildFirestoreAttendancePayload(entry, user.uid);
-  await upsertFirestoreDocStrict('attendance', payload.attendanceId, payload);
+  return upsertFirestoreDocStrict('attendance', payload.attendanceId, payload);
 }
 
-export async function syncExamToFirestore(exam: ExamRecord): Promise<void> {
+export async function syncExamToFirestore(exam: ExamRecord): Promise<CloudSyncOutcome> {
   const user = auth.currentUser;
-  if (!user || !user.emailVerified) return;
+  if (!user || !user.emailVerified) {
+    return { ok: false, errorCode: 'NOT_AUTHENTICATED', errorMessage: 'Verified Firebase sign-in required.' };
+  }
   const payload = buildFirestoreExamPayload(exam, user.uid);
-  await upsertFirestoreDocStrict('exams', payload.examId, payload);
+  return upsertFirestoreDocStrict('exams', payload.examId, payload);
 }
 
 export async function syncResultToFirestore(
   examId: string,
   schoolId: string,
-  entry: ExamMarkEntry
-): Promise<void> {
+  entry: ExamMarkEntry,
+  statusLabel = 'published'
+): Promise<CloudSyncOutcome> {
   const user = auth.currentUser;
-  if (!user || !user.emailVerified) return;
-  const payload = buildFirestoreResultPayload(examId, schoolId, entry, user.uid);
-  await upsertFirestoreDocStrict('results', payload.resultId, payload);
+  if (!user || !user.emailVerified) {
+    return { ok: false, errorCode: 'NOT_AUTHENTICATED', errorMessage: 'Verified Firebase sign-in required.' };
+  }
+  const payload = buildFirestoreResultPayload(examId, schoolId, entry, user.uid, statusLabel);
+  return upsertFirestoreDocStrict('results', payload.resultId, payload);
 }
 
-export async function syncNoticeToFirestore(notice: NoticeItem): Promise<void> {
+export async function syncResultSubmissionToFirestore(
+  recordKind: 'submission' | 'grading_rule' | 'result_audit',
+  item: SubjectResultSubmission | GradingRuleItem | ResultAuditEntry,
+  schoolId = 'global'
+): Promise<CloudSyncOutcome> {
   const user = auth.currentUser;
-  if (!user || !user.emailVerified) return;
+  if (!user || !user.emailVerified) {
+    return { ok: false, errorCode: 'NOT_AUTHENTICATED', errorMessage: 'Verified Firebase sign-in required.' };
+  }
+  const payload = buildFirestoreResultSubmissionPayload(recordKind, item, user.uid, schoolId);
+  return upsertFirestoreDocStrict('result_submissions', payload.submissionId, payload);
+}
+
+export async function syncFeeToFirestore(
+  fee: FeeRecord,
+  guardianUid?: string
+): Promise<CloudSyncOutcome> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    return { ok: false, errorCode: 'NOT_AUTHENTICATED', errorMessage: 'Verified Firebase sign-in required.' };
+  }
+  const payload = buildFirestoreFeePayload(fee, user.uid, guardianUid);
+  return upsertFirestoreDocStrict('fees', payload.feeId, payload);
+}
+
+export async function syncSchoolConfigToFirestore(
+  recordKind: SchoolConfigRecordKind,
+  configId: string,
+  schoolId: string,
+  configPayload: Record<string, unknown>
+): Promise<CloudSyncOutcome> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    return { ok: false, errorCode: 'NOT_AUTHENTICATED', errorMessage: 'Verified Firebase sign-in required.' };
+  }
+  const payload = buildFirestoreSchoolConfigPayload(
+    recordKind,
+    configId,
+    schoolId,
+    user.uid,
+    configPayload
+  );
+  return upsertFirestoreDocStrict('school_configs', payload.configId, payload);
+}
+
+export async function syncAppSettingsToFirestore(input: {
+  webAppUrl: string;
+  androidApkUrl: string;
+  githubRepoUrl?: string;
+  apiBaseUrl?: string;
+  systemSettings?: Record<string, unknown>;
+}): Promise<CloudSyncOutcome> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    return { ok: false, errorCode: 'NOT_AUTHENTICATED', errorMessage: 'Verified Firebase sign-in required.' };
+  }
+  const payload = buildFirestoreAppSettingsPayload({
+    ...input,
+    updatedByUid: user.uid,
+  });
+  return upsertFirestoreDocStrict('app_settings', 'main', payload);
+}
+
+export async function syncNoticeToFirestore(notice: NoticeItem): Promise<CloudSyncOutcome> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    return { ok: false, errorCode: 'NOT_AUTHENTICATED', errorMessage: 'Verified Firebase sign-in required.' };
+  }
   const payload = buildFirestoreNoticePayload(notice, user.uid);
-  await upsertFirestoreDocStrict('notices', payload.noticeId, payload);
+  return upsertFirestoreDocStrict('notices', payload.noticeId, payload);
 }
 
 export async function submitApplicationToFirestore(
   appReq: ApprovalRequest,
   requestedRole: Role = 'teacher'
-): Promise<void> {
+): Promise<CloudSyncOutcome> {
   const user = auth.currentUser;
-  if (!user || !user.emailVerified) return;
+  if (!user || !user.emailVerified) {
+    return { ok: false, errorCode: 'NOT_AUTHENTICATED', errorMessage: 'Verified Firebase sign-in required.' };
+  }
   const payload = buildFirestoreApplicationPayload(appReq, user.uid, requestedRole);
-  await upsertFirestoreDocStrict('applications', payload.applicationId, payload);
+  return upsertFirestoreDocStrict('applications', payload.applicationId, payload);
 }
 
 export async function reviewApplicationAndUserInFirestore(input: {
@@ -351,7 +866,6 @@ export async function reviewApplicationAndUserInFirestore(input: {
     };
   }
 
-  // 1. Prefer server-side Cloud Function (also updates custom claims atomically)
   const cfOutcome = await callApproveApplicationCloudFunction({
     targetUid: input.targetUid,
     applicationId: input.applicationId,
@@ -369,7 +883,6 @@ export async function reviewApplicationAndUserInFirestore(input: {
     };
   }
 
-  // 2. Direct Firestore + RTDB Admin fallback when Cloud Functions are not yet deployed
   const transition = resolveApprovalTransition({
     decision: input.decision,
     requestedRole: input.role,
@@ -502,7 +1015,7 @@ export async function executeClientCascadeDelete(input: {
       await rtdbRemove(rtdbRef(rtdb, rPath));
       deletedPaths.push(`rtdb:${rPath}`);
     } catch {
-      // RTDB cleanup is secondary and must not roll back local/Firestore deletion
+      // RTDB cleanup is secondary
     }
   }
 
@@ -536,40 +1049,126 @@ export async function executeClientCascadeDelete(input: {
   };
 }
 
-// === Live Firestore Subscriptions (Only active when verified Firebase user is signed in) ===
+// === Rule-Compliant Scoped Query Builder ===
 
-export function subscribeFirestoreUsers(
-  onData: (users: FirestoreUserProfile[]) => void,
-  onError?: (err: string) => void
-): () => void {
+function buildScopedConstraints(
+  collectionName: string,
+  maxLimit: number,
+  scope?: FirestoreQueryScope
+): QueryConstraint[] | null {
   const user = auth.currentUser;
-  if (!user || !user.emailVerified) return () => {};
+  if (!user || !user.emailVerified) return null;
 
-  const constraints: QueryConstraint[] = isVerifiedBootAdmin()
-    ? [limit(50)]
-    : [where('uid', '==', user.uid), limit(1)];
+  if (isVerifiedBootAdmin() || scope?.role === 'central_admin') {
+    return [limit(maxLimit)];
+  }
 
+  const cleanSchoolId = scope?.schoolId?.trim()
+    ? sanitizeFirestoreId(scope.schoolId, '').slice(0, 64)
+    : '';
+  const cleanUid = scope?.uid?.trim() || user.uid;
+
+  if (collectionName === 'users') {
+    return [where('uid', '==', cleanUid), limit(1)];
+  }
+  if (collectionName === 'applications') {
+    return cleanSchoolId && scope?.role === 'school_admin'
+      ? [where('schoolId', '==', cleanSchoolId), limit(maxLimit)]
+      : [where('applicantUid', '==', cleanUid), limit(maxLimit)];
+  }
+  if (collectionName === 'activityLogs') {
+    return [where('actorUid', '==', cleanUid), limit(maxLimit)];
+  }
+  if (collectionName === 'notices') {
+    if (cleanSchoolId && (scope?.role === 'school_admin' || scope?.role === 'teacher')) {
+      return [where('schoolId', '==', cleanSchoolId), limit(maxLimit)];
+    }
+    return [where('audience', '==', 'all'), limit(maxLimit)];
+  }
+  if (collectionName === 'media_assets') {
+    return cleanSchoolId
+      ? [where('scopeId', '==', cleanSchoolId), limit(maxLimit)]
+      : [where('ownerUid', '==', cleanUid), limit(maxLimit)];
+  }
+  if (collectionName === 'parents') {
+    return scope?.role === 'school_admin' && cleanSchoolId
+      ? [where('schoolId', '==', cleanSchoolId), limit(maxLimit)]
+      : [where('ownerUid', '==', cleanUid), limit(maxLimit)];
+  }
+  if (collectionName === 'students') {
+    if (scope?.role === 'guardian') {
+      return [where('guardianUid', '==', cleanUid), limit(maxLimit)];
+    }
+    return cleanSchoolId
+      ? [where('schoolId', '==', cleanSchoolId), limit(maxLimit)]
+      : [where('ownerUid', '==', cleanUid), limit(maxLimit)];
+  }
+  if (collectionName === 'fees') {
+    if (scope?.role === 'guardian') {
+      return cleanSchoolId
+        ? [where('schoolId', '==', cleanSchoolId), limit(maxLimit)]
+        : [where('guardianUid', '==', cleanUid), limit(maxLimit)];
+    }
+    return cleanSchoolId
+      ? [where('schoolId', '==', cleanSchoolId), limit(maxLimit)]
+      : [where('ownerUid', '==', cleanUid), limit(maxLimit)];
+  }
+  if (collectionName === 'attendance') {
+    return cleanSchoolId
+      ? [where('schoolId', '==', cleanSchoolId), limit(maxLimit)]
+      : [where('recordedByUid', '==', cleanUid), limit(maxLimit)];
+  }
+  if (collectionName === 'exams') {
+    return cleanSchoolId
+      ? [where('schoolId', '==', cleanSchoolId), limit(maxLimit)]
+      : [where('createdByUid', '==', cleanUid), limit(maxLimit)];
+  }
+  if (collectionName === 'results') {
+    return cleanSchoolId
+      ? [where('schoolId', '==', cleanSchoolId), limit(maxLimit)]
+      : [where('publishedByUid', '==', cleanUid), limit(maxLimit)];
+  }
+
+  return cleanSchoolId
+    ? [where('schoolId', '==', cleanSchoolId), limit(maxLimit)]
+    : [where('ownerUid', '==', cleanUid), limit(maxLimit)];
+}
+
+function subscribeCollectionGeneric<T>(
+  collectionName: string,
+  maxLimit: number,
+  onData: (rows: T[]) => void,
+  onError?: (err: string) => void,
+  scope?: FirestoreQueryScope
+): () => void {
+  const constraints = buildScopedConstraints(collectionName, maxLimit, scope);
+  if (!constraints) return () => {};
   return onSnapshot(
-    query(collection(db, 'users'), ...constraints),
+    query(collection(db, collectionName), ...constraints),
     (snap) => {
-      const rows = snap.docs.map((d) => d.data() as FirestoreUserProfile);
-      onData(rows);
+      onData(snap.docs.map((d) => d.data() as T));
     },
     (err) => onError?.(err.message)
   );
 }
 
+// === Live Firestore Subscriptions (Active when verified Firebase user is signed in) ===
+
+export function subscribeFirestoreUsers(
+  onData: (users: FirestoreUserProfile[]) => void,
+  onError?: (err: string) => void,
+  scope?: FirestoreQueryScope
+): () => void {
+  return subscribeCollectionGeneric<FirestoreUserProfile>('users', 80, onData, onError, scope);
+}
+
 export function subscribeFirestoreApplications(
   onData: (apps: FirestoreApplicationRecord[]) => void,
-  onError?: (err: string) => void
+  onError?: (err: string) => void,
+  scope?: FirestoreQueryScope
 ): () => void {
-  const user = auth.currentUser;
-  if (!user || !user.emailVerified) return () => {};
-
-  const constraints: QueryConstraint[] = isVerifiedBootAdmin()
-    ? [limit(50)]
-    : [where('applicantUid', '==', user.uid), limit(25)];
-
+  const constraints = buildScopedConstraints('applications', 80, scope);
+  if (!constraints) return () => {};
   return onSnapshot(
     query(collection(db, 'applications'), ...constraints),
     (snap) => {
@@ -579,7 +1178,8 @@ export function subscribeFirestoreApplications(
           applicationId: String(raw.applicationId ?? d.id),
           applicantUid: String(raw.applicantUid ?? ''),
           requestedRole: (raw.requestedRole as Role) ?? 'teacher',
-          applicationType: (raw.applicationType as FirestoreApplicationRecord['applicationType']) ?? 'school',
+          applicationType:
+            (raw.applicationType as FirestoreApplicationRecord['applicationType']) ?? 'school',
           schoolId: String(raw.schoolId ?? 'global'),
           applicantName: String(raw.applicantName ?? 'Applicant'),
           targetEntityId: String(raw.targetEntityId ?? d.id),
@@ -598,15 +1198,11 @@ export function subscribeFirestoreApplications(
 
 export function subscribeFirestoreActivityLogs(
   onData: (logs: FirestoreActivityLogRecord[]) => void,
-  onError?: (err: string) => void
+  onError?: (err: string) => void,
+  scope?: FirestoreQueryScope
 ): () => void {
-  const user = auth.currentUser;
-  if (!user || !user.emailVerified) return () => {};
-
-  const constraints: QueryConstraint[] = isVerifiedBootAdmin()
-    ? [limit(30)]
-    : [where('actorUid', '==', user.uid), limit(20)];
-
+  const constraints = buildScopedConstraints('activityLogs', 40, scope);
+  if (!constraints) return () => {};
   return onSnapshot(
     query(collection(db, 'activityLogs'), ...constraints),
     (snap) => {
@@ -631,95 +1227,147 @@ export function subscribeFirestoreActivityLogs(
 }
 
 export function subscribeFirestoreSchools(
-  onData: (schools: Array<ReturnType<typeof buildFirestoreSchoolPayload>>) => void,
-  onError?: (err: string) => void
+  onData: (schools: Array<Record<string, unknown>>) => void,
+  onError?: (err: string) => void,
+  scope?: FirestoreQueryScope
 ): () => void {
-  const user = auth.currentUser;
-  if (!user || !user.emailVerified) return () => {};
-
-  const constraints: QueryConstraint[] = isVerifiedBootAdmin()
-    ? [limit(30)]
-    : [where('ownerUid', '==', user.uid), limit(20)];
-
-  return onSnapshot(
-    query(collection(db, 'schools'), ...constraints),
-    (snap) => {
-      const rows = snap.docs.map(
-        (d) => d.data() as ReturnType<typeof buildFirestoreSchoolPayload>
-      );
-      onData(rows);
-    },
-    (err) => onError?.(err.message)
-  );
+  return subscribeCollectionGeneric('schools', 100, onData, onError, scope);
 }
 
 export function subscribeFirestoreNotices(
-  onData: (notices: Array<ReturnType<typeof buildFirestoreNoticePayload>>) => void,
-  onError?: (err: string) => void
+  onData: (notices: Array<Record<string, unknown>>) => void,
+  onError?: (err: string) => void,
+  scope?: FirestoreQueryScope
 ): () => void {
-  const user = auth.currentUser;
-  if (!user || !user.emailVerified) return () => {};
-
-  const constraints: QueryConstraint[] = isVerifiedBootAdmin()
-    ? [limit(20)]
-    : [where('audience', '==', 'all'), limit(15)];
-
-  return onSnapshot(
-    query(collection(db, 'notices'), ...constraints),
-    (snap) => {
-      const rows = snap.docs.map(
-        (d) => d.data() as ReturnType<typeof buildFirestoreNoticePayload>
-      );
-      onData(rows);
-    },
-    (err) => onError?.(err.message)
-  );
+  return subscribeCollectionGeneric('notices', 60, onData, onError, scope);
 }
 
 export function subscribeFirestoreTeachers(
-  onData: (teachers: Array<ReturnType<typeof buildFirestoreTeacherPayload>>) => void,
-  onError?: (err: string) => void
+  onData: (teachers: Array<Record<string, unknown>>) => void,
+  onError?: (err: string) => void,
+  scope?: FirestoreQueryScope
 ): () => void {
-  const user = auth.currentUser;
-  if (!user || !user.emailVerified) return () => {};
-
-  const constraints: QueryConstraint[] = isVerifiedBootAdmin()
-    ? [limit(60)]
-    : [where('ownerUid', '==', user.uid), limit(35)];
-
-  return onSnapshot(
-    query(collection(db, 'teachers'), ...constraints),
-    (snap) => {
-      const rows = snap.docs.map(
-        (d) => d.data() as ReturnType<typeof buildFirestoreTeacherPayload>
-      );
-      onData(rows);
-    },
-    (err) => onError?.(err.message)
-  );
+  return subscribeCollectionGeneric('teachers', 150, onData, onError, scope);
 }
 
 export function subscribeFirestoreStudents(
-  onData: (students: Array<ReturnType<typeof buildFirestoreStudentPayload>>) => void,
-  onError?: (err: string) => void
+  onData: (students: Array<Record<string, unknown>>) => void,
+  onError?: (err: string) => void,
+  scope?: FirestoreQueryScope
 ): () => void {
-  const user = auth.currentUser;
-  if (!user || !user.emailVerified) return () => {};
+  return subscribeCollectionGeneric('students', 250, onData, onError, scope);
+}
 
-  const constraints: QueryConstraint[] = isVerifiedBootAdmin()
-    ? [limit(100)]
-    : [where('ownerUid', '==', user.uid), limit(50)];
+export function subscribeFirestoreParents(
+  onData: (parents: Array<Record<string, unknown>>) => void,
+  onError?: (err: string) => void,
+  scope?: FirestoreQueryScope
+): () => void {
+  return subscribeCollectionGeneric('parents', 120, onData, onError, scope);
+}
 
-  return onSnapshot(
-    query(collection(db, 'students'), ...constraints),
-    (snap) => {
-      const rows = snap.docs.map(
-        (d) => d.data() as ReturnType<typeof buildFirestoreStudentPayload>
-      );
-      onData(rows);
-    },
-    (err) => onError?.(err.message)
-  );
+export function subscribeFirestoreClasses(
+  onData: (classes: Array<Record<string, unknown>>) => void,
+  onError?: (err: string) => void,
+  scope?: FirestoreQueryScope
+): () => void {
+  return subscribeCollectionGeneric('classes', 500, onData, onError, scope);
+}
+
+export function subscribeFirestoreSubjects(
+  onData: (subjects: Array<Record<string, unknown>>) => void,
+  onError?: (err: string) => void,
+  scope?: FirestoreQueryScope
+): () => void {
+  return subscribeCollectionGeneric('subjects', 500, onData, onError, scope);
+}
+
+export function subscribeFirestoreAcademicYears(
+  onData: (records: Array<Record<string, unknown>>) => void,
+  onError?: (err: string) => void,
+  scope?: FirestoreQueryScope
+): () => void {
+  return subscribeCollectionGeneric('academic_years', 100, onData, onError, scope);
+}
+
+export function subscribeFirestoreTeacherAssignments(
+  onData: (records: Array<Record<string, unknown>>) => void,
+  onError?: (err: string) => void,
+  scope?: FirestoreQueryScope
+): () => void {
+  return subscribeCollectionGeneric('teacher_assignments', 200, onData, onError, scope);
+}
+
+export function subscribeFirestoreRoutines(
+  onData: (records: Array<Record<string, unknown>>) => void,
+  onError?: (err: string) => void,
+  scope?: FirestoreQueryScope
+): () => void {
+  return subscribeCollectionGeneric('routines', 200, onData, onError, scope);
+}
+
+export function subscribeFirestoreLessons(
+  onData: (records: Array<Record<string, unknown>>) => void,
+  onError?: (err: string) => void,
+  scope?: FirestoreQueryScope
+): () => void {
+  return subscribeCollectionGeneric('lessons', 200, onData, onError, scope);
+}
+
+export function subscribeFirestoreExamRoutines(
+  onData: (records: Array<Record<string, unknown>>) => void,
+  onError?: (err: string) => void,
+  scope?: FirestoreQueryScope
+): () => void {
+  return subscribeCollectionGeneric('exam_routines', 100, onData, onError, scope);
+}
+
+export function subscribeFirestoreAttendance(
+  onData: (records: Array<Record<string, unknown>>) => void,
+  onError?: (err: string) => void,
+  scope?: FirestoreQueryScope
+): () => void {
+  return subscribeCollectionGeneric('attendance', 250, onData, onError, scope);
+}
+
+export function subscribeFirestoreExams(
+  onData: (records: Array<Record<string, unknown>>) => void,
+  onError?: (err: string) => void,
+  scope?: FirestoreQueryScope
+): () => void {
+  return subscribeCollectionGeneric('exams', 100, onData, onError, scope);
+}
+
+export function subscribeFirestoreResults(
+  onData: (records: Array<Record<string, unknown>>) => void,
+  onError?: (err: string) => void,
+  scope?: FirestoreQueryScope
+): () => void {
+  return subscribeCollectionGeneric('results', 300, onData, onError, scope);
+}
+
+export function subscribeFirestoreResultSubmissions(
+  onData: (records: Array<Record<string, unknown>>) => void,
+  onError?: (err: string) => void,
+  scope?: FirestoreQueryScope
+): () => void {
+  return subscribeCollectionGeneric('result_submissions', 200, onData, onError, scope);
+}
+
+export function subscribeFirestoreFees(
+  onData: (records: Array<Record<string, unknown>>) => void,
+  onError?: (err: string) => void,
+  scope?: FirestoreQueryScope
+): () => void {
+  return subscribeCollectionGeneric('fees', 200, onData, onError, scope);
+}
+
+export function subscribeFirestoreSchoolConfigs(
+  onData: (records: Array<Record<string, unknown>>) => void,
+  onError?: (err: string) => void,
+  scope?: FirestoreQueryScope
+): () => void {
+  return subscribeCollectionGeneric('school_configs', 500, onData, onError, scope);
 }
 
 export interface FirestoreMediaAssetSummary {
@@ -735,21 +1383,81 @@ export interface FirestoreMediaAssetSummary {
 
 export function subscribeFirestoreMediaAssets(
   onData: (assets: FirestoreMediaAssetSummary[]) => void,
-  onError?: (err: string) => void
+  onError?: (err: string) => void,
+  scope?: FirestoreQueryScope
 ): () => void {
-  const user = auth.currentUser;
-  if (!user || !user.emailVerified) return () => {};
-
-  const constraints: QueryConstraint[] = isVerifiedBootAdmin()
-    ? [limit(15)]
-    : [where('ownerUid', '==', user.uid), limit(10)];
-
-  return onSnapshot(
-    query(collection(db, 'media_assets'), ...constraints),
-    (snap) => {
-      const rows = snap.docs.map((d) => d.data() as FirestoreMediaAssetSummary);
-      onData(rows);
-    },
-    (err) => onError?.(err.message)
+  return subscribeCollectionGeneric<FirestoreMediaAssetSummary>(
+    'media_assets',
+    25,
+    onData,
+    onError,
+    scope
   );
+}
+
+const HYDRATED_COLLECTIONS = [
+  ['schools', 100],
+  ['teachers', 150],
+  ['students', 250],
+  ['parents', 120],
+  ['classes', 500],
+  ['subjects', 500],
+  ['academic_years', 100],
+  ['teacher_assignments', 200],
+  ['routines', 200],
+  ['lessons', 200],
+  ['exam_routines', 100],
+  ['attendance', 250],
+  ['exams', 100],
+  ['results', 300],
+  ['result_submissions', 200],
+  ['fees', 200],
+  ['school_configs', 500],
+  ['notices', 60],
+] as const;
+
+export async function hydrateFirestoreCollections(
+  scope?: FirestoreQueryScope
+): Promise<{
+  ok: boolean;
+  collections: Record<string, Array<Record<string, unknown>>>;
+  errors: Record<string, string>;
+}> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    return {
+      ok: false,
+      collections: {},
+      errors: { auth: 'Verified Firebase sign-in required.' },
+    };
+  }
+
+  const collections: Record<string, Array<Record<string, unknown>>> = {};
+  const errors: Record<string, string> = {};
+
+  await Promise.all(
+    HYDRATED_COLLECTIONS.map(async ([name, maxLimit]) => {
+      const constraints = buildScopedConstraints(name, maxLimit, scope);
+      if (!constraints) {
+        collections[name] = [];
+        return;
+      }
+      try {
+        const snap = await getDocs(query(collection(db, name), ...constraints));
+        collections[name] = snap.docs.map((d) => ({
+          ...(d.data() as Record<string, unknown>),
+          _docId: d.id,
+        }));
+      } catch (err) {
+        errors[name] = err instanceof Error ? err.message : String(err);
+        collections[name] = [];
+      }
+    })
+  );
+
+  return {
+    ok: Object.keys(errors).length === 0,
+    collections,
+    errors,
+  };
 }

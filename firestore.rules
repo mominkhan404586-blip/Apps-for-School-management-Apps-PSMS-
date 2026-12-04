@@ -48,35 +48,47 @@ service cloud.firestore {
       return isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
     }
 
+    function userDocExists() {
+      return isVerifiedUser() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function userDocData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
     function isActiveUserDoc() {
-      return isVerifiedUser()
-        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
-        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active'
-        && (!('isActive' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
-            || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isActive == true);
+      return userDocExists()
+        && userDocData().status == 'active'
+        && (!('isActive' in userDocData()) || userDocData().isActive == true);
     }
 
     function isActiveSchoolAdminOf(schoolId) {
       return isActiveUserDoc()
-        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'school_admin'
-        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.schoolId == schoolId;
+        && userDocData().role == 'school_admin'
+        && userDocData().schoolId == schoolId;
     }
 
     function isActiveSchoolTeacherOf(schoolId) {
       return isActiveUserDoc()
-        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'teacher'
-        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.schoolId == schoolId;
+        && userDocData().role == 'teacher'
+        && userDocData().schoolId == schoolId;
+    }
+
+    function isActiveGuardianOfSchool(schoolId) {
+      return isActiveUserDoc()
+        && userDocData().role == 'guardian'
+        && userDocData().schoolId == schoolId;
     }
 
     function belongsToActiveSchool(schoolId) {
       return isActiveUserDoc()
-        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.schoolId == schoolId;
+        && userDocData().schoolId == schoolId;
     }
 
     // 3. Entity Validators (Zero DB Reads — Static Validation Blueprints)
     function isValidUserProfile(data) {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'status', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'email', 'displayName', 'phone', 'role', 'schoolId', 'teacherId', 'studentId', 'status', 'isActive', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'phone', 'role', 'schoolId', 'teacherId', 'studentId', 'parentId', 'status', 'isActive', 'createdAt', 'updatedAt'])
         && isValidId(data.uid)
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
@@ -87,6 +99,7 @@ service cloud.firestore {
         && (!('schoolId' in data) || (data.schoolId is string && data.schoolId.size() <= 64))
         && (!('teacherId' in data) || (data.teacherId is string && data.teacherId.size() <= 64))
         && (!('studentId' in data) || (data.studentId is string && data.studentId.size() <= 64))
+        && (!('parentId' in data) || (data.parentId is string && data.parentId.size() <= 64))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -116,12 +129,50 @@ service cloud.firestore {
 
     function isValidSchoolSummary(data) {
       return data.keys().hasAll(['schoolId', 'ownerUid', 'nameBn', 'nameEn', 'status', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['schoolId', 'ownerUid', 'nameBn', 'nameEn', 'eiin', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'schoolId', 'ownerUid', 'code', 'schoolPublicId', 'registrationId', 'nameBn', 'nameEn', 'eiin',
+          'schoolType', 'mobile', 'email', 'cluster', 'division', 'district', 'upazila', 'union', 'village',
+          'fullAddress', 'addressSource', 'headTeacher', 'adminUsername', 'classRange', 'approvedClasses',
+          'academicYear', 'registrationMethod', 'registrationDate', 'verifiedDate', 'verificationStatus',
+          'approvalStatus', 'resultPublishAllowed', 'studentCount', 'teacherCount', 'attendanceRate',
+          'documents', 'coverImageUrl', 'headTeacherPhotoUrl', 'status', 'createdAt', 'updatedAt'
+        ])
         && isValidId(data.schoolId) && data.schoolId.size() <= 64
         && isValidId(data.ownerUid)
         && data.nameBn is string && data.nameBn.size() >= 1 && data.nameBn.size() <= 200
         && data.nameEn is string && data.nameEn.size() >= 1 && data.nameEn.size() <= 200
+        && (!('code' in data) || (data.code is string && data.code.size() <= 64))
+        && (!('schoolPublicId' in data) || (data.schoolPublicId is string && data.schoolPublicId.size() <= 64))
+        && (!('registrationId' in data) || (data.registrationId is string && data.registrationId.size() <= 64))
         && (!('eiin' in data) || (data.eiin is string && data.eiin.size() <= 32))
+        && (!('schoolType' in data) || (data.schoolType is string && data.schoolType.size() <= 48))
+        && (!('mobile' in data) || (data.mobile is string && data.mobile.size() <= 24))
+        && (!('email' in data) || (data.email is string && data.email.size() <= 254))
+        && (!('cluster' in data) || (data.cluster is string && data.cluster.size() <= 120))
+        && (!('division' in data) || (data.division is string && data.division.size() <= 80))
+        && (!('district' in data) || (data.district is string && data.district.size() <= 80))
+        && (!('upazila' in data) || (data.upazila is string && data.upazila.size() <= 80))
+        && (!('union' in data) || (data.union is string && data.union.size() <= 80))
+        && (!('village' in data) || (data.village is string && data.village.size() <= 120))
+        && (!('fullAddress' in data) || (data.fullAddress is string && data.fullAddress.size() <= 300))
+        && (!('addressSource' in data) || (data.addressSource is string && data.addressSource.size() <= 32))
+        && (!('headTeacher' in data) || (data.headTeacher is string && data.headTeacher.size() <= 120))
+        && (!('adminUsername' in data) || (data.adminUsername is string && data.adminUsername.size() <= 80))
+        && (!('classRange' in data) || (data.classRange is string && data.classRange.size() <= 80))
+        && (!('approvedClasses' in data) || (data.approvedClasses is list && data.approvedClasses.size() <= 200))
+        && (!('academicYear' in data) || (data.academicYear is string && data.academicYear.size() <= 32))
+        && (!('registrationMethod' in data) || (data.registrationMethod is string && data.registrationMethod.size() <= 32))
+        && (!('registrationDate' in data) || (data.registrationDate is string && data.registrationDate.size() <= 32))
+        && (!('verifiedDate' in data) || (data.verifiedDate is string && data.verifiedDate.size() <= 32))
+        && (!('verificationStatus' in data) || (data.verificationStatus is string && data.verificationStatus.size() <= 32))
+        && (!('approvalStatus' in data) || (data.approvalStatus is string && data.approvalStatus.size() <= 32))
+        && (!('resultPublishAllowed' in data) || data.resultPublishAllowed is bool)
+        && (!('studentCount' in data) || (data.studentCount is int && data.studentCount >= 0 && data.studentCount <= 100000))
+        && (!('teacherCount' in data) || (data.teacherCount is int && data.teacherCount >= 0 && data.teacherCount <= 10000))
+        && (!('attendanceRate' in data) || (data.attendanceRate is int && data.attendanceRate >= 0 && data.attendanceRate <= 100))
+        && (!('documents' in data) || (data.documents is list && data.documents.size() <= 30))
+        && (!('coverImageUrl' in data) || (data.coverImageUrl is string && data.coverImageUrl.size() <= 2048))
+        && (!('headTeacherPhotoUrl' in data) || (data.headTeacherPhotoUrl is string && data.headTeacherPhotoUrl.size() <= 2048))
         && data.status in ['pending', 'under_review', 'revision_requested', 'active', 'suspended', 'rejected', 'deactivated', 'archived']
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -129,16 +180,50 @@ service cloud.firestore {
 
     function isValidTeacherProfile(data) {
       return data.keys().hasAll(['teacherId', 'schoolId', 'ownerUid', 'teacherCode', 'nameBn', 'nameEn', 'designation', 'mobile', 'status', 'isActive', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['teacherId', 'schoolId', 'ownerUid', 'teacherCode', 'nameBn', 'nameEn', 'designation', 'mobile', 'email', 'status', 'isActive', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'teacherId', 'schoolId', 'ownerUid', 'teacherCode', 'schoolNameBn', 'nameBn', 'nameEn', 'designation',
+          'qualification', 'joiningDate', 'subjects', 'assignedClasses', 'mobile', 'email', 'nidNumber', 'dob',
+          'gender', 'nationality', 'presentAddress', 'permanentAddress', 'username', 'uniqueIdCode',
+          'verificationStatus', 'approvalStatus', 'globalVerificationStatus', 'partBCompleted', 'academicDegree',
+          'subjectMajor', 'training', 'experienceYears', 'previousInstitution', 'employmentStatus', 'teacherType',
+          'performanceScore', 'documents', 'photoUrl', 'status', 'isActive', 'createdAt', 'updatedAt'
+        ])
         && isValidId(data.teacherId) && data.teacherId.size() <= 64
         && isValidId(data.schoolId) && data.schoolId.size() <= 64
         && isValidId(data.ownerUid)
         && data.teacherCode is string && data.teacherCode.size() >= 1 && data.teacherCode.size() <= 64
+        && (!('schoolNameBn' in data) || (data.schoolNameBn is string && data.schoolNameBn.size() <= 200))
         && data.nameBn is string && data.nameBn.size() >= 1 && data.nameBn.size() <= 120
         && data.nameEn is string && data.nameEn.size() >= 1 && data.nameEn.size() <= 120
         && data.designation is string && data.designation.size() <= 80
+        && (!('qualification' in data) || (data.qualification is string && data.qualification.size() <= 160))
+        && (!('joiningDate' in data) || (data.joiningDate is string && data.joiningDate.size() <= 32))
+        && (!('subjects' in data) || (data.subjects is list && data.subjects.size() <= 100))
+        && (!('assignedClasses' in data) || (data.assignedClasses is list && data.assignedClasses.size() <= 100))
         && data.mobile is string && data.mobile.size() <= 24
         && (!('email' in data) || (data.email is string && data.email.size() <= 254))
+        && (!('nidNumber' in data) || (data.nidNumber is string && data.nidNumber.size() <= 40))
+        && (!('dob' in data) || (data.dob is string && data.dob.size() <= 32))
+        && (!('gender' in data) || (data.gender is string && data.gender.size() <= 16))
+        && (!('nationality' in data) || (data.nationality is string && data.nationality.size() <= 48))
+        && (!('presentAddress' in data) || (data.presentAddress is string && data.presentAddress.size() <= 300))
+        && (!('permanentAddress' in data) || (data.permanentAddress is string && data.permanentAddress.size() <= 300))
+        && (!('username' in data) || (data.username is string && data.username.size() <= 80))
+        && (!('uniqueIdCode' in data) || (data.uniqueIdCode is string && data.uniqueIdCode.size() <= 64))
+        && (!('verificationStatus' in data) || (data.verificationStatus is string && data.verificationStatus.size() <= 32))
+        && (!('approvalStatus' in data) || (data.approvalStatus is string && data.approvalStatus.size() <= 32))
+        && (!('globalVerificationStatus' in data) || (data.globalVerificationStatus is string && data.globalVerificationStatus.size() <= 32))
+        && (!('partBCompleted' in data) || data.partBCompleted is bool)
+        && (!('academicDegree' in data) || (data.academicDegree is string && data.academicDegree.size() <= 120))
+        && (!('subjectMajor' in data) || (data.subjectMajor is string && data.subjectMajor.size() <= 120))
+        && (!('training' in data) || (data.training is string && data.training.size() <= 200))
+        && (!('experienceYears' in data) || (data.experienceYears is int && data.experienceYears >= 0 && data.experienceYears <= 80))
+        && (!('previousInstitution' in data) || (data.previousInstitution is string && data.previousInstitution.size() <= 160))
+        && (!('employmentStatus' in data) || (data.employmentStatus is string && data.employmentStatus.size() <= 32))
+        && (!('teacherType' in data) || (data.teacherType is string && data.teacherType.size() <= 32))
+        && (!('performanceScore' in data) || (data.performanceScore is int && data.performanceScore >= 0 && data.performanceScore <= 100))
+        && (!('documents' in data) || (data.documents is list && data.documents.size() <= 30))
+        && (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 2048))
         && data.status in ['active', 'pending', 'under_review', 'suspended', 'rejected', 'deactivated', 'archived']
         && data.isActive is bool
         && data.createdAt is timestamp
@@ -147,27 +232,87 @@ service cloud.firestore {
 
     function isValidStudentProfile(data) {
       return data.keys().hasAll(['studentId', 'schoolId', 'ownerUid', 'permanentId', 'nameBn', 'nameEn', 'className', 'section', 'roll', 'guardianMobile', 'status', 'isActive', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['studentId', 'schoolId', 'ownerUid', 'guardianUid', 'permanentId', 'nameBn', 'nameEn', 'className', 'section', 'roll', 'guardianMobile', 'status', 'isActive', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'studentId', 'schoolId', 'ownerUid', 'guardianUid', 'permanentId', 'schoolNameBn', 'nameBn', 'nameEn',
+          'dob', 'birthRegNo', 'gender', 'fatherName', 'motherName', 'guardianRelation', 'emergencyContact',
+          'guardianNid', 'address', 'bloodGroup', 'className', 'section', 'roll', 'academicYear', 'admissionDate',
+          'guardianMobile', 'activationCode', 'activated', 'guardianLinkCode', 'digitalIdSerial', 'qrPayload',
+          'username', 'verificationStatus', 'approvalStatus', 'attendancePct', 'heightCm', 'weightKg',
+          'stipendStatus', 'admittedByTeacherId', 'admittedByTeacherName', 'photoUrl', 'admissionHistory',
+          'status', 'isActive', 'createdAt', 'updatedAt'
+        ])
         && isValidId(data.studentId) && data.studentId.size() <= 64
         && isValidId(data.schoolId) && data.schoolId.size() <= 64
         && isValidId(data.ownerUid)
         && (!('guardianUid' in data) || (data.guardianUid is string && data.guardianUid.size() <= 128))
         && data.permanentId is string && data.permanentId.size() >= 1 && data.permanentId.size() <= 64
+        && (!('schoolNameBn' in data) || (data.schoolNameBn is string && data.schoolNameBn.size() <= 200))
         && data.nameBn is string && data.nameBn.size() >= 1 && data.nameBn.size() <= 120
         && data.nameEn is string && data.nameEn.size() >= 1 && data.nameEn.size() <= 120
+        && (!('dob' in data) || (data.dob is string && data.dob.size() <= 32))
+        && (!('birthRegNo' in data) || (data.birthRegNo is string && data.birthRegNo.size() <= 64))
+        && (!('gender' in data) || (data.gender is string && data.gender.size() <= 16))
+        && (!('fatherName' in data) || (data.fatherName is string && data.fatherName.size() <= 120))
+        && (!('motherName' in data) || (data.motherName is string && data.motherName.size() <= 120))
+        && (!('guardianRelation' in data) || (data.guardianRelation is string && data.guardianRelation.size() <= 48))
+        && (!('emergencyContact' in data) || (data.emergencyContact is string && data.emergencyContact.size() <= 24))
+        && (!('guardianNid' in data) || (data.guardianNid is string && data.guardianNid.size() <= 40))
+        && (!('address' in data) || (data.address is string && data.address.size() <= 300))
+        && (!('bloodGroup' in data) || (data.bloodGroup is string && data.bloodGroup.size() <= 16))
         && data.className is string && data.className.size() <= 64
         && data.section is string && data.section.size() <= 32
         && data.roll is int && data.roll >= 1 && data.roll <= 99999
+        && (!('academicYear' in data) || (data.academicYear is string && data.academicYear.size() <= 32))
+        && (!('admissionDate' in data) || (data.admissionDate is string && data.admissionDate.size() <= 32))
         && data.guardianMobile is string && data.guardianMobile.size() <= 24
+        && (!('activationCode' in data) || (data.activationCode is string && data.activationCode.size() <= 64))
+        && (!('activated' in data) || data.activated is bool)
+        && (!('guardianLinkCode' in data) || (data.guardianLinkCode is string && data.guardianLinkCode.size() <= 64))
+        && (!('digitalIdSerial' in data) || (data.digitalIdSerial is string && data.digitalIdSerial.size() <= 80))
+        && (!('qrPayload' in data) || (data.qrPayload is string && data.qrPayload.size() <= 240))
+        && (!('username' in data) || (data.username is string && data.username.size() <= 64))
+        && (!('verificationStatus' in data) || (data.verificationStatus is string && data.verificationStatus.size() <= 32))
+        && (!('approvalStatus' in data) || (data.approvalStatus is string && data.approvalStatus.size() <= 32))
+        && (!('attendancePct' in data) || (data.attendancePct is int && data.attendancePct >= 0 && data.attendancePct <= 100))
+        && (!('heightCm' in data) || (data.heightCm is int && data.heightCm >= 0 && data.heightCm <= 300))
+        && (!('weightKg' in data) || (data.weightKg is int && data.weightKg >= 0 && data.weightKg <= 300))
+        && (!('stipendStatus' in data) || (data.stipendStatus is string && data.stipendStatus.size() <= 32))
+        && (!('admittedByTeacherId' in data) || (data.admittedByTeacherId is string && data.admittedByTeacherId.size() <= 64))
+        && (!('admittedByTeacherName' in data) || (data.admittedByTeacherName is string && data.admittedByTeacherName.size() <= 120))
+        && (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 2048))
+        && (!('admissionHistory' in data) || (data.admissionHistory is list && data.admissionHistory.size() <= 50))
         && data.status in ['active', 'pending', 'under_review', 'suspended', 'rejected', 'deactivated', 'archived']
         && data.isActive is bool
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
+    function isValidParentAccountRecord(data) {
+      return data.keys().hasAll(['parentId', 'ownerUid', 'name', 'username', 'uniqueIdCode', 'gender', 'mobile', 'linkedChildIds', 'verificationStatus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['parentId', 'ownerUid', 'name', 'username', 'uniqueIdCode', 'gender', 'mobile', 'email', 'schoolId', 'linkedChildIds', 'verificationStatus', 'photoUrl', 'createdAt', 'updatedAt'])
+        && isValidId(data.parentId) && data.parentId.size() <= 64
+        && isValidId(data.ownerUid)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.username is string && data.username.size() >= 1 && data.username.size() <= 80
+        && data.uniqueIdCode is string && data.uniqueIdCode.size() >= 1 && data.uniqueIdCode.size() <= 64
+        && data.gender in ['Male', 'Female', 'Other']
+        && data.mobile is string && data.mobile.size() <= 24
+        && (!('email' in data) || (data.email is string && data.email.size() <= 254))
+        && (!('schoolId' in data) || (data.schoolId is string && data.schoolId.size() <= 64))
+        && data.linkedChildIds is list && data.linkedChildIds.size() <= 25
+        && data.verificationStatus in ['pending', 'verified', 'suspended']
+        && (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 2048))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidClassSectionRecord(data) {
       return data.keys().hasAll(['classId', 'schoolId', 'ownerUid', 'className', 'section', 'roomNo', 'capacity', 'enrolledCount', 'classTeacherId', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['classId', 'schoolId', 'ownerUid', 'className', 'section', 'roomNo', 'capacity', 'enrolledCount', 'classTeacherId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'classId', 'schoolId', 'ownerUid', 'className', 'section', 'roomNo', 'capacity', 'enrolledCount',
+          'classTeacherId', 'classTeacherName', 'academicYear', 'shift', 'institutionType', 'orderIndex',
+          'status', 'groups', 'createdAt', 'updatedAt'
+        ])
         && isValidId(data.classId) && data.classId.size() <= 64
         && isValidId(data.schoolId) && data.schoolId.size() <= 64
         && isValidId(data.ownerUid)
@@ -177,13 +322,24 @@ service cloud.firestore {
         && data.capacity is int && data.capacity >= 1 && data.capacity <= 500
         && data.enrolledCount is int && data.enrolledCount >= 0 && data.enrolledCount <= 500
         && data.classTeacherId is string && data.classTeacherId.size() <= 64
+        && (!('classTeacherName' in data) || (data.classTeacherName is string && data.classTeacherName.size() <= 120))
+        && (!('academicYear' in data) || (data.academicYear is string && data.academicYear.size() <= 32))
+        && (!('shift' in data) || (data.shift is string && data.shift.size() <= 32))
+        && (!('institutionType' in data) || (data.institutionType is string && data.institutionType.size() <= 32))
+        && (!('orderIndex' in data) || (data.orderIndex is int && data.orderIndex >= 0 && data.orderIndex <= 1000))
+        && (!('status' in data) || data.status in ['active', 'archived'])
+        && (!('groups' in data) || (data.groups is list && data.groups.size() <= 20 && (data.groups.size() == 0 || data.groups[0] is string)))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
     function isValidSubjectRecord(data) {
       return data.keys().hasAll(['subjectId', 'schoolId', 'ownerUid', 'code', 'nameBn', 'nameEn', 'classRange', 'fullMarks', 'passMarks', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['subjectId', 'schoolId', 'ownerUid', 'code', 'nameBn', 'nameEn', 'classRange', 'fullMarks', 'passMarks', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'subjectId', 'schoolId', 'ownerUid', 'code', 'nameBn', 'nameEn', 'classRange', 'className',
+          'category', 'isCompulsory', 'isOptional', 'weeklyPeriods', 'teacherId', 'teacherName',
+          'fullMarks', 'passMarks', 'institutionType', 'academicYear', 'status', 'createdAt', 'updatedAt'
+        ])
         && isValidId(data.subjectId) && data.subjectId.size() <= 64
         && isValidId(data.schoolId) && data.schoolId.size() <= 64
         && isValidId(data.ownerUid)
@@ -191,20 +347,194 @@ service cloud.firestore {
         && data.nameBn is string && data.nameBn.size() >= 1 && data.nameBn.size() <= 120
         && data.nameEn is string && data.nameEn.size() >= 1 && data.nameEn.size() <= 120
         && data.classRange is string && data.classRange.size() <= 64
+        && (!('className' in data) || (data.className is string && data.className.size() <= 64))
+        && (!('category' in data) || (data.category is string && data.category.size() <= 64))
+        && (!('isCompulsory' in data) || data.isCompulsory is bool)
+        && (!('isOptional' in data) || data.isOptional is bool)
+        && (!('weeklyPeriods' in data) || (data.weeklyPeriods is int && data.weeklyPeriods >= 0 && data.weeklyPeriods <= 40))
+        && (!('teacherId' in data) || (data.teacherId is string && data.teacherId.size() <= 64))
+        && (!('teacherName' in data) || (data.teacherName is string && data.teacherName.size() <= 120))
         && data.fullMarks is int && data.fullMarks >= 1 && data.fullMarks <= 1000
         && data.passMarks is int && data.passMarks >= 0 && data.passMarks <= 1000
+        && (!('institutionType' in data) || (data.institutionType is string && data.institutionType.size() <= 32))
+        && (!('academicYear' in data) || (data.academicYear is string && data.academicYear.size() <= 32))
+        && (!('status' in data) || data.status in ['active', 'archived'])
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAcademicYearRecord(data) {
+      return data.keys().hasAll(['yearId', 'schoolId', 'ownerUid', 'recordKind', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'yearId', 'schoolId', 'ownerUid', 'recordKind', 'yearLabel', 'startDate', 'endDate',
+          'isCurrent', 'isArchived', 'passRatePct', 'avgAttendancePct', 'terms',
+          'eventTitleBn', 'eventTitleEn', 'eventType', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.yearId) && data.yearId.size() <= 64
+        && isValidId(data.schoolId) && data.schoolId.size() <= 64
+        && isValidId(data.ownerUid)
+        && data.recordKind in ['year', 'calendar_event']
+        && (!('yearLabel' in data) || (data.yearLabel is string && data.yearLabel.size() <= 64))
+        && (!('startDate' in data) || (data.startDate is string && data.startDate.size() <= 32))
+        && (!('endDate' in data) || (data.endDate is string && data.endDate.size() <= 32))
+        && (!('isCurrent' in data) || data.isCurrent is bool)
+        && (!('isArchived' in data) || data.isArchived is bool)
+        && (!('passRatePct' in data) || (data.passRatePct is int && data.passRatePct >= 0 && data.passRatePct <= 100))
+        && (!('avgAttendancePct' in data) || (data.avgAttendancePct is int && data.avgAttendancePct >= 0 && data.avgAttendancePct <= 100))
+        && (!('terms' in data) || (data.terms is list && data.terms.size() <= 20))
+        && (!('eventTitleBn' in data) || (data.eventTitleBn is string && data.eventTitleBn.size() <= 200))
+        && (!('eventTitleEn' in data) || (data.eventTitleEn is string && data.eventTitleEn.size() <= 200))
+        && (!('eventType' in data) || (data.eventType is string && data.eventType.size() <= 32))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTeacherAssignmentRecord(data) {
+      return data.keys().hasAll(['assignmentId', 'recordKind', 'schoolId', 'ownerUid', 'teacherId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'assignmentId', 'recordKind', 'schoolId', 'ownerUid', 'teacherId', 'teacherName', 'teacherCode',
+          'schoolNameBn', 'className', 'section', 'subjectBn', 'subjectEn', 'weeklyPeriods', 'assignedDate',
+          'designation', 'department', 'room', 'assignedClasses', 'assignedSubjects', 'sections',
+          'approvalStatus', 'employmentStatus', 'date', 'attendanceStatus', 'checkInTime', 'checkOutTime',
+          'permissions', 'extra', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.assignmentId) && data.assignmentId.size() <= 64
+        && data.recordKind in ['subject_assignment', 'school_assignment', 'teacher_attendance', 'teacher_leave']
+        && isValidId(data.schoolId) && data.schoolId.size() <= 64
+        && isValidId(data.ownerUid)
+        && data.teacherId is string && data.teacherId.size() >= 1 && data.teacherId.size() <= 64
+        && (!('teacherName' in data) || (data.teacherName is string && data.teacherName.size() <= 120))
+        && (!('teacherCode' in data) || (data.teacherCode is string && data.teacherCode.size() <= 64))
+        && (!('schoolNameBn' in data) || (data.schoolNameBn is string && data.schoolNameBn.size() <= 200))
+        && (!('className' in data) || (data.className is string && data.className.size() <= 64))
+        && (!('section' in data) || (data.section is string && data.section.size() <= 32))
+        && (!('subjectBn' in data) || (data.subjectBn is string && data.subjectBn.size() <= 120))
+        && (!('subjectEn' in data) || (data.subjectEn is string && data.subjectEn.size() <= 120))
+        && (!('weeklyPeriods' in data) || (data.weeklyPeriods is int && data.weeklyPeriods >= 0 && data.weeklyPeriods <= 80))
+        && (!('assignedDate' in data) || (data.assignedDate is string && data.assignedDate.size() <= 32))
+        && (!('designation' in data) || (data.designation is string && data.designation.size() <= 120))
+        && (!('department' in data) || (data.department is string && data.department.size() <= 120))
+        && (!('room' in data) || (data.room is string && data.room.size() <= 48))
+        && (!('assignedClasses' in data) || (data.assignedClasses is list && data.assignedClasses.size() <= 30))
+        && (!('assignedSubjects' in data) || (data.assignedSubjects is list && data.assignedSubjects.size() <= 40))
+        && (!('sections' in data) || (data.sections is list && data.sections.size() <= 20))
+        && (!('approvalStatus' in data) || (data.approvalStatus is string && data.approvalStatus.size() <= 32))
+        && (!('employmentStatus' in data) || (data.employmentStatus is string && data.employmentStatus.size() <= 32))
+        && (!('date' in data) || (data.date is string && data.date.size() <= 32))
+        && (!('attendanceStatus' in data) || (data.attendanceStatus is string && data.attendanceStatus.size() <= 32))
+        && (!('checkInTime' in data) || (data.checkInTime is string && data.checkInTime.size() <= 32))
+        && (!('checkOutTime' in data) || (data.checkOutTime is string && data.checkOutTime.size() <= 32))
+        && (!('permissions' in data) || data.permissions is map)
+        && (!('extra' in data) || data.extra is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRoutineRecord(data) {
+      return data.keys().hasAll(['routineId', 'recordKind', 'schoolId', 'ownerUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'routineId', 'recordKind', 'schoolId', 'ownerUid', 'className', 'section', 'titleBn', 'titleEn',
+          'routineType', 'academicYear', 'version', 'status', 'day', 'period', 'timeRange', 'subjectBn',
+          'subjectEn', 'teacherId', 'teacherName', 'roomNo', 'lessonTopic', 'homeworkText',
+          'substituteTeacher', 'substituteTeacherId', 'substituteReason', 'cancelReason', 'cancelRemarks',
+          'periods', 'session', 'extra', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.routineId) && data.routineId.size() <= 64
+        && data.recordKind in ['master', 'slot', 'substitute_permission']
+        && isValidId(data.schoolId) && data.schoolId.size() <= 64
+        && isValidId(data.ownerUid)
+        && (!('className' in data) || (data.className is string && data.className.size() <= 64))
+        && (!('section' in data) || (data.section is string && data.section.size() <= 32))
+        && (!('titleBn' in data) || (data.titleBn is string && data.titleBn.size() <= 200))
+        && (!('titleEn' in data) || (data.titleEn is string && data.titleEn.size() <= 200))
+        && (!('routineType' in data) || (data.routineType is string && data.routineType.size() <= 48))
+        && (!('academicYear' in data) || (data.academicYear is string && data.academicYear.size() <= 32))
+        && (!('version' in data) || (data.version is int && data.version >= 1 && data.version <= 1000))
+        && (!('status' in data) || (data.status is string && data.status.size() <= 48))
+        && (!('day' in data) || (data.day is string && data.day.size() <= 32))
+        && (!('period' in data) || (data.period is int && data.period >= 0 && data.period <= 30))
+        && (!('timeRange' in data) || (data.timeRange is string && data.timeRange.size() <= 64))
+        && (!('subjectBn' in data) || (data.subjectBn is string && data.subjectBn.size() <= 120))
+        && (!('subjectEn' in data) || (data.subjectEn is string && data.subjectEn.size() <= 120))
+        && (!('teacherId' in data) || (data.teacherId is string && data.teacherId.size() <= 64))
+        && (!('teacherName' in data) || (data.teacherName is string && data.teacherName.size() <= 120))
+        && (!('roomNo' in data) || (data.roomNo is string && data.roomNo.size() <= 48))
+        && (!('lessonTopic' in data) || (data.lessonTopic is string && data.lessonTopic.size() <= 400))
+        && (!('homeworkText' in data) || (data.homeworkText is string && data.homeworkText.size() <= 1000))
+        && (!('substituteTeacher' in data) || (data.substituteTeacher is string && data.substituteTeacher.size() <= 120))
+        && (!('substituteTeacherId' in data) || (data.substituteTeacherId is string && data.substituteTeacherId.size() <= 64))
+        && (!('substituteReason' in data) || (data.substituteReason is string && data.substituteReason.size() <= 240))
+        && (!('cancelReason' in data) || (data.cancelReason is string && data.cancelReason.size() <= 240))
+        && (!('cancelRemarks' in data) || (data.cancelRemarks is string && data.cancelRemarks.size() <= 300))
+        && (!('periods' in data) || (data.periods is list && data.periods.size() <= 150))
+        && (!('session' in data) || data.session is map)
+        && (!('extra' in data) || data.extra is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLessonRecord(data) {
+      return data.keys().hasAll(['lessonId', 'recordKind', 'schoolId', 'ownerUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'lessonId', 'recordKind', 'schoolId', 'ownerUid', 'teacherId', 'teacherName', 'className', 'section',
+          'subjectBn', 'subjectEn', 'date', 'dueDate', 'titleBn', 'titleEn', 'lessonTopic',
+          'homeworkTextBn', 'homeworkTextEn', 'status', 'studentStates', 'studentStatuses', 'extra',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.lessonId) && data.lessonId.size() <= 64
+        && data.recordKind in ['daily_lesson', 'lesson_plan', 'classwork', 'homework']
+        && isValidId(data.schoolId) && data.schoolId.size() <= 64
+        && isValidId(data.ownerUid)
+        && (!('teacherId' in data) || (data.teacherId is string && data.teacherId.size() <= 64))
+        && (!('teacherName' in data) || (data.teacherName is string && data.teacherName.size() <= 120))
+        && (!('className' in data) || (data.className is string && data.className.size() <= 64))
+        && (!('section' in data) || (data.section is string && data.section.size() <= 32))
+        && (!('subjectBn' in data) || (data.subjectBn is string && data.subjectBn.size() <= 120))
+        && (!('subjectEn' in data) || (data.subjectEn is string && data.subjectEn.size() <= 120))
+        && (!('date' in data) || (data.date is string && data.date.size() <= 32))
+        && (!('dueDate' in data) || (data.dueDate is string && data.dueDate.size() <= 32))
+        && (!('titleBn' in data) || (data.titleBn is string && data.titleBn.size() <= 240))
+        && (!('titleEn' in data) || (data.titleEn is string && data.titleEn.size() <= 240))
+        && (!('lessonTopic' in data) || (data.lessonTopic is string && data.lessonTopic.size() <= 500))
+        && (!('homeworkTextBn' in data) || (data.homeworkTextBn is string && data.homeworkTextBn.size() <= 1500))
+        && (!('homeworkTextEn' in data) || (data.homeworkTextEn is string && data.homeworkTextEn.size() <= 1500))
+        && (!('status' in data) || (data.status is string && data.status.size() <= 48))
+        && (!('studentStates' in data) || data.studentStates is map)
+        && (!('studentStatuses' in data) || (data.studentStatuses is list && data.studentStatuses.size() <= 300))
+        && (!('extra' in data) || data.extra is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidExamRoutineRecord(data) {
+      return data.keys().hasAll(['routineId', 'schoolId', 'ownerUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'routineId', 'schoolId', 'ownerUid', 'titleBn', 'titleEn', 'className', 'academicYear',
+          'status', 'entries', 'extra', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.routineId) && data.routineId.size() <= 64
+        && isValidId(data.schoolId) && data.schoolId.size() <= 64
+        && isValidId(data.ownerUid)
+        && (!('titleBn' in data) || (data.titleBn is string && data.titleBn.size() <= 200))
+        && (!('titleEn' in data) || (data.titleEn is string && data.titleEn.size() <= 200))
+        && (!('className' in data) || (data.className is string && data.className.size() <= 64))
+        && (!('academicYear' in data) || (data.academicYear is string && data.academicYear.size() <= 32))
+        && (!('status' in data) || (data.status is string && data.status.size() <= 48))
+        && (!('entries' in data) || (data.entries is list && data.entries.size() <= 200))
+        && (!('extra' in data) || data.extra is map)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
     function isValidAttendanceRecord(data) {
       return data.keys().hasAll(['attendanceId', 'schoolId', 'studentId', 'recordedByUid', 'dateIso', 'status', 'source', 'guardianNotified', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['attendanceId', 'schoolId', 'studentId', 'recordedByUid', 'dateIso', 'status', 'source', 'guardianNotified', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['attendanceId', 'schoolId', 'studentId', 'recordedByUid', 'dateIso', 'scanTime', 'status', 'source', 'guardianNotified', 'createdAt', 'updatedAt'])
         && isValidId(data.attendanceId) && data.attendanceId.size() <= 64
         && isValidId(data.schoolId) && data.schoolId.size() <= 64
         && isValidId(data.studentId) && data.studentId.size() <= 64
         && isValidId(data.recordedByUid)
         && data.dateIso is string && data.dateIso.size() >= 8 && data.dateIso.size() <= 20
+        && (!('scanTime' in data) || (data.scanTime is string && data.scanTime.size() <= 32))
         && data.status in ['present', 'late', 'absent']
         && data.source in ['auto_camera', 'manual_teacher', 'kiosk']
         && data.guardianNotified is bool
@@ -214,7 +544,12 @@ service cloud.firestore {
 
     function isValidExamSummaryRecord(data) {
       return data.keys().hasAll(['examId', 'schoolId', 'createdByUid', 'titleBn', 'titleEn', 'className', 'dateRange', 'status', 'centralPublished', 'fullMarks', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['examId', 'schoolId', 'createdByUid', 'titleBn', 'titleEn', 'className', 'dateRange', 'status', 'centralPublished', 'fullMarks', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'examId', 'schoolId', 'createdByUid', 'titleBn', 'titleEn', 'className', 'dateRange', 'status',
+          'centralPublished', 'fullMarks', 'examCategory', 'subjectBn', 'subjectEn', 'createdByTeacherId',
+          'createdByRole', 'createdByName', 'academicYear', 'isLocked', 'finalizedBy', 'finalizedAt',
+          'publishedAt', 'entries', 'createdAt', 'updatedAt'
+        ])
         && isValidId(data.examId) && data.examId.size() <= 64
         && isValidId(data.schoolId) && data.schoolId.size() <= 64
         && isValidId(data.createdByUid)
@@ -222,25 +557,112 @@ service cloud.firestore {
         && data.titleEn is string && data.titleEn.size() >= 1 && data.titleEn.size() <= 200
         && data.className is string && data.className.size() <= 64
         && data.dateRange is string && data.dateRange.size() <= 100
-        && data.status in ['scheduled', 'marks_entry', 'published', 'held']
+        && data.status in ['scheduled', 'marks_entry', 'finalized', 'published', 'held']
         && data.centralPublished is bool
         && data.fullMarks is int && data.fullMarks >= 1 && data.fullMarks <= 1000
+        && (!('examCategory' in data) || (data.examCategory is string && data.examCategory.size() <= 48))
+        && (!('subjectBn' in data) || (data.subjectBn is string && data.subjectBn.size() <= 120))
+        && (!('subjectEn' in data) || (data.subjectEn is string && data.subjectEn.size() <= 120))
+        && (!('createdByTeacherId' in data) || (data.createdByTeacherId is string && data.createdByTeacherId.size() <= 64))
+        && (!('createdByRole' in data) || (data.createdByRole is string && data.createdByRole.size() <= 32))
+        && (!('createdByName' in data) || (data.createdByName is string && data.createdByName.size() <= 120))
+        && (!('academicYear' in data) || (data.academicYear is string && data.academicYear.size() <= 32))
+        && (!('isLocked' in data) || data.isLocked is bool)
+        && (!('finalizedBy' in data) || (data.finalizedBy is string && data.finalizedBy.size() <= 120))
+        && (!('finalizedAt' in data) || (data.finalizedAt is string && data.finalizedAt.size() <= 64))
+        && (!('publishedAt' in data) || (data.publishedAt is string && data.publishedAt.size() <= 64))
+        && (!('entries' in data) || (data.entries is list && data.entries.size() <= 500))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
     function isValidResultRecord(data) {
       return data.keys().hasAll(['resultId', 'examId', 'schoolId', 'studentId', 'publishedByUid', 'subjectEn', 'totalMarks', 'fullMarks', 'passed', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['resultId', 'examId', 'schoolId', 'studentId', 'publishedByUid', 'subjectEn', 'totalMarks', 'fullMarks', 'passed', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'resultId', 'examId', 'schoolId', 'studentId', 'publishedByUid', 'studentName', 'className', 'roll',
+          'subjectBn', 'subjectEn', 'written', 'mcq', 'oral', 'continuous', 'passMarks', 'totalMarks',
+          'fullMarks', 'passed', 'status', 'createdAt', 'updatedAt'
+        ])
         && isValidId(data.resultId) && data.resultId.size() <= 64
         && isValidId(data.examId) && data.examId.size() <= 64
         && isValidId(data.schoolId) && data.schoolId.size() <= 64
         && isValidId(data.studentId) && data.studentId.size() <= 64
         && isValidId(data.publishedByUid)
+        && (!('studentName' in data) || (data.studentName is string && data.studentName.size() <= 120))
+        && (!('className' in data) || (data.className is string && data.className.size() <= 64))
+        && (!('roll' in data) || (data.roll is int && data.roll >= 1 && data.roll <= 99999))
+        && (!('subjectBn' in data) || (data.subjectBn is string && data.subjectBn.size() <= 120))
         && data.subjectEn is string && data.subjectEn.size() >= 1 && data.subjectEn.size() <= 80
+        && (!('written' in data) || (data.written is int && data.written >= 0 && data.written <= 500))
+        && (!('mcq' in data) || (data.mcq is int && data.mcq >= 0 && data.mcq <= 500))
+        && (!('oral' in data) || (data.oral is int && data.oral >= 0 && data.oral <= 500))
+        && (!('continuous' in data) || (data.continuous is int && data.continuous >= 0 && data.continuous <= 500))
+        && (!('passMarks' in data) || (data.passMarks is int && data.passMarks >= 0 && data.passMarks <= 1000))
         && data.totalMarks is int && data.totalMarks >= 0 && data.totalMarks <= 1000
         && data.fullMarks is int && data.fullMarks >= 1 && data.fullMarks <= 1000
         && data.passed is bool
+        && (!('status' in data) || (data.status is string && data.status.size() <= 32))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidResultSubmissionRecord(data) {
+      return data.keys().hasAll(['submissionId', 'recordKind', 'schoolId', 'ownerUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'submissionId', 'recordKind', 'schoolId', 'ownerUid', 'examId', 'className', 'subjectBn',
+          'subjectEn', 'teacherId', 'teacherName', 'status', 'extra', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.submissionId) && data.submissionId.size() <= 64
+        && data.recordKind in ['submission', 'grading_rule', 'result_audit']
+        && isValidId(data.schoolId) && data.schoolId.size() <= 64
+        && isValidId(data.ownerUid)
+        && (!('examId' in data) || (data.examId is string && data.examId.size() <= 64))
+        && (!('className' in data) || (data.className is string && data.className.size() <= 64))
+        && (!('subjectBn' in data) || (data.subjectBn is string && data.subjectBn.size() <= 120))
+        && (!('subjectEn' in data) || (data.subjectEn is string && data.subjectEn.size() <= 120))
+        && (!('teacherId' in data) || (data.teacherId is string && data.teacherId.size() <= 64))
+        && (!('teacherName' in data) || (data.teacherName is string && data.teacherName.size() <= 120))
+        && (!('status' in data) || (data.status is string && data.status.size() <= 48))
+        && (!('extra' in data) || data.extra is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFeeRecord(data) {
+      return data.keys().hasAll(['feeId', 'schoolId', 'studentId', 'ownerUid', 'totalAmount', 'paidAmount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'feeId', 'schoolId', 'studentId', 'ownerUid', 'guardianUid', 'studentName', 'className',
+          'titleBn', 'month', 'totalAmount', 'paidAmount', 'dueDate', 'paidDate', 'method',
+          'receiptNo', 'transactionRef', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.feeId) && data.feeId.size() <= 64
+        && isValidId(data.schoolId) && data.schoolId.size() <= 64
+        && isValidId(data.studentId) && data.studentId.size() <= 64
+        && isValidId(data.ownerUid)
+        && (!('guardianUid' in data) || (data.guardianUid is string && data.guardianUid.size() <= 128))
+        && (!('studentName' in data) || (data.studentName is string && data.studentName.size() <= 120))
+        && (!('className' in data) || (data.className is string && data.className.size() <= 64))
+        && (!('titleBn' in data) || (data.titleBn is string && data.titleBn.size() <= 200))
+        && (!('month' in data) || (data.month is string && data.month.size() <= 48))
+        && data.totalAmount is int && data.totalAmount >= 0 && data.totalAmount <= 1000000
+        && data.paidAmount is int && data.paidAmount >= 0 && data.paidAmount <= 1000000
+        && (!('dueDate' in data) || (data.dueDate is string && data.dueDate.size() <= 32))
+        && (!('paidDate' in data) || (data.paidDate is string && data.paidDate.size() <= 32))
+        && (!('method' in data) || (data.method is string && data.method.size() <= 32))
+        && (!('receiptNo' in data) || (data.receiptNo is string && data.receiptNo.size() <= 64))
+        && (!('transactionRef' in data) || (data.transactionRef is string && data.transactionRef.size() <= 80))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSchoolConfigRecord(data) {
+      return data.keys().hasAll(['configId', 'recordKind', 'schoolId', 'ownerUid', 'payload', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['configId', 'recordKind', 'schoolId', 'ownerUid', 'payload', 'createdAt', 'updatedAt'])
+        && isValidId(data.configId) && data.configId.size() <= 96
+        && data.recordKind in ['school_setup', 'school_subject', 'subject_lock', 'teacher_permission', 'master_framework', 'daily_ops', 'holiday', 'promotion', 'official_doc']
+        && isValidId(data.schoolId) && data.schoolId.size() <= 64
+        && isValidId(data.ownerUid)
+        && data.payload is map
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -280,14 +702,33 @@ service cloud.firestore {
 
     function isValidNoticeRecord(data) {
       return data.keys().hasAll(['noticeId', 'createdByUid', 'title', 'body', 'audience', 'priority', 'status', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['noticeId', 'createdByUid', 'schoolId', 'title', 'body', 'audience', 'priority', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'noticeId', 'createdByUid', 'schoolId', 'title', 'body', 'titleBn', 'titleEn', 'bodyBn', 'bodyEn',
+          'category', 'audience', 'audienceGroup', 'targetClasses', 'date', 'author', 'authorRole',
+          'isEmergency', 'validityLabel', 'noticeStatus', 'allowImageDownload', 'priority', 'status',
+          'createdAt', 'updatedAt'
+        ])
         && isValidId(data.noticeId)
         && data.noticeId.size() <= 64
         && isValidId(data.createdByUid)
         && (!('schoolId' in data) || (data.schoolId is string && data.schoolId.size() <= 64))
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
         && data.body is string && data.body.size() >= 1 && data.body.size() <= 2000
+        && (!('titleBn' in data) || (data.titleBn is string && data.titleBn.size() <= 200))
+        && (!('titleEn' in data) || (data.titleEn is string && data.titleEn.size() <= 200))
+        && (!('bodyBn' in data) || (data.bodyBn is string && data.bodyBn.size() <= 2000))
+        && (!('bodyEn' in data) || (data.bodyEn is string && data.bodyEn.size() <= 2000))
+        && (!('category' in data) || (data.category is string && data.category.size() <= 32))
         && data.audience in ['all', 'teachers', 'students', 'guardians', 'school']
+        && (!('audienceGroup' in data) || (data.audienceGroup is string && data.audienceGroup.size() <= 32))
+        && (!('targetClasses' in data) || (data.targetClasses is list && data.targetClasses.size() <= 20))
+        && (!('date' in data) || (data.date is string && data.date.size() <= 32))
+        && (!('author' in data) || (data.author is string && data.author.size() <= 120))
+        && (!('authorRole' in data) || (data.authorRole is string && data.authorRole.size() <= 32))
+        && (!('isEmergency' in data) || data.isEmergency is bool)
+        && (!('validityLabel' in data) || (data.validityLabel is string && data.validityLabel.size() <= 80))
+        && (!('noticeStatus' in data) || (data.noticeStatus is string && data.noticeStatus.size() <= 32))
+        && (!('allowImageDownload' in data) || data.allowImageDownload is bool)
         && data.priority in ['normal', 'important', 'urgent']
         && data.status in ['published', 'archived']
         && data.createdAt is timestamp
@@ -309,46 +750,28 @@ service cloud.firestore {
 
     function isValidAppConfigRecord(data) {
       return data.keys().hasAll(['updatedByUid', 'webAppUrl', 'androidApkUrl', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['updatedByUid', 'webAppUrl', 'androidApkUrl', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['updatedByUid', 'webAppUrl', 'androidApkUrl', 'githubRepoUrl', 'apiBaseUrl', 'systemSettings', 'createdAt', 'updatedAt'])
         && isValidId(data.updatedByUid)
         && data.updatedByUid == request.auth.uid
         && data.webAppUrl is string && data.webAppUrl.size() <= 500
         && data.androidApkUrl is string && data.androidApkUrl.size() <= 500
+        && (!('githubRepoUrl' in data) || (data.githubRepoUrl is string && data.githubRepoUrl.size() <= 500))
+        && (!('apiBaseUrl' in data) || (data.apiBaseUrl is string && data.apiBaseUrl.size() <= 500))
+        && (!('systemSettings' in data) || data.systemSettings is map)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
     function isValidCloudBackupRecord(data) {
       return data.keys().hasAll([
-          'ownerUid',
-          'email',
-          'role',
-          'displayName',
-          'language',
-          'themePreference',
-          'schoolCount',
-          'teacherCount',
-          'studentCount',
-          'settingsVersion',
-          'backupSettings',
-          'createdAt',
-          'updatedAt'
+          'ownerUid', 'email', 'role', 'displayName', 'language', 'themePreference',
+          'schoolCount', 'teacherCount', 'studentCount', 'settingsVersion', 'backupSettings',
+          'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'ownerUid',
-          'email',
-          'role',
-          'displayName',
-          'language',
-          'themePreference',
-          'schoolCount',
-          'teacherCount',
-          'studentCount',
-          'settingsVersion',
-          'note',
-          'backupSettings',
-          'createdAt',
-          'updatedAt'
+          'ownerUid', 'email', 'role', 'displayName', 'language', 'themePreference',
+          'schoolCount', 'teacherCount', 'studentCount', 'settingsVersion', 'note',
+          'backupSettings', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.ownerUid)
         && data.ownerUid == request.auth.uid
@@ -369,28 +792,12 @@ service cloud.firestore {
 
     function isValidMediaAssetRecord(data) {
       return data.keys().hasAll([
-          'assetId',
-          'ownerUid',
-          'category',
-          'scopeId',
-          'fileName',
-          'mimeType',
-          'sizeBytes',
-          'dataUrl',
-          'createdAt',
-          'updatedAt'
+          'assetId', 'ownerUid', 'category', 'scopeId', 'fileName', 'mimeType', 'sizeBytes', 'dataUrl',
+          'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'assetId',
-          'ownerUid',
-          'category',
-          'scopeId',
-          'fileName',
-          'mimeType',
-          'sizeBytes',
-          'dataUrl',
-          'createdAt',
-          'updatedAt'
+          'assetId', 'ownerUid', 'category', 'scopeId', 'fileName', 'mimeType', 'sizeBytes', 'dataUrl',
+          'createdAt', 'updatedAt'
         ])
         && isValidId(data.assetId)
         && isValidId(data.ownerUid)
@@ -404,10 +811,132 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidInstitutionRecord(data) {
+      return data.keys().hasAll([
+          'institutionId', 'schoolId', 'ownerUid', 'nameBn', 'nameEn', 'institutionType',
+          'schoolTypeLocked', 'academicYear', 'activeClasses', 'archivedClasses', 'status',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'institutionId', 'schoolId', 'ownerUid', 'nameBn', 'nameEn', 'institutionType',
+          'schoolTypeLocked', 'academicYear', 'activeClasses', 'archivedClasses', 'status',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.institutionId) && data.institutionId.size() <= 64
+        && isValidId(data.schoolId) && data.schoolId == data.institutionId
+        && isValidId(data.ownerUid)
+        && data.nameBn is string && data.nameBn.size() >= 1 && data.nameBn.size() <= 200
+        && data.nameEn is string && data.nameEn.size() >= 1 && data.nameEn.size() <= 200
+        && data.institutionType is string && data.institutionType.size() >= 1 && data.institutionType.size() <= 48
+        && data.schoolTypeLocked is bool
+        && data.academicYear is string && data.academicYear.size() >= 1 && data.academicYear.size() <= 32
+        && data.activeClasses is list && data.activeClasses.size() <= 200
+        && (data.activeClasses.size() == 0 || data.activeClasses[0] is string)
+        && data.archivedClasses is list && data.archivedClasses.size() <= 200
+        && (data.archivedClasses.size() == 0 || data.archivedClasses[0] is string)
+        && data.status in ['active', 'archived']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInstitutionYearRecord(data) {
+      return data.keys().hasAll([
+          'yearId', 'institutionId', 'schoolId', 'ownerUid', 'academicYear',
+          'institutionType', 'classCount', 'isCurrent', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'yearId', 'institutionId', 'schoolId', 'ownerUid', 'academicYear',
+          'institutionType', 'classCount', 'isCurrent', 'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.yearId) && data.yearId.size() <= 32
+        && isValidId(data.institutionId) && data.institutionId.size() <= 64
+        && isValidId(data.schoolId) && data.schoolId == data.institutionId
+        && isValidId(data.ownerUid)
+        && data.academicYear is string && data.academicYear.size() >= 1 && data.academicYear.size() <= 32
+        && data.institutionType is string && data.institutionType.size() >= 1 && data.institutionType.size() <= 48
+        && data.classCount is int && data.classCount >= 0 && data.classCount <= 500
+        && data.isCurrent is bool
+        && data.status in ['active', 'archived']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInstitutionClassRecord(data) {
+      return data.keys().hasAll([
+          'classId', 'institutionId', 'schoolId', 'academicYear', 'ownerUid', 'className',
+          'orderIndex', 'status', 'groups', 'sections', 'subjectCount', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'classId', 'institutionId', 'schoolId', 'academicYear', 'ownerUid', 'className',
+          'orderIndex', 'status', 'groups', 'sections', 'subjectCount', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.classId) && data.classId.size() <= 64
+        && isValidId(data.institutionId) && data.institutionId.size() <= 64
+        && isValidId(data.schoolId) && data.schoolId == data.institutionId
+        && isValidId(data.academicYear) && data.academicYear.size() <= 32
+        && isValidId(data.ownerUid)
+        && data.className is string && data.className.size() >= 1 && data.className.size() <= 64
+        && data.orderIndex is int && data.orderIndex >= 0 && data.orderIndex <= 1000
+        && data.status in ['active', 'archived']
+        && data.groups is list && data.groups.size() <= 20
+        && (data.groups.size() == 0 || data.groups[0] is string)
+        && data.sections is list && data.sections.size() <= 50
+        && (data.sections.size() == 0 || data.sections[0] is map)
+        && data.subjectCount is int && data.subjectCount >= 0 && data.subjectCount <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInstitutionSubjectRecord(data) {
+      return data.keys().hasAll([
+          'subjectId', 'institutionId', 'schoolId', 'yearId', 'classId', 'ownerUid',
+          'code', 'nameBn', 'nameEn', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'subjectId', 'institutionId', 'schoolId', 'yearId', 'classId', 'ownerUid',
+          'code', 'nameBn', 'nameEn', 'className', 'classRange', 'academicYear',
+          'institutionType', 'groupName', 'category', 'subjectType', 'origin',
+          'isCompulsory', 'isOptional', 'weeklyPeriods', 'fullMarks', 'passMarks',
+          'teacherId', 'teacherName', 'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.subjectId) && data.subjectId.size() <= 64
+        && isValidId(data.institutionId) && data.institutionId.size() <= 64
+        && isValidId(data.schoolId) && data.schoolId == data.institutionId
+        && isValidId(data.yearId) && data.yearId.size() <= 32
+        && isValidId(data.classId) && data.classId.size() <= 64
+        && isValidId(data.ownerUid)
+        && data.code is string && data.code.size() >= 1 && data.code.size() <= 32
+        && data.nameBn is string && data.nameBn.size() >= 1 && data.nameBn.size() <= 120
+        && data.nameEn is string && data.nameEn.size() >= 1 && data.nameEn.size() <= 120
+        && (!('className' in data) || (data.className is string && data.className.size() <= 64))
+        && (!('classRange' in data) || (data.classRange is string && data.classRange.size() <= 64))
+        && (!('academicYear' in data) || (data.academicYear is string && data.academicYear.size() <= 32))
+        && (!('institutionType' in data) || (data.institutionType is string && data.institutionType.size() <= 48))
+        && (!('groupName' in data) || (data.groupName is string && data.groupName.size() <= 32))
+        && (!('category' in data) || (data.category is string && data.category.size() <= 64))
+        && (!('subjectType' in data) || (data.subjectType is string && data.subjectType.size() <= 32))
+        && (!('origin' in data) || data.origin in ['government', 'institution'])
+        && (!('isCompulsory' in data) || data.isCompulsory is bool)
+        && (!('isOptional' in data) || data.isOptional is bool)
+        && (!('weeklyPeriods' in data) || (data.weeklyPeriods is int && data.weeklyPeriods >= 0 && data.weeklyPeriods <= 40))
+        && (!('fullMarks' in data) || (data.fullMarks is int && data.fullMarks >= 1 && data.fullMarks <= 1000))
+        && (!('passMarks' in data) || (data.passMarks is int && data.passMarks >= 0 && data.passMarks <= 1000))
+        && (!('teacherId' in data) || (data.teacherId is string && data.teacherId.size() <= 64))
+        && (!('teacherName' in data) || (data.teacherName is string && data.teacherName.size() <= 120))
+        && data.status in ['active', 'archived']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function hasActiveInstitutionParent(institutionId) {
+      return exists(/databases/$(database)/documents/institutions/$(institutionId))
+        || exists(/databases/$(database)/documents/schools/$(institutionId));
+    }
+
     // 4. Collection Rules
     match /users/{userId} {
       allow get: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isSuperCentralAdmin() || isReviewerAdmin());
-      allow list: if isVerifiedUser() && (existing().uid == request.auth.uid || isBootstrappedAdmin());
+      allow list: if isVerifiedUser() && (existing().uid == request.auth.uid || isBootstrappedAdmin() || isSuperCentralAdmin() || isActiveSchoolAdminOf(existing().schoolId));
 
       allow create: if isVerifiedUser()
         && isValidId(userId)
@@ -467,7 +996,7 @@ service cloud.firestore {
 
     match /admins/{adminId} {
       allow get: if isVerifiedUser() && isValidId(adminId) && (isOwner(adminId) || isSuperCentralAdmin());
-      allow list: if isBootstrappedAdmin();
+      allow list: if isBootstrappedAdmin() || isSuperCentralAdmin();
 
       allow create: if isValidId(adminId)
         && isSuperCentralAdmin()
@@ -488,8 +1017,8 @@ service cloud.firestore {
     }
 
     match /schools/{schoolId} {
-      allow get: if isVerifiedUser() && isValidId(schoolId) && (existing().ownerUid == request.auth.uid || isSuperCentralAdmin() || isReviewerAdmin());
-      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isBootstrappedAdmin());
+      allow get: if isVerifiedUser() && isValidId(schoolId) && (existing().ownerUid == request.auth.uid || isSuperCentralAdmin() || isReviewerAdmin() || belongsToActiveSchool(existing().schoolId));
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isBootstrappedAdmin() || isSuperCentralAdmin() || belongsToActiveSchool(existing().schoolId));
 
       allow create: if isVerifiedUser()
         && isValidId(schoolId)
@@ -511,18 +1040,22 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           isSuperCentralAdmin() ||
+          (isActiveSchoolAdminOf(existing().schoolId)
+            && existing().status != 'deactivated'
+            && incoming().status == existing().status
+            && (!('resultPublishAllowed' in incoming()) || incoming().resultPublishAllowed == existing().resultPublishAllowed)) ||
           (existing().ownerUid == request.auth.uid
             && existing().status != 'deactivated'
             && incoming().status == existing().status
-            && incoming().diff(existing()).affectedKeys().hasOnly(['nameBn', 'nameEn', 'eiin', 'updatedAt']))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['nameBn', 'nameEn', 'eiin', 'mobile', 'email', 'headTeacher', 'fullAddress', 'coverImageUrl', 'headTeacherPhotoUrl', 'updatedAt']))
         );
 
       allow delete: if isValidId(schoolId) && isSuperCentralAdmin();
     }
 
     match /teachers/{teacherId} {
-      allow get: if isVerifiedUser() && isValidId(teacherId) && (existing().ownerUid == request.auth.uid || isSuperCentralAdmin() || isReviewerAdmin() || isActiveSchoolAdminOf(existing().schoolId));
-      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isBootstrappedAdmin());
+      allow get: if isVerifiedUser() && isValidId(teacherId) && (existing().ownerUid == request.auth.uid || isSuperCentralAdmin() || isReviewerAdmin() || belongsToActiveSchool(existing().schoolId));
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isBootstrappedAdmin() || isSuperCentralAdmin() || belongsToActiveSchool(existing().schoolId));
 
       allow create: if isVerifiedUser()
         && isValidId(teacherId)
@@ -551,7 +1084,7 @@ service cloud.firestore {
             && incoming().schoolId == existing().schoolId
             && incoming().status == existing().status
             && incoming().isActive == existing().isActive
-            && incoming().diff(existing()).affectedKeys().hasOnly(['mobile', 'email', 'updatedAt']))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['mobile', 'email', 'qualification', 'academicDegree', 'subjectMajor', 'training', 'experienceYears', 'previousInstitution', 'partBCompleted', 'photoUrl', 'updatedAt']))
         );
 
       allow delete: if isValidId(teacherId) && (isSuperCentralAdmin() || isActiveSchoolAdminOf(existing().schoolId));
@@ -559,7 +1092,7 @@ service cloud.firestore {
 
     match /students/{studentId} {
       allow get: if isVerifiedUser() && isValidId(studentId) && (existing().ownerUid == request.auth.uid || existing().guardianUid == request.auth.uid || isSuperCentralAdmin() || isReviewerAdmin() || isActiveSchoolAdminOf(existing().schoolId) || isActiveSchoolTeacherOf(existing().schoolId));
-      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || existing().guardianUid == request.auth.uid || isBootstrappedAdmin());
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || existing().guardianUid == request.auth.uid || isBootstrappedAdmin() || isSuperCentralAdmin() || isActiveSchoolAdminOf(existing().schoolId) || isActiveSchoolTeacherOf(existing().schoolId));
 
       allow create: if isVerifiedUser()
         && isValidId(studentId)
@@ -590,9 +1123,39 @@ service cloud.firestore {
       allow delete: if isValidId(studentId) && (isSuperCentralAdmin() || isActiveSchoolAdminOf(existing().schoolId));
     }
 
+    match /parents/{parentId} {
+      allow get: if isVerifiedUser() && isValidId(parentId) && (existing().ownerUid == request.auth.uid || isSuperCentralAdmin() || isReviewerAdmin() || isActiveSchoolAdminOf(existing().schoolId));
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isBootstrappedAdmin() || isSuperCentralAdmin() || isActiveSchoolAdminOf(existing().schoolId));
+
+      allow create: if isVerifiedUser()
+        && isValidId(parentId)
+        && isValidParentAccountRecord(incoming())
+        && incoming().parentId == parentId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isSuperCentralAdmin() || isActiveSchoolAdminOf(incoming().schoolId) || incoming().ownerUid == request.auth.uid);
+
+      allow update: if isVerifiedUser()
+        && isValidId(parentId)
+        && isValidParentAccountRecord(incoming())
+        && incoming().parentId == existing().parentId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isSuperCentralAdmin() ||
+          isActiveSchoolAdminOf(existing().schoolId) ||
+          (existing().ownerUid == request.auth.uid
+            && incoming().verificationStatus == existing().verificationStatus
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'mobile', 'email', 'linkedChildIds', 'photoUrl', 'schoolId', 'updatedAt']))
+        );
+
+      allow delete: if isValidId(parentId) && isSuperCentralAdmin();
+    }
+
     match /classes/{classId} {
       allow get: if isVerifiedUser() && isValidId(classId) && (existing().ownerUid == request.auth.uid || isSuperCentralAdmin() || isReviewerAdmin() || belongsToActiveSchool(existing().schoolId));
-      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isBootstrappedAdmin());
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isBootstrappedAdmin() || isSuperCentralAdmin() || belongsToActiveSchool(existing().schoolId));
 
       allow create: if isVerifiedUser()
         && isValidId(classId)
@@ -617,7 +1180,7 @@ service cloud.firestore {
 
     match /subjects/{subjectId} {
       allow get: if isVerifiedUser() && isValidId(subjectId) && (existing().ownerUid == request.auth.uid || isSuperCentralAdmin() || isReviewerAdmin() || belongsToActiveSchool(existing().schoolId));
-      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isBootstrappedAdmin());
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isBootstrappedAdmin() || isSuperCentralAdmin() || belongsToActiveSchool(existing().schoolId));
 
       allow create: if isVerifiedUser()
         && isValidId(subjectId)
@@ -640,9 +1203,134 @@ service cloud.firestore {
       allow delete: if isValidId(subjectId) && (isSuperCentralAdmin() || isActiveSchoolAdminOf(existing().schoolId));
     }
 
+    match /academic_years/{yearId} {
+      allow get: if isVerifiedUser() && isValidId(yearId) && (existing().ownerUid == request.auth.uid || isSuperCentralAdmin() || isReviewerAdmin() || belongsToActiveSchool(existing().schoolId));
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isBootstrappedAdmin() || isSuperCentralAdmin() || belongsToActiveSchool(existing().schoolId));
+
+      allow create: if isVerifiedUser()
+        && isValidId(yearId)
+        && isValidAcademicYearRecord(incoming())
+        && incoming().yearId == yearId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isSuperCentralAdmin() || isActiveSchoolAdminOf(incoming().schoolId));
+
+      allow update: if isVerifiedUser()
+        && isValidId(yearId)
+        && isValidAcademicYearRecord(incoming())
+        && incoming().yearId == existing().yearId
+        && incoming().schoolId == existing().schoolId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isSuperCentralAdmin() || isActiveSchoolAdminOf(existing().schoolId));
+
+      allow delete: if isValidId(yearId) && (isSuperCentralAdmin() || isActiveSchoolAdminOf(existing().schoolId));
+    }
+
+    match /teacher_assignments/{assignmentId} {
+      allow get: if isVerifiedUser() && isValidId(assignmentId) && (existing().ownerUid == request.auth.uid || isSuperCentralAdmin() || isReviewerAdmin() || belongsToActiveSchool(existing().schoolId));
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isBootstrappedAdmin() || isSuperCentralAdmin() || belongsToActiveSchool(existing().schoolId));
+
+      allow create: if isVerifiedUser()
+        && isValidId(assignmentId)
+        && isValidTeacherAssignmentRecord(incoming())
+        && incoming().assignmentId == assignmentId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isSuperCentralAdmin() || isActiveSchoolAdminOf(incoming().schoolId) || isActiveSchoolTeacherOf(incoming().schoolId));
+
+      allow update: if isVerifiedUser()
+        && isValidId(assignmentId)
+        && isValidTeacherAssignmentRecord(incoming())
+        && incoming().assignmentId == existing().assignmentId
+        && incoming().schoolId == existing().schoolId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isSuperCentralAdmin() || isActiveSchoolAdminOf(existing().schoolId) || isActiveSchoolTeacherOf(existing().schoolId));
+
+      allow delete: if isValidId(assignmentId) && (isSuperCentralAdmin() || isActiveSchoolAdminOf(existing().schoolId));
+    }
+
+    match /routines/{routineId} {
+      allow get: if isVerifiedUser() && isValidId(routineId) && (existing().ownerUid == request.auth.uid || isSuperCentralAdmin() || isReviewerAdmin() || belongsToActiveSchool(existing().schoolId));
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isBootstrappedAdmin() || isSuperCentralAdmin() || belongsToActiveSchool(existing().schoolId));
+
+      allow create: if isVerifiedUser()
+        && isValidId(routineId)
+        && isValidRoutineRecord(incoming())
+        && incoming().routineId == routineId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isSuperCentralAdmin() || isActiveSchoolAdminOf(incoming().schoolId) || isActiveSchoolTeacherOf(incoming().schoolId));
+
+      allow update: if isVerifiedUser()
+        && isValidId(routineId)
+        && isValidRoutineRecord(incoming())
+        && incoming().routineId == existing().routineId
+        && incoming().schoolId == existing().schoolId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isSuperCentralAdmin() || isActiveSchoolAdminOf(existing().schoolId) || isActiveSchoolTeacherOf(existing().schoolId));
+
+      allow delete: if isValidId(routineId) && (isSuperCentralAdmin() || isActiveSchoolAdminOf(existing().schoolId));
+    }
+
+    match /lessons/{lessonId} {
+      allow get: if isVerifiedUser() && isValidId(lessonId) && (existing().ownerUid == request.auth.uid || isSuperCentralAdmin() || isReviewerAdmin() || belongsToActiveSchool(existing().schoolId));
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isBootstrappedAdmin() || isSuperCentralAdmin() || belongsToActiveSchool(existing().schoolId));
+
+      allow create: if isVerifiedUser()
+        && isValidId(lessonId)
+        && isValidLessonRecord(incoming())
+        && incoming().lessonId == lessonId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isSuperCentralAdmin() || isActiveSchoolAdminOf(incoming().schoolId) || isActiveSchoolTeacherOf(incoming().schoolId));
+
+      allow update: if isVerifiedUser()
+        && isValidId(lessonId)
+        && isValidLessonRecord(incoming())
+        && incoming().lessonId == existing().lessonId
+        && incoming().schoolId == existing().schoolId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isSuperCentralAdmin() || isActiveSchoolAdminOf(existing().schoolId) || isActiveSchoolTeacherOf(existing().schoolId) || isActiveGuardianOfSchool(existing().schoolId));
+
+      allow delete: if isValidId(lessonId) && (isSuperCentralAdmin() || isActiveSchoolAdminOf(existing().schoolId));
+    }
+
+    match /exam_routines/{routineId} {
+      allow get: if isVerifiedUser() && isValidId(routineId) && (existing().ownerUid == request.auth.uid || isSuperCentralAdmin() || isReviewerAdmin() || belongsToActiveSchool(existing().schoolId));
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isBootstrappedAdmin() || isSuperCentralAdmin() || belongsToActiveSchool(existing().schoolId));
+
+      allow create: if isVerifiedUser()
+        && isValidId(routineId)
+        && isValidExamRoutineRecord(incoming())
+        && incoming().routineId == routineId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isSuperCentralAdmin() || isActiveSchoolAdminOf(incoming().schoolId));
+
+      allow update: if isVerifiedUser()
+        && isValidId(routineId)
+        && isValidExamRoutineRecord(incoming())
+        && incoming().routineId == existing().routineId
+        && incoming().schoolId == existing().schoolId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isSuperCentralAdmin() || isActiveSchoolAdminOf(existing().schoolId));
+
+      allow delete: if isValidId(routineId) && (isSuperCentralAdmin() || isActiveSchoolAdminOf(existing().schoolId));
+    }
+
     match /attendance/{attendanceId} {
-      allow get: if isVerifiedUser() && isValidId(attendanceId) && (existing().recordedByUid == request.auth.uid || isSuperCentralAdmin() || isReviewerAdmin() || isActiveSchoolAdminOf(existing().schoolId) || isActiveSchoolTeacherOf(existing().schoolId));
-      allow list: if isVerifiedUser() && (existing().recordedByUid == request.auth.uid || isBootstrappedAdmin());
+      allow get: if isVerifiedUser() && isValidId(attendanceId) && (existing().recordedByUid == request.auth.uid || isSuperCentralAdmin() || isReviewerAdmin() || belongsToActiveSchool(existing().schoolId));
+      allow list: if isVerifiedUser() && (existing().recordedByUid == request.auth.uid || isBootstrappedAdmin() || isSuperCentralAdmin() || belongsToActiveSchool(existing().schoolId));
 
       allow create: if isVerifiedUser()
         && isValidId(attendanceId)
@@ -668,7 +1356,7 @@ service cloud.firestore {
 
     match /exams/{examId} {
       allow get: if isVerifiedUser() && isValidId(examId) && (existing().createdByUid == request.auth.uid || existing().centralPublished == true || isSuperCentralAdmin() || isReviewerAdmin() || belongsToActiveSchool(existing().schoolId));
-      allow list: if isVerifiedUser() && (existing().createdByUid == request.auth.uid || existing().centralPublished == true || isBootstrappedAdmin());
+      allow list: if isVerifiedUser() && (existing().createdByUid == request.auth.uid || existing().centralPublished == true || isBootstrappedAdmin() || isSuperCentralAdmin() || belongsToActiveSchool(existing().schoolId));
 
       allow create: if isVerifiedUser()
         && isValidId(examId)
@@ -687,14 +1375,14 @@ service cloud.firestore {
         && incoming().createdByUid == existing().createdByUid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (isSuperCentralAdmin() || isActiveSchoolAdminOf(existing().schoolId) || existing().createdByUid == request.auth.uid);
+        && (isSuperCentralAdmin() || isActiveSchoolAdminOf(existing().schoolId) || isActiveSchoolTeacherOf(existing().schoolId) || existing().createdByUid == request.auth.uid);
 
       allow delete: if isValidId(examId) && (isSuperCentralAdmin() || isActiveSchoolAdminOf(existing().schoolId));
     }
 
     match /results/{resultId} {
-      allow get: if isVerifiedUser() && isValidId(resultId) && (existing().publishedByUid == request.auth.uid || isSuperCentralAdmin() || isReviewerAdmin() || isActiveSchoolAdminOf(existing().schoolId) || isActiveSchoolTeacherOf(existing().schoolId));
-      allow list: if isVerifiedUser() && (existing().publishedByUid == request.auth.uid || isBootstrappedAdmin());
+      allow get: if isVerifiedUser() && isValidId(resultId) && (existing().publishedByUid == request.auth.uid || isSuperCentralAdmin() || isReviewerAdmin() || belongsToActiveSchool(existing().schoolId));
+      allow list: if isVerifiedUser() && (existing().publishedByUid == request.auth.uid || isBootstrappedAdmin() || isSuperCentralAdmin() || belongsToActiveSchool(existing().schoolId));
 
       allow create: if isVerifiedUser()
         && isValidId(resultId)
@@ -718,9 +1406,84 @@ service cloud.firestore {
       allow delete: if isValidId(resultId) && (isSuperCentralAdmin() || isActiveSchoolAdminOf(existing().schoolId));
     }
 
+    match /result_submissions/{submissionId} {
+      allow get: if isVerifiedUser() && isValidId(submissionId) && (existing().ownerUid == request.auth.uid || isSuperCentralAdmin() || isReviewerAdmin() || belongsToActiveSchool(existing().schoolId));
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isBootstrappedAdmin() || isSuperCentralAdmin() || belongsToActiveSchool(existing().schoolId));
+
+      allow create: if isVerifiedUser()
+        && isValidId(submissionId)
+        && isValidResultSubmissionRecord(incoming())
+        && incoming().submissionId == submissionId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isSuperCentralAdmin() || isActiveSchoolAdminOf(incoming().schoolId) || isActiveSchoolTeacherOf(incoming().schoolId));
+
+      allow update: if isVerifiedUser()
+        && isValidId(submissionId)
+        && isValidResultSubmissionRecord(incoming())
+        && incoming().submissionId == existing().submissionId
+        && incoming().schoolId == existing().schoolId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isSuperCentralAdmin() || isActiveSchoolAdminOf(existing().schoolId) || isActiveSchoolTeacherOf(existing().schoolId));
+
+      allow delete: if isValidId(submissionId) && (isSuperCentralAdmin() || isActiveSchoolAdminOf(existing().schoolId));
+    }
+
+    match /fees/{feeId} {
+      allow get: if isVerifiedUser() && isValidId(feeId) && (existing().ownerUid == request.auth.uid || existing().guardianUid == request.auth.uid || isSuperCentralAdmin() || isReviewerAdmin() || isActiveSchoolAdminOf(existing().schoolId) || isActiveGuardianOfSchool(existing().schoolId));
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || existing().guardianUid == request.auth.uid || isBootstrappedAdmin() || isSuperCentralAdmin() || isActiveSchoolAdminOf(existing().schoolId) || isActiveGuardianOfSchool(existing().schoolId));
+
+      allow create: if isVerifiedUser()
+        && isValidId(feeId)
+        && isValidFeeRecord(incoming())
+        && incoming().feeId == feeId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isSuperCentralAdmin() || isActiveSchoolAdminOf(incoming().schoolId));
+
+      allow update: if isVerifiedUser()
+        && isValidId(feeId)
+        && isValidFeeRecord(incoming())
+        && incoming().feeId == existing().feeId
+        && incoming().schoolId == existing().schoolId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isSuperCentralAdmin() || isActiveSchoolAdminOf(existing().schoolId));
+
+      allow delete: if isValidId(feeId) && (isSuperCentralAdmin() || isActiveSchoolAdminOf(existing().schoolId));
+    }
+
+    match /school_configs/{configId} {
+      allow get: if isVerifiedUser() && isValidId(configId) && (existing().ownerUid == request.auth.uid || isSuperCentralAdmin() || isReviewerAdmin() || belongsToActiveSchool(existing().schoolId));
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isBootstrappedAdmin() || isSuperCentralAdmin() || belongsToActiveSchool(existing().schoolId));
+
+      allow create: if isVerifiedUser()
+        && isValidId(configId)
+        && isValidSchoolConfigRecord(incoming())
+        && incoming().configId == configId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isSuperCentralAdmin() || isActiveSchoolAdminOf(incoming().schoolId));
+
+      allow update: if isVerifiedUser()
+        && isValidId(configId)
+        && isValidSchoolConfigRecord(incoming())
+        && incoming().configId == existing().configId
+        && incoming().schoolId == existing().schoolId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isSuperCentralAdmin() || isActiveSchoolAdminOf(existing().schoolId));
+
+      allow delete: if isValidId(configId) && (isSuperCentralAdmin() || isActiveSchoolAdminOf(existing().schoolId));
+    }
+
     match /applications/{applicationId} {
       allow get: if isVerifiedUser() && isValidId(applicationId) && (existing().applicantUid == request.auth.uid || isSuperCentralAdmin() || isReviewerAdmin() || isActiveSchoolAdminOf(existing().schoolId));
-      allow list: if isVerifiedUser() && (existing().applicantUid == request.auth.uid || isBootstrappedAdmin());
+      allow list: if isVerifiedUser() && (existing().applicantUid == request.auth.uid || isBootstrappedAdmin() || isSuperCentralAdmin() || isActiveSchoolAdminOf(existing().schoolId));
 
       allow create: if isVerifiedUser()
         && isValidId(applicationId)
@@ -748,7 +1511,7 @@ service cloud.firestore {
 
     match /activityLogs/{logId} {
       allow get: if isVerifiedUser() && isValidId(logId) && (existing().actorUid == request.auth.uid || isSuperCentralAdmin() || isReviewerAdmin());
-      allow list: if isVerifiedUser() && (existing().actorUid == request.auth.uid || isBootstrappedAdmin());
+      allow list: if isVerifiedUser() && (existing().actorUid == request.auth.uid || isBootstrappedAdmin() || isSuperCentralAdmin());
 
       allow create: if isVerifiedUser()
         && isValidId(logId)
@@ -759,8 +1522,8 @@ service cloud.firestore {
     }
 
     match /notices/{noticeId} {
-      allow get: if isVerifiedUser() && isValidId(noticeId) && (existing().createdByUid == request.auth.uid || existing().audience == 'all' || isSuperCentralAdmin() || isReviewerAdmin());
-      allow list: if isVerifiedUser() && (existing().createdByUid == request.auth.uid || existing().audience == 'all' || isBootstrappedAdmin());
+      allow get: if isVerifiedUser() && isValidId(noticeId) && (existing().createdByUid == request.auth.uid || existing().audience == 'all' || isSuperCentralAdmin() || isReviewerAdmin() || belongsToActiveSchool(existing().schoolId));
+      allow list: if isVerifiedUser() && (existing().createdByUid == request.auth.uid || existing().audience == 'all' || isBootstrappedAdmin() || isSuperCentralAdmin() || belongsToActiveSchool(existing().schoolId));
 
       allow create: if isVerifiedUser()
         && isValidId(noticeId)
@@ -780,9 +1543,10 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           isSuperCentralAdmin() ||
+          (isActiveSchoolAdminOf(existing().schoolId) && incoming().schoolId == existing().schoolId) ||
           (existing().createdByUid == request.auth.uid
             && existing().status != 'archived'
-            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'body', 'priority', 'status', 'updatedAt']))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'body', 'titleBn', 'titleEn', 'bodyBn', 'bodyEn', 'noticeStatus', 'priority', 'status', 'validityLabel', 'allowImageDownload', 'updatedAt']))
         );
 
       allow delete: if isValidId(noticeId) && (isSuperCentralAdmin() || (isVerifiedUser() && existing().createdByUid == request.auth.uid));
@@ -790,7 +1554,7 @@ service cloud.firestore {
 
     match /audit_logs/{logId} {
       allow get: if isVerifiedUser() && isValidId(logId) && (existing().createdByUid == request.auth.uid || isSuperCentralAdmin() || isReviewerAdmin());
-      allow list: if isVerifiedUser() && (existing().createdByUid == request.auth.uid || isBootstrappedAdmin());
+      allow list: if isVerifiedUser() && (existing().createdByUid == request.auth.uid || isBootstrappedAdmin() || isSuperCentralAdmin());
 
       allow create: if isVerifiedUser()
         && isValidId(logId)
@@ -815,14 +1579,14 @@ service cloud.firestore {
         && isValidAppConfigRecord(incoming())
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['updatedByUid', 'webAppUrl', 'androidApkUrl', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['updatedByUid', 'webAppUrl', 'androidApkUrl', 'githubRepoUrl', 'apiBaseUrl', 'systemSettings', 'updatedAt']);
 
       allow delete: if isValidId(settingId) && isSuperCentralAdmin();
     }
 
     match /cloud_backups/{backupId} {
       allow get: if isVerifiedUser() && isValidId(backupId) && (isOwner(backupId) || isSuperCentralAdmin());
-      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isBootstrappedAdmin());
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isBootstrappedAdmin() || isSuperCentralAdmin());
 
       allow create: if isVerifiedUser()
         && isValidId(backupId)
@@ -839,26 +1603,17 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'email',
-          'role',
-          'displayName',
-          'language',
-          'themePreference',
-          'schoolCount',
-          'teacherCount',
-          'studentCount',
-          'settingsVersion',
-          'note',
-          'backupSettings',
-          'updatedAt'
+          'email', 'role', 'displayName', 'language', 'themePreference',
+          'schoolCount', 'teacherCount', 'studentCount', 'settingsVersion', 'note',
+          'backupSettings', 'updatedAt'
         ]);
 
-      allow delete: if isVerifiedUser() && isValidId(backupId) && (isOwner(backupId) || isSuperCentralAdmin());
+      allow delete: if isValidId(backupId) && isVerifiedUser() && (isOwner(backupId) || isSuperCentralAdmin());
     }
 
     match /media_assets/{assetId} {
       allow get: if isVerifiedUser() && isValidId(assetId) && (existing().ownerUid == request.auth.uid || isSuperCentralAdmin() || isReviewerAdmin() || belongsToActiveSchool(existing().scopeId));
-      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isBootstrappedAdmin());
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isBootstrappedAdmin() || isSuperCentralAdmin() || belongsToActiveSchool(existing().scopeId));
 
       allow create: if isVerifiedUser()
         && isValidId(assetId)
@@ -882,6 +1637,160 @@ service cloud.firestore {
         );
 
       allow delete: if isValidId(assetId) && (isSuperCentralAdmin() || (isVerifiedUser() && existing().ownerUid == request.auth.uid));
+    }
+
+    match /institutions/{institutionId} {
+      allow get: if isVerifiedUser() && isValidId(institutionId) && (existing().ownerUid == request.auth.uid || isSuperCentralAdmin() || isReviewerAdmin() || belongsToActiveSchool(institutionId));
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isBootstrappedAdmin() || isSuperCentralAdmin() || belongsToActiveSchool(existing().schoolId));
+
+      allow create: if isVerifiedUser()
+        && isValidId(institutionId)
+        && isValidInstitutionRecord(incoming())
+        && incoming().institutionId == institutionId
+        && incoming().schoolId == institutionId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isSuperCentralAdmin() || isActiveSchoolAdminOf(institutionId));
+
+      allow update: if isVerifiedUser()
+        && isValidId(institutionId)
+        && isValidInstitutionRecord(incoming())
+        && incoming().institutionId == existing().institutionId
+        && incoming().schoolId == existing().schoolId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isSuperCentralAdmin() || isActiveSchoolAdminOf(institutionId))
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'nameBn', 'nameEn', 'institutionType', 'schoolTypeLocked', 'academicYear',
+          'activeClasses', 'archivedClasses', 'status', 'updatedAt'
+        ]);
+
+      allow delete: if isValidId(institutionId) && isSuperCentralAdmin();
+
+      match /academicYears/{yearId} {
+        allow get: if isVerifiedUser() && isValidId(institutionId) && isValidId(yearId) && (existing().ownerUid == request.auth.uid || isSuperCentralAdmin() || isReviewerAdmin() || belongsToActiveSchool(institutionId));
+        allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isBootstrappedAdmin() || isSuperCentralAdmin() || belongsToActiveSchool(institutionId));
+
+        allow create: if isVerifiedUser()
+          && isValidId(institutionId)
+          && isValidId(yearId)
+          && hasActiveInstitutionParent(institutionId)
+          && isValidInstitutionYearRecord(incoming())
+          && incoming().institutionId == institutionId
+          && incoming().schoolId == institutionId
+          && incoming().yearId == yearId
+          && incoming().ownerUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (isSuperCentralAdmin() || isActiveSchoolAdminOf(institutionId));
+
+        allow update: if isVerifiedUser()
+          && isValidId(institutionId)
+          && isValidId(yearId)
+          && hasActiveInstitutionParent(institutionId)
+          && isValidInstitutionYearRecord(incoming())
+          && incoming().institutionId == existing().institutionId
+          && incoming().schoolId == existing().schoolId
+          && incoming().yearId == existing().yearId
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (isSuperCentralAdmin() || isActiveSchoolAdminOf(institutionId))
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'academicYear', 'institutionType', 'classCount', 'isCurrent', 'status', 'updatedAt'
+          ]);
+
+        allow delete: if isValidId(institutionId) && isValidId(yearId) && (isSuperCentralAdmin() || isActiveSchoolAdminOf(institutionId));
+
+        match /classes/{classId} {
+          allow get: if isVerifiedUser() && isValidId(institutionId) && isValidId(yearId) && isValidId(classId) && (existing().ownerUid == request.auth.uid || isSuperCentralAdmin() || isReviewerAdmin() || belongsToActiveSchool(institutionId));
+          allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isBootstrappedAdmin() || isSuperCentralAdmin() || belongsToActiveSchool(institutionId));
+
+          allow create: if isVerifiedUser()
+            && isValidId(institutionId)
+            && isValidId(yearId)
+            && isValidId(classId)
+            && hasActiveInstitutionParent(institutionId)
+            && isValidInstitutionClassRecord(incoming())
+            && incoming().institutionId == institutionId
+            && incoming().schoolId == institutionId
+            && incoming().academicYear == yearId
+            && incoming().classId == classId
+            && incoming().ownerUid == request.auth.uid
+            && incoming().createdAt == request.time
+            && incoming().updatedAt == request.time
+            && (isSuperCentralAdmin() || isActiveSchoolAdminOf(institutionId));
+
+          allow update: if isVerifiedUser()
+            && isValidId(institutionId)
+            && isValidId(yearId)
+            && isValidId(classId)
+            && hasActiveInstitutionParent(institutionId)
+            && isValidInstitutionClassRecord(incoming())
+            && incoming().institutionId == existing().institutionId
+            && incoming().schoolId == existing().schoolId
+            && incoming().academicYear == existing().academicYear
+            && incoming().classId == existing().classId
+            && incoming().ownerUid == existing().ownerUid
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && (isSuperCentralAdmin() || isActiveSchoolAdminOf(institutionId))
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'className', 'orderIndex', 'status', 'groups', 'sections', 'subjectCount', 'updatedAt'
+            ]);
+
+          allow delete: if isValidId(institutionId) && isValidId(yearId) && isValidId(classId) && (isSuperCentralAdmin() || isActiveSchoolAdminOf(institutionId));
+
+          match /subjects/{subjectId} {
+            allow get: if isVerifiedUser() && isValidId(institutionId) && isValidId(yearId) && isValidId(classId) && isValidId(subjectId) && (existing().ownerUid == request.auth.uid || isSuperCentralAdmin() || isReviewerAdmin() || belongsToActiveSchool(institutionId));
+            allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isBootstrappedAdmin() || isSuperCentralAdmin() || belongsToActiveSchool(institutionId));
+
+            allow create: if isVerifiedUser()
+              && isValidId(institutionId)
+              && isValidId(yearId)
+              && isValidId(classId)
+              && isValidId(subjectId)
+              && hasActiveInstitutionParent(institutionId)
+              && isValidInstitutionSubjectRecord(incoming())
+              && incoming().institutionId == institutionId
+              && incoming().schoolId == institutionId
+              && incoming().yearId == yearId
+              && incoming().classId == classId
+              && incoming().subjectId == subjectId
+              && incoming().ownerUid == request.auth.uid
+              && incoming().createdAt == request.time
+              && incoming().updatedAt == request.time
+              && (isSuperCentralAdmin() || isActiveSchoolAdminOf(institutionId));
+
+            allow update: if isVerifiedUser()
+              && isValidId(institutionId)
+              && isValidId(yearId)
+              && isValidId(classId)
+              && isValidId(subjectId)
+              && hasActiveInstitutionParent(institutionId)
+              && isValidInstitutionSubjectRecord(incoming())
+              && incoming().institutionId == existing().institutionId
+              && incoming().schoolId == existing().schoolId
+              && incoming().yearId == existing().yearId
+              && incoming().classId == existing().classId
+              && incoming().subjectId == existing().subjectId
+              && incoming().ownerUid == existing().ownerUid
+              && incoming().createdAt == existing().createdAt
+              && incoming().updatedAt == request.time
+              && (isSuperCentralAdmin() || isActiveSchoolAdminOf(institutionId))
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'code', 'nameBn', 'nameEn', 'className', 'classRange', 'academicYear',
+                'institutionType', 'groupName', 'category', 'subjectType', 'origin',
+                'isCompulsory', 'isOptional', 'weeklyPeriods', 'fullMarks', 'passMarks',
+                'teacherId', 'teacherName', 'status', 'updatedAt'
+              ]);
+
+            allow delete: if isValidId(institutionId) && isValidId(yearId) && isValidId(classId) && isValidId(subjectId) && (isSuperCentralAdmin() || isActiveSchoolAdminOf(institutionId));
+          }
+        }
+      }
     }
   }
 }

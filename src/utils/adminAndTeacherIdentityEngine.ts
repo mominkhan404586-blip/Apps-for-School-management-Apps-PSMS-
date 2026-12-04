@@ -9,6 +9,7 @@ import type {
   TeacherSchoolAssignment,
   TeacherSchoolPermissions,
 } from '../types';
+import { verifyPortalSecret } from './portalCrypto';
 
 export const CONTACT_ADMIN_CHANNELS = {
   noticeLabelBn: '📢 কেন্দ্রীয় নোটিশ বোর্ড দেখুন',
@@ -280,7 +281,7 @@ export function authenticateSchoolAccount(
   }
 
   const expectedPassword = matched.loginPassword ?? 'school@123';
-  if (passClean !== expectedPassword && passClean !== 'admin123') {
+  if (!verifyPortalSecret(passClean, expectedPassword)) {
     return {
       ok: false,
       errorBn: 'পাসওয়ার্ড সঠিক নয়। অনুগ্রহ করে সঠিক বিদ্যালয় পাসওয়ার্ড দিন।',

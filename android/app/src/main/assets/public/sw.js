@@ -81,10 +81,10 @@ define(['./workbox-8abc6ea3'], (function (workbox) { 'use strict';
     "revision": "9597eb9082cef07e72b238d1ca6025fa"
   }, {
     "url": "pwa-512x512.png",
-    "revision": "0a7c2d939786cf5c38a9266d096f4da8"
+    "revision": "a92e8cd5ba97e339938fed95c1063b90"
   }, {
     "url": "pwa-192x192.png",
-    "revision": "8e0805eb48b8416a255953f3429aa4ba"
+    "revision": "9a2eb41b9d67302738428c465e7626e3"
   }, {
     "url": "official-app-icon.png",
     "revision": "0a7c2d939786cf5c38a9266d096f4da8"
@@ -93,55 +93,76 @@ define(['./workbox-8abc6ea3'], (function (workbox) { 'use strict';
     "revision": "e558c623ef3a1c86f9bc54e5c2141119"
   }, {
     "url": "favicon.png",
-    "revision": "7558a8a2a341f6059969a21d9bcf93fc"
+    "revision": "4e8f09fa9a63723bc82cfe3b62071efb"
   }, {
     "url": "favicon.ico",
-    "revision": "9a99885f79393be58b0d22a32f7caedd"
+    "revision": "35211c3d6f66697f2c7e0c0cf588ebef"
+  }, {
+    "url": "favicon-48x48.png",
+    "revision": "cabcf07d85bf82f217ac8cc37b511abb"
   }, {
     "url": "favicon-32x32.png",
-    "revision": "e5b195e46af337fecaac6d1ff2e44aba"
+    "revision": "e3c8380d42da2e068657cb6695afdc0c"
   }, {
     "url": "apple-touch-icon.png",
-    "revision": "853ca1c8025b6da687acc03516647dad"
+    "revision": "3a142eeb4e414f891dd450e2ab82af67"
   }, {
     "url": "assets/workbox-window.prod.es5-Bd17z0YL.js",
     "revision": null
   }, {
-    "url": "assets/index-Dvzj3PWc.css",
+    "url": "assets/vendor-ui-jG0KD7y2.js",
     "revision": null
   }, {
-    "url": "assets/index-DsgFVEi4.js",
+    "url": "assets/vendor-react-DCv6mZ83.js",
     "revision": null
   }, {
-    "url": "assets/favicon-C5e7ryPt.ico",
+    "url": "assets/vendor-qr-CPC48jVs.js",
+    "revision": null
+  }, {
+    "url": "assets/vendor-firebase-Bd5QMAkN.js",
+    "revision": null
+  }, {
+    "url": "assets/vendor-charts-C7e0-Crg.js",
+    "revision": null
+  }, {
+    "url": "assets/rolldown-runtime-XKyaHtl9.js",
+    "revision": null
+  }, {
+    "url": "assets/index-Da7SUbUO.js",
+    "revision": null
+  }, {
+    "url": "assets/index-BOH4WjQf.css",
     "revision": null
   }, {
     "url": "apple-touch-icon.png",
-    "revision": "853ca1c8025b6da687acc03516647dad"
+    "revision": "3a142eeb4e414f891dd450e2ab82af67"
   }, {
     "url": "favicon-32x32.png",
-    "revision": "e5b195e46af337fecaac6d1ff2e44aba"
+    "revision": "e3c8380d42da2e068657cb6695afdc0c"
+  }, {
+    "url": "favicon-48x48.png",
+    "revision": "cabcf07d85bf82f217ac8cc37b511abb"
   }, {
     "url": "favicon.ico",
-    "revision": "9a99885f79393be58b0d22a32f7caedd"
+    "revision": "35211c3d6f66697f2c7e0c0cf588ebef"
   }, {
     "url": "favicon.png",
-    "revision": "7558a8a2a341f6059969a21d9bcf93fc"
+    "revision": "4e8f09fa9a63723bc82cfe3b62071efb"
   }, {
     "url": "official-app-icon.png",
     "revision": "0a7c2d939786cf5c38a9266d096f4da8"
   }, {
     "url": "pwa-192x192.png",
-    "revision": "8e0805eb48b8416a255953f3429aa4ba"
+    "revision": "9a2eb41b9d67302738428c465e7626e3"
   }, {
     "url": "pwa-512x512.png",
-    "revision": "0a7c2d939786cf5c38a9266d096f4da8"
+    "revision": "a92e8cd5ba97e339938fed95c1063b90"
   }, {
     "url": "pwa-maskable-512x512.png",
     "revision": "9597eb9082cef07e72b238d1ca6025fa"
   }, {
     "url": "manifest.webmanifest",
-    "revision": "ec29c7936afcdc1767e4c395b9bf8557"
+    "revision": "8310c673bcdef20151b17431c098bf80"
   }], {});
   workbox.cleanupOutdatedCaches();
   workbox.registerRoute(({
@@ -158,9 +179,19 @@ define(['./workbox-8abc6ea3'], (function (workbox) { 'use strict';
     })]
   }), 'GET');
   workbox.registerRoute(({
+    url
+  }) => /\/(?:favicon[^/]*|apple-touch-icon\.png|official-app-icon\.png|pwa-[^/]+\.png|manifest\.webmanifest)$/i.test(url.pathname), new workbox.NetworkFirst({
+    "cacheName": "psms-site-icons-v2",
+    "networkTimeoutSeconds": 3,
+    plugins: [new workbox.ExpirationPlugin({
+      maxEntries: 20,
+      maxAgeSeconds: 86400
+    })]
+  }), 'GET');
+  workbox.registerRoute(({
     request
   }) => request.destination === "image", new workbox.CacheFirst({
-    "cacheName": "psms-image-cache",
+    "cacheName": "psms-image-cache-v2",
     plugins: [new workbox.ExpirationPlugin({
       maxEntries: 100,
       maxAgeSeconds: 2592000

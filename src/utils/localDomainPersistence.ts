@@ -1,12 +1,49 @@
 import type {
+  AcademicCalendarEvent,
+  AcademicSubjectConfig,
+  AcademicYearRecord,
   AdminAccount,
+  ApprovalRequest,
+  AssignmentItem,
+  ClassSectionRoomConfig,
+  ClassworkItem,
+  ContactAdminMessage,
+  DailyLessonHomeworkItem,
+  ExamRecord,
+  ExamRoutineRecord,
   FeeRecord,
+  GradingRuleItem,
+  HolidayPlanRecord,
+  KioskScanEvent,
+  LeaveRequestItem,
+  LessonPlanItem,
+  MasterRoutineRecord,
   NoticeItem,
+  OfficialDocumentRecord,
   ParentAccountRecord,
+  PromotionReleaseHistoryEntry,
+  ResultAuditEntry,
+  RoutineSlot,
+  SchoolDailyOperationsState,
   SchoolRecord,
+  SchoolSetupConfig,
+  SchoolSubjectRecord,
+  StudentAttendanceHistoryEntry,
+  StudentChangeRequest,
   StudentRecord,
+  SubjectResultSubmission,
+  SubjectYearLockConfig,
+  SubstitutePermissionRecord,
+  TeacherAttendanceLog,
+  TeacherChangeRequest,
+  TeacherLeaveRecord,
+  TeacherMessageItem,
   TeacherRecord,
+  TeacherSchoolAssignment,
+  TeacherSubjectAssignment,
+  TeacherSubjectPermissionConfig,
 } from '../types';
+import { hashPortalSecret } from './portalCrypto';
 
 export const DOMAIN_STATE_STORAGE_KEY = 'psms_persisted_domain_state_v1';
 
@@ -52,6 +89,42 @@ export interface PersistedDomainState {
   adminAccounts?: AdminAccount[];
   notices?: NoticeItem[];
   fees?: FeeRecord[];
+  academicYears?: AcademicYearRecord[];
+  calendarEvents?: AcademicCalendarEvent[];
+  classSections?: ClassSectionRoomConfig[];
+  academicSubjects?: AcademicSubjectConfig[];
+  teacherAssignments?: TeacherSubjectAssignment[];
+  teacherAttendance?: TeacherAttendanceLog[];
+  teacherSchoolAssignments?: TeacherSchoolAssignment[];
+  routineSlots?: RoutineSlot[];
+  masterRoutines?: MasterRoutineRecord[];
+  substitutePermissions?: SubstitutePermissionRecord[];
+  dailyLessons?: DailyLessonHomeworkItem[];
+  lessonPlans?: LessonPlanItem[];
+  classworks?: ClassworkItem[];
+  assignments?: AssignmentItem[];
+  examRoutines?: ExamRoutineRecord[];
+  exams?: ExamRecord[];
+  subjectSubmissions?: SubjectResultSubmission[];
+  resultAuditLogs?: ResultAuditEntry[];
+  gradingRules?: GradingRuleItem[];
+  kioskScans?: KioskScanEvent[];
+  attendanceHistory?: StudentAttendanceHistoryEntry[];
+  dailyOpsList?: SchoolDailyOperationsState[];
+  holidayPlans?: HolidayPlanRecord[];
+  teacherLeaves?: TeacherLeaveRecord[];
+  schoolSetupConfigs?: Record<string, SchoolSetupConfig>;
+  schoolSubjects?: SchoolSubjectRecord[];
+  subjectLockConfigs?: SubjectYearLockConfig[];
+  teacherSubjectPermissions?: Record<string, TeacherSubjectPermissionConfig>;
+  promotionHistory?: PromotionReleaseHistoryEntry[];
+  officialDocuments?: OfficialDocumentRecord[];
+  requests?: ApprovalRequest[];
+  teacherRequests?: TeacherChangeRequest[];
+  studentRequests?: StudentChangeRequest[];
+  leaveRequests?: LeaveRequestItem[];
+  messages?: TeacherMessageItem[];
+  contactAdminMessages?: ContactAdminMessage[];
   deletedStudentIds?: string[];
   deletedTeacherIds?: string[];
   guardianProfile?: GuardianProfileState;
@@ -152,12 +225,26 @@ export function savePersistedDomainState(
         : null;
   if (!store) return false;
   try {
+    const sanitizedSchools = Array.isArray(state.schools)
+      ? state.schools.map((s) =>
+          s.loginPassword
+            ? { ...s, loginPassword: hashPortalSecret(s.loginPassword) }
+            : s
+        )
+      : state.schools;
+    const sanitizedParents = Array.isArray(state.parents)
+      ? state.parents.map((p) =>
+          p.password ? { ...p, password: hashPortalSecret(p.password) } : p
+        )
+      : state.parents;
     const payload = JSON.stringify({
       ...state,
-      version: 2,
+      schools: sanitizedSchools,
+      parents: sanitizedParents,
+      version: 3,
       updatedAtIso: new Date().toISOString(),
     });
-    if (payload.length > 3_500_000) {
+    if (payload.length > 4_200_000) {
       return false;
     }
     store.setItem(DOMAIN_STATE_STORAGE_KEY, payload);

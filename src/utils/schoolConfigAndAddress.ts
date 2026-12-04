@@ -18,6 +18,7 @@ export const SCHOOL_TYPE_OPTIONS: SchoolTypeOption[] = [
   { code: 'PRIMARY', labelBn: 'প্রাথমিক বিদ্যালয়', labelEn: 'Primary School' },
   { code: 'SECONDARY', labelBn: 'মাধ্যমিক বিদ্যালয়', labelEn: 'Secondary School' },
   { code: 'PRIMARY_SECONDARY', labelBn: 'প্রাথমিক ও মাধ্যমিক বিদ্যালয়', labelEn: 'Primary & Secondary School' },
+  { code: 'HIGHER_SECONDARY', labelBn: 'উচ্চ মাধ্যমিক কলেজ (HSC)', labelEn: 'Higher Secondary College' },
   { code: 'OTHER', labelBn: 'অন্যান্য', labelEn: 'Other' },
 ];
 
@@ -208,6 +209,30 @@ export function getSchoolTypeConfig(
         applicableModules: ['students', 'teachers', 'attendance', 'routine', 'exams', 'results', 'finance', 'notices'],
         excludedDescriptionBn: 'স্বতন্ত্র মাদ্রাসা সিলেবাস ও ইবতেদায়ী-দাখিল কাঠামো সক্রিয়।',
         excludedDescriptionEn: 'Independent Madrasa Ebtedayee & Dakhil academic structure active.',
+      };
+
+    case 'HIGHER_SECONDARY':
+      return {
+        code: 'HIGHER_SECONDARY',
+        labelBn: 'উচ্চ মাধ্যমিক কলেজ',
+        labelEn: 'Higher Secondary College',
+        defaultClasses: customClasses?.length ? customClasses : ['Class 11', 'Class 12'],
+        sectionsStructure: [
+          {
+            titleBn: 'উচ্চ মাধ্যমিক স্তর (একাদশ ও দ্বাদশ)',
+            titleEn: 'Higher Secondary (Class 11 – Class 12)',
+            classes: customClasses?.length ? customClasses : ['Class 11', 'Class 12'],
+          },
+        ],
+        subjects: [
+          { code: 'HSC-101', nameBn: 'বাংলা ১ম ও ২য় পত্র', nameEn: 'Bangla 1st & 2nd Paper', weeklyPeriods: 5 },
+          { code: 'HSC-107', nameBn: 'ইংরেজি ১ম ও ২য় পত্র', nameEn: 'English 1st & 2nd Paper', weeklyPeriods: 5 },
+          { code: 'HSC-275', nameBn: 'তথ্য ও যোগাযোগ প্রযুক্তি (ICT)', nameEn: 'ICT', weeklyPeriods: 4 },
+          { code: 'HSC-174', nameBn: 'পদার্থবিজ্ঞান / ইতিহাস / হিসাববিজ্ঞান', nameEn: 'Physics / History / Accounting', weeklyPeriods: 5 },
+        ],
+        applicableModules: ['students', 'teachers', 'attendance', 'routine', 'exams', 'results', 'finance', 'notices', 'ai_insights'],
+        excludedDescriptionBn: 'উচ্চ মাধ্যমিক কলেজ (একাদশ–দ্বাদশ) এবং বিভাগভিত্তিক বিষয় কাঠামো সক্রিয়।',
+        excludedDescriptionEn: 'Higher Secondary College (Class 11–12) & stream structure active.',
       };
 
     default:

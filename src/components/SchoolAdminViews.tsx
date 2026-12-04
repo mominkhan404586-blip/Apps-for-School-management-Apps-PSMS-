@@ -210,8 +210,12 @@ interface SchoolAdminViewsProps {
   onAddCalendarEvent: (ev: Omit<AcademicCalendarEvent, 'id'>) => void;
   classSections: ClassSectionRoomConfig[];
   onAddClassSection: (cfg: Omit<ClassSectionRoomConfig, 'id'>) => void;
+  onUpdateClassSection?: (id: string, patch: Partial<ClassSectionRoomConfig>) => void;
+  onDeleteClassSection?: (id: string) => void;
   subjects: AcademicSubjectConfig[];
   onAddSubject: (sub: Omit<AcademicSubjectConfig, 'id'>) => void;
+  onUpdateSubject?: (id: string, patch: Partial<AcademicSubjectConfig>) => void;
+  onDeleteSubject?: (id: string) => void;
   teacherAssignments: TeacherSubjectAssignment[];
   onSaveTeacherAssignment: (item: Omit<TeacherSubjectAssignment, 'id' | 'assignedDate'>) => void;
   onReplaceAssignedTeacher: (assignmentId: string, newTeacherId: string) => void;
@@ -434,8 +438,12 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
   onAddCalendarEvent,
   classSections,
   onAddClassSection,
+  onUpdateClassSection,
+  onDeleteClassSection,
   subjects,
   onAddSubject,
+  onUpdateSubject,
+  onDeleteSubject,
   teacherAssignments,
   onSaveTeacherAssignment,
   onReplaceAssignedTeacher,
@@ -1628,8 +1636,12 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
             onAddCalendarEvent={onAddCalendarEvent}
             classSections={classSections}
             onAddClassSection={onAddClassSection}
+            onUpdateClassSection={onUpdateClassSection}
+            onDeleteClassSection={onDeleteClassSection}
             subjects={subjects}
             onAddSubject={onAddSubject}
+            onUpdateSubject={onUpdateSubject}
+            onDeleteSubject={onDeleteSubject}
             teacherAssignments={teacherAssignments}
             onSaveTeacherAssignment={onSaveTeacherAssignment}
             onReplaceAssignedTeacher={onReplaceAssignedTeacher}
@@ -1740,8 +1752,12 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
         onAddCalendarEvent={onAddCalendarEvent}
         classSections={classSections}
         onAddClassSection={onAddClassSection}
+        onUpdateClassSection={onUpdateClassSection}
+        onDeleteClassSection={onDeleteClassSection}
         subjects={subjects}
         onAddSubject={onAddSubject}
+        onUpdateSubject={onUpdateSubject}
+        onDeleteSubject={onDeleteSubject}
         teacherAssignments={teacherAssignments}
         onSaveTeacherAssignment={onSaveTeacherAssignment}
         onReplaceAssignedTeacher={onReplaceAssignedTeacher}

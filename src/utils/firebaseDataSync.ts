@@ -1,15 +1,37 @@
 import type {
+  AcademicCalendarEvent,
   AcademicSubjectConfig,
+  AcademicYearRecord,
   ApprovalRequest,
+  AssignmentItem,
   ClassSectionRoomConfig,
+  ClassStructureConfig,
+  ClassworkItem,
+  DailyLessonHomeworkItem,
   ExamMarkEntry,
   ExamRecord,
+  ExamRoutineRecord,
+  FeeRecord,
+  GradingRuleItem,
+  LessonPlanItem,
+  MasterRoutineRecord,
   NoticeItem,
+  ParentAccountRecord,
+  ResultAuditEntry,
   Role,
+  RoutineSlot,
   SchoolRecord,
+  SchoolSetupConfig,
+  SchoolSubjectRecord,
   StudentAttendanceHistoryEntry,
   StudentRecord,
+  SubjectResultSubmission,
+  SubstitutePermissionRecord,
+  TeacherAttendanceLog,
+  TeacherLeaveRecord,
   TeacherRecord,
+  TeacherSchoolAssignment,
+  TeacherSubjectAssignment,
 } from '../types';
 
 export type AccountLifecycleStatus =
@@ -34,9 +56,95 @@ export function sanitizeFirestoreId(raw: string, fallback = 'doc'): string {
   return cleaned.length > 0 ? cleaned : fallback;
 }
 
+export function toFirestoreSlugId(raw: string, prefix = 'ID', maxLen = 64): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return prefix;
+  const asciiOnly = trimmed
+    .replace(/[^a-zA-Z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  const hasNonAscii = /[^\x20-\x7E]/.test(trimmed);
+  if (!hasNonAscii && asciiOnly.length > 0) {
+    return asciiOnly.slice(0, maxLen);
+  }
+  let hash = 2166136261;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    hash ^= trimmed.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const suffix = (hash >>> 0).toString(36);
+  const head = asciiOnly ? `${asciiOnly.slice(0, Math.max(8, maxLen - suffix.length - 1))}_` : `${prefix}_`;
+  return `${head}${suffix}`.slice(0, maxLen);
+}
+
 export function clampBoundedText(raw: unknown, maxLen: number, fallback = ''): string {
   const text = typeof raw === 'string' ? raw.trim() : fallback;
   return text.slice(0, maxLen);
+}
+
+export function clampSafeImageUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 2048) return undefined;
+  return trimmed;
+}
+
+export function stripUndefinedDeep<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => item !== undefined)
+      .map((item) => stripUndefinedDeep(item)) as unknown as T;
+  }
+  if (value && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype) {
+    const out: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+      if (val !== undefined) {
+        out[key] = stripUndefinedDeep(val);
+      }
+    }
+    return out as T;
+  }
+  return value;
+}
+
+export function nonDestructiveMergeRecord<T extends Record<string, unknown>>(
+  localItem: T,
+  remoteItem: Partial<T>
+): T {
+  const merged: Record<string, unknown> = { ...localItem };
+  for (const [key, val] of Object.entries(remoteItem)) {
+    if (val === undefined || val === null) continue;
+    if (typeof val === 'string' && val === '' && typeof merged[key] === 'string' && merged[key] !== '') {
+      continue;
+    }
+    merged[key] = val;
+  }
+  return merged as T;
+}
+
+export function mergeDomainArraysById<T extends { id: string }>(
+  localList: T[],
+  remoteList: T[],
+  deletedIds?: Set<string>
+): T[] {
+  const map = new Map<string, T>();
+  for (const item of localList) {
+    if (!item?.id || deletedIds?.has(item.id)) continue;
+    map.set(item.id, item);
+  }
+  for (const remote of remoteList) {
+    if (!remote?.id || deletedIds?.has(remote.id)) continue;
+    const prev = map.get(remote.id);
+    map.set(
+      remote.id,
+      prev
+        ? (nonDestructiveMergeRecord(
+            prev as unknown as Record<string, unknown>,
+            remote as unknown as Record<string, unknown>
+          ) as unknown as T)
+        : remote
+    );
+  }
+  return Array.from(map.values());
 }
 
 export function isAccountLoginBlocked(profile: {
@@ -125,7 +233,7 @@ export function resolveApprovalTransition(input: {
 }
 
 export function buildFirestoreSchoolPayload(school: SchoolRecord, ownerUid: string) {
-  const schoolId = sanitizeFirestoreId(school.id, 'SCH');
+  const schoolId = sanitizeFirestoreId(school.id, 'SCH').slice(0, 64);
   const status =
     school.status === 'active' ||
     school.status === 'pending' ||
@@ -138,20 +246,60 @@ export function buildFirestoreSchoolPayload(school: SchoolRecord, ownerUid: stri
       ? school.status
       : school.status === 'approved' || school.status === 'verified'
         ? 'active'
-        : 'pending';
+        : school.status === 'disabled'
+          ? 'deactivated'
+          : 'pending';
 
-  return {
+  const coverImageUrl = clampSafeImageUrl(school.coverImageUrl);
+  const headTeacherPhotoUrl = clampSafeImageUrl(school.headTeacherPhotoUrl);
+
+  return stripUndefinedDeep({
     schoolId,
     ownerUid: sanitizeFirestoreId(ownerUid, 'uid'),
     nameBn: clampBoundedText(school.nameBn, 200, 'PSMS School'),
     nameEn: clampBoundedText(school.nameEn, 200, 'PSMS School'),
+    code: clampBoundedText(school.code, 48, schoolId),
+    ...(school.schoolPublicId ? { schoolPublicId: clampBoundedText(school.schoolPublicId, 64) } : {}),
+    ...(school.registrationId ? { registrationId: clampBoundedText(school.registrationId, 64) } : {}),
     eiin: clampBoundedText(school.eiin, 32, 'N/A'),
+    schoolType: clampBoundedText(school.schoolType, 48, 'PRIMARY'),
+    mobile: clampBoundedText(school.mobile, 24, ''),
+    email: clampBoundedText(school.email, 254, ''),
+    cluster: clampBoundedText(school.cluster, 120, ''),
+    division: clampBoundedText(school.division, 80, ''),
+    district: clampBoundedText(school.district, 80, ''),
+    upazila: clampBoundedText(school.upazila, 80, ''),
+    union: clampBoundedText(school.union, 80, ''),
+    village: clampBoundedText(school.village, 120, ''),
+    fullAddress: clampBoundedText(school.fullAddress, 300, ''),
+    addressSource: clampBoundedText(school.addressSource, 32, 'AUTOMATIC'),
+    headTeacher: clampBoundedText(school.headTeacher, 120, ''),
+    adminUsername: clampBoundedText(school.adminUsername, 80, ''),
+    classRange: clampBoundedText(school.classRange, 80, ''),
+    approvedClasses: Array.isArray(school.approvedClasses)
+      ? school.approvedClasses.slice(0, 200).map((c) => clampBoundedText(c, 48))
+      : [],
+    academicYear: clampBoundedText(school.academicYear, 32, '2026'),
+    registrationMethod: clampBoundedText(school.registrationMethod, 32, 'ONLINE'),
+    registrationDate: clampBoundedText(school.registrationDate, 32, ''),
+    verifiedDate: clampBoundedText(school.verifiedDate, 32, ''),
+    verificationStatus: clampBoundedText(school.verificationStatus, 32, 'pending'),
+    approvalStatus: clampBoundedText(school.approvalStatus, 32, 'pending'),
+    resultPublishAllowed: Boolean(school.resultPublishAllowed ?? true),
+    studentCount: Math.min(100000, Math.max(0, Math.trunc(Number(school.studentCount) || 0))),
+    teacherCount: Math.min(10000, Math.max(0, Math.trunc(Number(school.teacherCount) || 0))),
+    attendanceRate: Math.min(100, Math.max(0, Math.trunc(Number(school.attendanceRate) || 0))),
+    documents: Array.isArray(school.documents)
+      ? school.documents.slice(0, 30).map((d) => clampBoundedText(d, 160))
+      : [],
+    ...(coverImageUrl ? { coverImageUrl } : {}),
+    ...(headTeacherPhotoUrl ? { headTeacherPhotoUrl } : {}),
     status,
-  };
+  });
 }
 
 export function buildFirestoreTeacherPayload(teacher: TeacherRecord, ownerUid: string) {
-  const teacherId = sanitizeFirestoreId(teacher.id, 'TCH');
+  const teacherId = sanitizeFirestoreId(teacher.id, 'TCH').slice(0, 64);
   const schoolId = sanitizeFirestoreId(teacher.schoolId, 'SCH').slice(0, 64);
   const status =
     teacher.status === 'active' ||
@@ -162,25 +310,70 @@ export function buildFirestoreTeacherPayload(teacher: TeacherRecord, ownerUid: s
     teacher.status === 'deactivated' ||
     teacher.status === 'archived'
       ? teacher.status
-      : 'pending';
+      : teacher.status === 'transferred'
+        ? 'archived'
+        : 'pending';
 
-  return {
+  const photoUrl = clampSafeImageUrl(teacher.photoUrl);
+
+  return stripUndefinedDeep({
     teacherId,
     schoolId,
     ownerUid: sanitizeFirestoreId(ownerUid, 'uid'),
     teacherCode: clampBoundedText(teacher.teacherCode, 64, teacherId),
+    schoolNameBn: clampBoundedText(teacher.schoolNameBn, 200, ''),
     nameBn: clampBoundedText(teacher.nameBn, 120, 'Teacher'),
     nameEn: clampBoundedText(teacher.nameEn, 120, 'Teacher'),
     designation: clampBoundedText(teacher.designation, 80, 'Assistant Teacher'),
+    qualification: clampBoundedText(teacher.qualification, 160, ''),
+    joiningDate: clampBoundedText(teacher.joiningDate, 32, ''),
+    subjects: Array.isArray(teacher.subjects)
+      ? teacher.subjects.slice(0, 100).map((s) => clampBoundedText(s, 80))
+      : [],
+    assignedClasses: Array.isArray(teacher.assignedClasses)
+      ? teacher.assignedClasses.slice(0, 100).map((c) => clampBoundedText(c, 48))
+      : [],
     mobile: clampBoundedText(teacher.mobile, 24, ''),
     ...(teacher.email?.trim() ? { email: clampBoundedText(teacher.email, 254) } : {}),
+    ...(teacher.nidNumber?.trim() ? { nidNumber: clampBoundedText(teacher.nidNumber, 40) } : {}),
+    ...(teacher.dob?.trim() ? { dob: clampBoundedText(teacher.dob, 32) } : {}),
+    ...(teacher.gender ? { gender: clampBoundedText(teacher.gender, 16) } : {}),
+    ...(teacher.nationality?.trim() ? { nationality: clampBoundedText(teacher.nationality, 48) } : {}),
+    ...(teacher.presentAddress?.trim() ? { presentAddress: clampBoundedText(teacher.presentAddress, 300) } : {}),
+    ...(teacher.permanentAddress?.trim() ? { permanentAddress: clampBoundedText(teacher.permanentAddress, 300) } : {}),
+    ...(teacher.username?.trim() ? { username: clampBoundedText(teacher.username, 80) } : {}),
+    ...(teacher.uniqueIdCode?.trim() ? { uniqueIdCode: clampBoundedText(teacher.uniqueIdCode, 64) } : {}),
+    verificationStatus: clampBoundedText(teacher.verificationStatus, 32, 'pending'),
+    approvalStatus: clampBoundedText(teacher.approvalStatus, 32, 'pending'),
+    ...(teacher.globalVerificationStatus
+      ? { globalVerificationStatus: clampBoundedText(teacher.globalVerificationStatus, 32) }
+      : {}),
+    partBCompleted: Boolean(teacher.partBCompleted),
+    ...(teacher.academicDegree?.trim() ? { academicDegree: clampBoundedText(teacher.academicDegree, 120) } : {}),
+    ...(teacher.subjectMajor?.trim() ? { subjectMajor: clampBoundedText(teacher.subjectMajor, 120) } : {}),
+    ...(teacher.training?.trim() ? { training: clampBoundedText(teacher.training, 200) } : {}),
+    ...(teacher.experienceYears !== undefined
+      ? { experienceYears: Math.min(80, Math.max(0, Math.trunc(Number(teacher.experienceYears) || 0))) }
+      : {}),
+    ...(teacher.previousInstitution?.trim()
+      ? { previousInstitution: clampBoundedText(teacher.previousInstitution, 160) }
+      : {}),
+    ...(teacher.employmentStatus
+      ? { employmentStatus: clampBoundedText(teacher.employmentStatus, 32) }
+      : {}),
+    ...(teacher.teacherType ? { teacherType: clampBoundedText(teacher.teacherType, 32) } : {}),
+    performanceScore: Math.min(100, Math.max(0, Math.trunc(Number(teacher.performanceScore) || 0))),
+    documents: Array.isArray(teacher.documents)
+      ? teacher.documents.slice(0, 30).map((d) => clampBoundedText(d, 160))
+      : [],
+    ...(photoUrl ? { photoUrl } : {}),
     status,
     isActive: status === 'active',
-  };
+  });
 }
 
 export function buildFirestoreStudentPayload(student: StudentRecord, ownerUid: string) {
-  const studentId = sanitizeFirestoreId(student.id, 'STU');
+  const studentId = sanitizeFirestoreId(student.id, 'STU').slice(0, 64);
   const schoolId = sanitizeFirestoreId(student.schoolId, 'SCH').slice(0, 64);
   const status =
     student.status === 'active' ||
@@ -191,9 +384,15 @@ export function buildFirestoreStudentPayload(student: StudentRecord, ownerUid: s
     student.status === 'deactivated' ||
     student.status === 'archived'
       ? student.status
-      : 'pending';
+      : student.status === 'withdrawn'
+        ? 'archived'
+        : student.status === 'repeated'
+          ? 'active'
+          : 'pending';
 
-  return {
+  const photoUrl = clampSafeImageUrl(student.photoUrl);
+
+  return stripUndefinedDeep({
     studentId,
     schoolId,
     ownerUid: sanitizeFirestoreId(ownerUid, 'uid'),
@@ -201,15 +400,80 @@ export function buildFirestoreStudentPayload(student: StudentRecord, ownerUid: s
       ? { guardianUid: sanitizeFirestoreId(student.guardianUserId, 'uid') }
       : {}),
     permanentId: clampBoundedText(student.permanentId, 64, studentId),
+    schoolNameBn: clampBoundedText(student.schoolNameBn, 200, ''),
     nameBn: clampBoundedText(student.nameBn, 120, 'Student'),
     nameEn: clampBoundedText(student.nameEn, 120, 'Student'),
+    ...(student.dob ? { dob: clampBoundedText(student.dob, 32) } : {}),
+    ...(student.birthRegNo ? { birthRegNo: clampBoundedText(student.birthRegNo, 64) } : {}),
+    ...(student.gender ? { gender: clampBoundedText(student.gender, 16) } : {}),
+    ...(student.fatherName ? { fatherName: clampBoundedText(student.fatherName, 120) } : {}),
+    ...(student.motherName ? { motherName: clampBoundedText(student.motherName, 120) } : {}),
+    ...(student.guardianRelation ? { guardianRelation: clampBoundedText(student.guardianRelation, 48) } : {}),
+    ...(student.emergencyContact ? { emergencyContact: clampBoundedText(student.emergencyContact, 24) } : {}),
+    ...(student.guardianNid ? { guardianNid: clampBoundedText(student.guardianNid, 40) } : {}),
+    ...(student.address ? { address: clampBoundedText(student.address, 300) } : {}),
+    ...(student.bloodGroup ? { bloodGroup: clampBoundedText(student.bloodGroup, 16) } : {}),
     className: clampBoundedText(student.className, 64, 'Class 1'),
     section: clampBoundedText(student.section, 32, 'A'),
     roll: Math.min(99999, Math.max(1, Math.trunc(Number(student.roll) || 1))),
+    academicYear: clampBoundedText(student.academicYear, 32, '2026'),
+    ...(student.admissionDate ? { admissionDate: clampBoundedText(student.admissionDate, 32) } : {}),
     guardianMobile: clampBoundedText(student.guardianMobile, 24, ''),
+    ...(student.activationCode ? { activationCode: clampBoundedText(student.activationCode, 64) } : {}),
+    activated: Boolean(student.activated),
+    ...(student.guardianLinkCode ? { guardianLinkCode: clampBoundedText(student.guardianLinkCode, 64) } : {}),
+    ...(student.digitalIdSerial ? { digitalIdSerial: clampBoundedText(student.digitalIdSerial, 80) } : {}),
+    ...(student.qrPayload ? { qrPayload: clampBoundedText(student.qrPayload, 240) } : {}),
+    ...(student.username ? { username: clampBoundedText(student.username, 64) } : {}),
+    verificationStatus: clampBoundedText(student.verificationStatus, 32, 'pending'),
+    approvalStatus: clampBoundedText(student.approvalStatus, 32, 'pending'),
+    attendancePct: Math.min(100, Math.max(0, Math.trunc(Number(student.attendancePct) || 0))),
+    heightCm: Math.min(300, Math.max(0, Math.trunc(Number(student.heightCm) || 0))),
+    weightKg: Math.min(300, Math.max(0, Math.trunc(Number(student.weightKg) || 0))),
+    stipendStatus: clampBoundedText(student.stipendStatus, 32, 'not_applied'),
+    ...(student.admittedByTeacherId
+      ? { admittedByTeacherId: clampBoundedText(student.admittedByTeacherId, 64) }
+      : {}),
+    ...(student.admittedByTeacherName
+      ? { admittedByTeacherName: clampBoundedText(student.admittedByTeacherName, 120) }
+      : {}),
+    ...(photoUrl ? { photoUrl } : {}),
+    admissionHistory: Array.isArray(student.admissionHistory)
+      ? student.admissionHistory.slice(0, 50).map((item) => clampBoundedText(item, 200))
+      : [],
     status,
     isActive: status === 'active',
-  };
+  });
+}
+
+export function buildFirestoreParentPayload(
+  parent: ParentAccountRecord,
+  ownerUid: string,
+  schoolId?: string
+) {
+  const parentId = sanitizeFirestoreId(parent.id, 'PAR').slice(0, 64);
+  const verificationStatus =
+    parent.verificationStatus === 'verified' || parent.verificationStatus === 'pending'
+      ? parent.verificationStatus
+      : 'pending';
+  const photoUrl = clampSafeImageUrl(parent.photoUrl);
+
+  return stripUndefinedDeep({
+    parentId,
+    ownerUid: sanitizeFirestoreId(ownerUid, 'uid'),
+    name: clampBoundedText(parent.name, 120, 'Guardian'),
+    username: clampBoundedText(parent.username, 80, parentId),
+    uniqueIdCode: clampBoundedText(parent.uniqueIdCode, 64, parentId),
+    gender: parent.gender === 'Female' ? 'Female' : 'Male',
+    mobile: clampBoundedText(parent.mobile, 24, ''),
+    ...(parent.email?.trim() ? { email: clampBoundedText(parent.email, 254) } : {}),
+    ...(schoolId?.trim() ? { schoolId: sanitizeFirestoreId(schoolId, 'SCH').slice(0, 64) } : {}),
+    linkedChildIds: Array.isArray(parent.linkedChildIds)
+      ? parent.linkedChildIds.slice(0, 25).map((id) => clampBoundedText(id, 64))
+      : [],
+    verificationStatus,
+    ...(photoUrl ? { photoUrl } : {}),
+  });
 }
 
 export function buildFirestoreClassPayload(
@@ -218,9 +482,9 @@ export function buildFirestoreClassPayload(
   ownerUid: string
 ) {
   const classId = sanitizeFirestoreId(cls.id, 'CLS').slice(0, 64);
-  return {
+  return stripUndefinedDeep({
     classId,
-    schoolId: sanitizeFirestoreId(schoolId, 'SCH').slice(0, 64),
+    schoolId: sanitizeFirestoreId(cls.schoolId || schoolId, 'SCH').slice(0, 64),
     ownerUid: sanitizeFirestoreId(ownerUid, 'uid'),
     className: clampBoundedText(cls.className, 64, 'Class 1'),
     section: clampBoundedText(cls.section, 32, 'A'),
@@ -228,7 +492,24 @@ export function buildFirestoreClassPayload(
     capacity: Math.min(500, Math.max(1, Math.trunc(Number(cls.capacity) || 40))),
     enrolledCount: Math.min(500, Math.max(0, Math.trunc(Number(cls.enrolledCount) || 0))),
     classTeacherId: clampBoundedText(cls.classTeacherId, 64, ''),
-  };
+    ...(cls.classTeacherName?.trim()
+      ? { classTeacherName: clampBoundedText(cls.classTeacherName, 120) }
+      : {}),
+    ...(cls.academicYear?.trim()
+      ? { academicYear: clampBoundedText(cls.academicYear, 32) }
+      : {}),
+    ...(cls.groupName?.trim() ? { shift: clampBoundedText(cls.groupName, 32) } : {}),
+    ...(cls.institutionType?.trim()
+      ? { institutionType: clampBoundedText(cls.institutionType, 32) }
+      : {}),
+    ...(typeof cls.orderIndex === 'number'
+      ? { orderIndex: Math.min(1000, Math.max(0, Math.trunc(cls.orderIndex))) }
+      : {}),
+    ...(cls.status === 'active' || cls.status === 'archived' ? { status: cls.status } : {}),
+    ...(Array.isArray(cls.groups)
+      ? { groups: cls.groups.slice(0, 20).map((g) => clampBoundedText(g, 32)) }
+      : {}),
+  });
 }
 
 export function buildFirestoreSubjectPayload(
@@ -237,17 +518,506 @@ export function buildFirestoreSubjectPayload(
   ownerUid: string
 ) {
   const subjectId = sanitizeFirestoreId(subject.id, 'SUBJ').slice(0, 64);
-  return {
+  return stripUndefinedDeep({
     subjectId,
-    schoolId: sanitizeFirestoreId(schoolId, 'SCH').slice(0, 64),
+    schoolId: sanitizeFirestoreId(subject.schoolId || schoolId, 'SCH').slice(0, 64),
     ownerUid: sanitizeFirestoreId(ownerUid, 'uid'),
     code: clampBoundedText(subject.code, 32, subjectId),
     nameBn: clampBoundedText(subject.nameBn, 120, 'Subject'),
     nameEn: clampBoundedText(subject.nameEn, 120, 'Subject'),
     classRange: clampBoundedText(subject.classRange, 64, 'Class 1 - Class 5'),
+    ...(subject.className?.trim() ? { className: clampBoundedText(subject.className, 64) } : {}),
+    category: clampBoundedText(subject.category || subject.type, 64, 'Compulsory'),
+    isCompulsory: subject.type === 'Compulsory',
+    isOptional: Boolean(subject.isOptional || subject.type === 'Optional'),
+    weeklyPeriods: Math.min(40, Math.max(0, Math.trunc(Number(subject.weeklyPeriods) || 4))),
     fullMarks: Math.min(1000, Math.max(1, Math.trunc(Number(subject.fullMarks) || 100))),
     passMarks: Math.min(1000, Math.max(0, Math.trunc(Number(subject.passMarks) || 33))),
-  };
+    ...(subject.institutionType?.trim()
+      ? { institutionType: clampBoundedText(subject.institutionType, 32) }
+      : {}),
+    ...(subject.academicYear?.trim()
+      ? { academicYear: clampBoundedText(subject.academicYear, 32) }
+      : {}),
+    ...(subject.status === 'active' || subject.status === 'archived'
+      ? { status: subject.status }
+      : {}),
+  });
+}
+
+export function buildFirestoreInstitutionPayload(
+  setup: SchoolSetupConfig,
+  ownerUid: string,
+  school?: SchoolRecord
+) {
+  const institutionId = sanitizeFirestoreId(setup.schoolId, 'SCH').slice(0, 64);
+  return stripUndefinedDeep({
+    institutionId,
+    schoolId: institutionId,
+    ownerUid: sanitizeFirestoreId(ownerUid, 'uid'),
+    nameBn: clampBoundedText(school?.nameBn, 200, 'PSMS Institution'),
+    nameEn: clampBoundedText(school?.nameEn, 200, 'PSMS Institution'),
+    institutionType: clampBoundedText(setup.schoolType || school?.schoolType, 48, 'PRIMARY'),
+    schoolTypeLocked: Boolean(setup.schoolTypeLocked),
+    academicYear: clampBoundedText(school?.academicYear, 32, '2026'),
+    activeClasses: Array.isArray(setup.selectedClasses)
+      ? setup.selectedClasses.slice(0, 200).map((c) => clampBoundedText(c, 64))
+      : [],
+    archivedClasses: Array.isArray(setup.archivedClasses)
+      ? setup.archivedClasses.slice(0, 200).map((c) => clampBoundedText(c, 64))
+      : [],
+    status: 'active' as const,
+  });
+}
+
+export function buildFirestoreInstitutionYearPayload(
+  institutionId: string,
+  academicYear: string,
+  ownerUid: string,
+  setup?: SchoolSetupConfig
+) {
+  const cleanInst = sanitizeFirestoreId(institutionId, 'SCH').slice(0, 64);
+  const yearId = toFirestoreSlugId(academicYear || '2026', 'AY', 32);
+  return stripUndefinedDeep({
+    yearId,
+    institutionId: cleanInst,
+    schoolId: cleanInst,
+    ownerUid: sanitizeFirestoreId(ownerUid, 'uid'),
+    academicYear: clampBoundedText(academicYear, 32, '2026'),
+    institutionType: clampBoundedText(setup?.schoolType, 48, 'PRIMARY'),
+    classCount: Array.isArray(setup?.selectedClasses) ? setup.selectedClasses.length : 0,
+    isCurrent: true,
+    status: 'active' as const,
+  });
+}
+
+export function buildFirestoreInstitutionClassPayload(
+  institutionId: string,
+  academicYear: string,
+  className: string,
+  ownerUid: string,
+  cfg?: ClassStructureConfig,
+  orderIndex = 0,
+  status: 'active' | 'archived' = 'active'
+) {
+  const cleanInst = sanitizeFirestoreId(institutionId, 'SCH').slice(0, 64);
+  const cleanYear = toFirestoreSlugId(academicYear || '2026', 'AY', 32);
+  const classId = toFirestoreSlugId(className, 'CLS', 64);
+  return stripUndefinedDeep({
+    classId,
+    institutionId: cleanInst,
+    schoolId: cleanInst,
+    academicYear: cleanYear,
+    ownerUid: sanitizeFirestoreId(ownerUid, 'uid'),
+    className: clampBoundedText(className, 64, 'Class'),
+    orderIndex: Math.min(1000, Math.max(0, Math.trunc(Number(cfg?.orderIndex ?? orderIndex) || 0))),
+    status: cfg?.status ?? status,
+    groups: Array.isArray(cfg?.selectedGroups)
+      ? cfg.selectedGroups.slice(0, 20).map((g) => clampBoundedText(g, 32))
+      : [],
+    sections: Array.isArray(cfg?.sections)
+      ? cfg.sections.slice(0, 50).map((sec) => ({
+          id: clampBoundedText(sec.id, 64),
+          divisionNameBn: clampBoundedText(sec.divisionNameBn, 64),
+          divisionNameEn: clampBoundedText(sec.divisionNameEn, 64),
+        }))
+      : [],
+    subjectCount: Array.isArray(cfg?.subjects) ? cfg.subjects.length : 0,
+  });
+}
+
+export function buildFirestoreInstitutionSubjectPayload(
+  subject: SchoolSubjectRecord,
+  ownerUid: string
+) {
+  const cleanInst = sanitizeFirestoreId(subject.schoolId, 'SCH').slice(0, 64);
+  const cleanYear = toFirestoreSlugId(subject.academicYear || '2026', 'AY', 32);
+  const classId = toFirestoreSlugId(subject.className || 'general', 'CLS', 64);
+  const subjectId = sanitizeFirestoreId(subject.id, 'SUBJ').slice(0, 64);
+  return stripUndefinedDeep({
+    subjectId,
+    institutionId: cleanInst,
+    schoolId: cleanInst,
+    yearId: cleanYear,
+    classId,
+    ownerUid: sanitizeFirestoreId(ownerUid, 'uid'),
+    code: clampBoundedText(subject.code, 32, subjectId),
+    nameBn: clampBoundedText(subject.nameBn, 120, 'Subject'),
+    nameEn: clampBoundedText(subject.nameEn, 120, 'Subject'),
+    className: clampBoundedText(subject.className, 64, 'Class 1'),
+    academicYear: clampBoundedText(subject.academicYear, 32, '2026'),
+    ...(subject.institutionType ? { institutionType: clampBoundedText(subject.institutionType, 48) } : {}),
+    ...(subject.groupName ? { groupName: clampBoundedText(subject.groupName, 32) } : {}),
+    ...(subject.category ? { category: clampBoundedText(subject.category, 64) } : {}),
+    subjectType: clampBoundedText(subject.type, 32, 'Compulsory'),
+    origin: subject.origin === 'government' ? 'government' : 'institution',
+    weeklyPeriods: Math.min(40, Math.max(0, Math.trunc(Number(subject.weeklyPeriods) || 4))),
+    fullMarks: Math.min(1000, Math.max(1, Math.trunc(Number(subject.fullMarks) || 100))),
+    passMarks: Math.min(1000, Math.max(0, Math.trunc(Number(subject.passMarks) || 33))),
+    status: subject.status === 'archived' ? 'archived' : 'active',
+  });
+}
+
+export function buildFirestoreAcademicYearPayload(
+  recordKind: 'year' | 'calendar_event',
+  item: AcademicYearRecord | AcademicCalendarEvent,
+  ownerUid: string,
+  schoolId = 'global'
+) {
+  const yearId = sanitizeFirestoreId(item.id, recordKind === 'year' ? 'AY' : 'ACE').slice(0, 64);
+  const safeSchoolId = sanitizeFirestoreId(schoolId || 'global', 'global').slice(0, 64);
+  if (recordKind === 'year') {
+    const yr = item as AcademicYearRecord;
+    return stripUndefinedDeep({
+      yearId,
+      schoolId: safeSchoolId,
+      ownerUid: sanitizeFirestoreId(ownerUid, 'uid'),
+      recordKind: 'year' as const,
+      yearLabel: clampBoundedText(yr.yearLabel, 64, '2026'),
+      startDate: clampBoundedText(yr.startDate, 32, '2026-01-01'),
+      endDate: clampBoundedText(yr.endDate, 32, '2026-12-31'),
+      isCurrent: Boolean(yr.isCurrent),
+      isArchived: Boolean(yr.isArchived),
+      passRatePct: Math.min(100, Math.max(0, Math.trunc(Number(yr.passRatePct) || 0))),
+      avgAttendancePct: Math.min(100, Math.max(0, Math.trunc(Number(yr.avgAttendancePct) || 0))),
+      terms: Array.isArray(yr.terms) ? yr.terms.slice(0, 20) : [],
+    });
+  }
+  const ev = item as AcademicCalendarEvent;
+  return stripUndefinedDeep({
+    yearId,
+    schoolId: safeSchoolId,
+    ownerUid: sanitizeFirestoreId(ownerUid, 'uid'),
+    recordKind: 'calendar_event' as const,
+    yearLabel: clampBoundedText(ev.academicYearId, 64, ''),
+    startDate: clampBoundedText(ev.date, 32, ''),
+    ...(ev.endDate ? { endDate: clampBoundedText(ev.endDate, 32) } : {}),
+    eventTitleBn: clampBoundedText(ev.titleBn, 200, 'Event'),
+    eventTitleEn: clampBoundedText(ev.titleEn, 200, 'Event'),
+    eventType: clampBoundedText(ev.type, 32, 'school_event'),
+  });
+}
+
+export function buildFirestoreTeacherAssignmentPayload(
+  recordKind: 'subject_assignment' | 'school_assignment' | 'teacher_attendance' | 'teacher_leave',
+  item:
+    | TeacherSubjectAssignment
+    | TeacherSchoolAssignment
+    | TeacherAttendanceLog
+    | TeacherLeaveRecord,
+  ownerUid: string,
+  fallbackSchoolId = 'global'
+) {
+  const assignmentId = sanitizeFirestoreId(item.id, 'ASG').slice(0, 64);
+  if (recordKind === 'subject_assignment') {
+    const asg = item as TeacherSubjectAssignment;
+    return stripUndefinedDeep({
+      assignmentId,
+      recordKind: 'subject_assignment' as const,
+      schoolId: sanitizeFirestoreId(fallbackSchoolId, 'global').slice(0, 64),
+      ownerUid: sanitizeFirestoreId(ownerUid, 'uid'),
+      teacherId: clampBoundedText(asg.teacherId, 64, 'TCH'),
+      teacherName: clampBoundedText(asg.teacherName, 120, 'Teacher'),
+      className: clampBoundedText(asg.className, 64, 'Class 1'),
+      section: clampBoundedText(asg.section, 32, 'A'),
+      subjectBn: clampBoundedText(asg.subjectBn, 120, ''),
+      subjectEn: clampBoundedText(asg.subjectEn, 120, ''),
+      weeklyPeriods: Math.min(80, Math.max(0, Math.trunc(Number(asg.weeklyPeriods) || 0))),
+      assignedDate: clampBoundedText(asg.assignedDate, 32, ''),
+      room: clampBoundedText(asg.room, 48, ''),
+      extra: {
+        academicYear: asg.academicYear,
+        subjectCode: asg.subjectCode,
+        assignedBy: asg.assignedBy,
+      },
+    });
+  }
+  if (recordKind === 'school_assignment') {
+    const tsa = item as TeacherSchoolAssignment;
+    return stripUndefinedDeep({
+      assignmentId,
+      recordKind: 'school_assignment' as const,
+      schoolId: sanitizeFirestoreId(tsa.schoolId || fallbackSchoolId, 'global').slice(0, 64),
+      ownerUid: sanitizeFirestoreId(ownerUid, 'uid'),
+      teacherId: clampBoundedText(tsa.teacherId, 64, 'TCH'),
+      teacherCode: clampBoundedText(tsa.teacherCode, 64, ''),
+      schoolNameBn: clampBoundedText(tsa.schoolNameBn, 200, ''),
+      designation: clampBoundedText(tsa.designation, 120, ''),
+      department: clampBoundedText(tsa.department, 120, ''),
+      room: clampBoundedText(tsa.room, 48, ''),
+      assignedClasses: Array.isArray(tsa.assignedClasses) ? tsa.assignedClasses.slice(0, 30) : [],
+      assignedSubjects: Array.isArray(tsa.assignedSubjects) ? tsa.assignedSubjects.slice(0, 40) : [],
+      sections: Array.isArray(tsa.sections) ? tsa.sections.slice(0, 20) : [],
+      approvalStatus: clampBoundedText(tsa.approvalStatus, 32, 'pending'),
+      employmentStatus: clampBoundedText(tsa.employmentStatus, 32, 'Active'),
+      assignedDate: clampBoundedText(tsa.joiningDate, 32, ''),
+      permissions: tsa.permissions ?? {},
+      extra: {
+        appliedAt: tsa.appliedAt,
+        approvedAt: tsa.approvedAt ?? '',
+        approvedBy: tsa.approvedBy ?? '',
+        rejectionReason: tsa.rejectionReason ?? '',
+        classSchedule: tsa.classSchedule ?? '',
+      },
+    });
+  }
+  if (recordKind === 'teacher_attendance') {
+    const att = item as TeacherAttendanceLog;
+    return stripUndefinedDeep({
+      assignmentId,
+      recordKind: 'teacher_attendance' as const,
+      schoolId: sanitizeFirestoreId(fallbackSchoolId, 'global').slice(0, 64),
+      ownerUid: sanitizeFirestoreId(ownerUid, 'uid'),
+      teacherId: clampBoundedText(att.teacherId, 64, 'TCH'),
+      date: clampBoundedText(att.date, 32, ''),
+      attendanceStatus: clampBoundedText(att.status, 32, 'present'),
+      ...(att.checkInTime ? { checkInTime: clampBoundedText(att.checkInTime, 32) } : {}),
+      ...(att.checkOutTime ? { checkOutTime: clampBoundedText(att.checkOutTime, 32) } : {}),
+      ...(att.note ? { extra: { note: clampBoundedText(att.note, 300) } } : {}),
+    });
+  }
+  const lv = item as TeacherLeaveRecord;
+  return stripUndefinedDeep({
+    assignmentId,
+    recordKind: 'teacher_leave' as const,
+    schoolId: sanitizeFirestoreId(lv.schoolId || fallbackSchoolId, 'global').slice(0, 64),
+    ownerUid: sanitizeFirestoreId(ownerUid, 'uid'),
+    teacherId: clampBoundedText(lv.teacherId, 64, 'TCH'),
+    teacherName: clampBoundedText(lv.teacherName, 120, 'Teacher'),
+    date: clampBoundedText(lv.startDateTime, 32, ''),
+    approvalStatus: clampBoundedText(lv.status, 32, 'pending'),
+    extra: {
+      startDateTime: lv.startDateTime,
+      endDateTime: lv.endDateTime,
+      reason: lv.reason,
+      earlyReturnRequested: Boolean(lv.earlyReturnRequested),
+      earlyReturnReason: lv.earlyReturnReason ?? '',
+      earlyReturnStatus: lv.earlyReturnStatus ?? '',
+      approvedBy: lv.approvedBy ?? '',
+      createdAt: lv.createdAt,
+    },
+  });
+}
+
+export function buildFirestoreRoutinePayload(
+  recordKind: 'master' | 'slot' | 'substitute_permission',
+  item: MasterRoutineRecord | RoutineSlot | SubstitutePermissionRecord,
+  ownerUid: string,
+  fallbackSchoolId = 'global'
+) {
+  const routineId = sanitizeFirestoreId(item.id, 'RTN').slice(0, 64);
+  if (recordKind === 'master') {
+    const mr = item as MasterRoutineRecord;
+    return stripUndefinedDeep({
+      routineId,
+      recordKind: 'master' as const,
+      schoolId: sanitizeFirestoreId(mr.schoolId || fallbackSchoolId, 'global').slice(0, 64),
+      ownerUid: sanitizeFirestoreId(ownerUid, 'uid'),
+      className: clampBoundedText(mr.className, 64, 'Class 1'),
+      section: clampBoundedText(mr.section, 32, 'A'),
+      titleBn: clampBoundedText(mr.titleBn, 200, 'Master Routine'),
+      titleEn: clampBoundedText(mr.titleEn, 200, 'Master Routine'),
+      routineType: clampBoundedText(mr.routineType, 48, 'weekly'),
+      academicYear: clampBoundedText(mr.academicYear, 32, '2026'),
+      version: Math.min(1000, Math.max(1, Math.trunc(Number(mr.version) || 1))),
+      status: clampBoundedText(mr.status, 48, 'Active'),
+      periods: Array.isArray(mr.schedules) ? mr.schedules.slice(0, 150) : [],
+      extra: {
+        days: mr.days,
+        periodsConfig: mr.periods,
+        versions: Array.isArray(mr.versions) ? mr.versions.slice(-5) : [],
+        month: mr.month ?? '',
+        isTemporary: Boolean(mr.isTemporary),
+        startDate: mr.startDate ?? '',
+        endDate: mr.endDate ?? '',
+        createdBy: mr.createdBy,
+        createdAt: mr.createdAt,
+        updatedAt: mr.updatedAt,
+      },
+    });
+  }
+  if (recordKind === 'slot') {
+    const sl = item as RoutineSlot;
+    return stripUndefinedDeep({
+      routineId,
+      recordKind: 'slot' as const,
+      schoolId: sanitizeFirestoreId(sl.schoolId || fallbackSchoolId, 'global').slice(0, 64),
+      ownerUid: sanitizeFirestoreId(ownerUid, 'uid'),
+      className: clampBoundedText(sl.className, 64, 'Class 1'),
+      section: clampBoundedText(sl.section, 32, 'A'),
+      status: clampBoundedText(sl.status, 48, 'pending'),
+      ...(sl.dayOfWeek ? { day: clampBoundedText(sl.dayOfWeek, 32) } : {}),
+      period: Math.min(30, Math.max(0, Math.trunc(Number(sl.period) || 1))),
+      timeRange: clampBoundedText(sl.timeRange, 64, ''),
+      subjectBn: clampBoundedText(sl.subjectBn, 120, ''),
+      subjectEn: clampBoundedText(sl.subjectEn, 120, ''),
+      teacherId: clampBoundedText(sl.teacherId, 64, ''),
+      teacherName: clampBoundedText(sl.teacherName, 120, ''),
+      roomNo: clampBoundedText(sl.room, 48, ''),
+      ...(sl.lessonTopic ? { lessonTopic: clampBoundedText(sl.lessonTopic, 400) } : {}),
+      ...(sl.homeworkText ? { homeworkText: clampBoundedText(sl.homeworkText, 1000) } : {}),
+      ...(sl.substituteTeacher ? { substituteTeacher: clampBoundedText(sl.substituteTeacher, 120) } : {}),
+      ...(sl.substituteTeacherId ? { substituteTeacherId: clampBoundedText(sl.substituteTeacherId, 64) } : {}),
+      ...(sl.substituteReason ? { substituteReason: clampBoundedText(sl.substituteReason, 240) } : {}),
+      ...(sl.cancelledReason ? { cancelReason: clampBoundedText(sl.cancelledReason, 240) } : {}),
+      ...(sl.cancelledRemarks ? { cancelRemarks: clampBoundedText(sl.cancelledRemarks, 300) } : {}),
+      ...(sl.session ? { session: sl.session } : {}),
+      extra: {
+        endsAt: sl.endsAt ?? '',
+        startedAt: sl.startedAt ?? '',
+        durationMins: sl.durationMins ?? 40,
+        substitutePermissionId: sl.substitutePermissionId ?? '',
+      },
+    });
+  }
+  const sp = item as SubstitutePermissionRecord;
+  return stripUndefinedDeep({
+    routineId,
+    recordKind: 'substitute_permission' as const,
+    schoolId: sanitizeFirestoreId(sp.schoolId || fallbackSchoolId, 'global').slice(0, 64),
+    ownerUid: sanitizeFirestoreId(ownerUid, 'uid'),
+    className: clampBoundedText(sp.className, 64, ''),
+    section: clampBoundedText(sp.section, 32, ''),
+    subjectBn: clampBoundedText(sp.subjectBn, 120, ''),
+    subjectEn: clampBoundedText(sp.subjectEn, 120, ''),
+    teacherId: clampBoundedText(sp.ownerTeacherId, 64, ''),
+    teacherName: clampBoundedText(sp.ownerTeacherName, 120, ''),
+    substituteTeacher: clampBoundedText(sp.substituteTeacherName, 120, ''),
+    substituteTeacherId: clampBoundedText(sp.substituteTeacherId, 64, ''),
+    substituteReason: clampBoundedText(sp.reason, 240, ''),
+    day: clampBoundedText(sp.date, 32, ''),
+    timeRange: clampBoundedText(sp.timeRange, 64, ''),
+    status: clampBoundedText(sp.status, 48, 'pending_admin'),
+    extra: {
+      slotId: sp.slotId,
+      durationDays: sp.durationDays,
+      createdAt: sp.createdAt,
+      reviewedBy: sp.reviewedBy ?? '',
+    },
+  });
+}
+
+export function buildFirestoreLessonPayload(
+  recordKind: 'daily_lesson' | 'lesson_plan' | 'classwork' | 'homework',
+  item: DailyLessonHomeworkItem | LessonPlanItem | ClassworkItem | AssignmentItem,
+  ownerUid: string,
+  fallbackSchoolId = 'global'
+) {
+  const lessonId = sanitizeFirestoreId(item.id, 'LSN').slice(0, 64);
+  if (recordKind === 'daily_lesson') {
+    const dl = item as DailyLessonHomeworkItem;
+    return stripUndefinedDeep({
+      lessonId,
+      recordKind: 'daily_lesson' as const,
+      schoolId: sanitizeFirestoreId(dl.schoolId || fallbackSchoolId, 'global').slice(0, 64),
+      ownerUid: sanitizeFirestoreId(ownerUid, 'uid'),
+      teacherId: clampBoundedText(dl.teacherId, 64, ''),
+      teacherName: clampBoundedText(dl.teacherName, 120, ''),
+      className: clampBoundedText(dl.className, 64, ''),
+      section: clampBoundedText(dl.section, 32, ''),
+      subjectBn: clampBoundedText(dl.subjectBn, 120, ''),
+      subjectEn: clampBoundedText(dl.subjectEn, 120, ''),
+      date: clampBoundedText(dl.date, 32, ''),
+      dueDate: clampBoundedText(dl.dueDate, 32, ''),
+      titleBn: clampBoundedText(dl.lessonTitleBn, 240, 'Lesson'),
+      titleEn: clampBoundedText(dl.lessonTitleEn, 240, 'Lesson'),
+      homeworkTextBn: clampBoundedText(dl.homeworkTextBn, 1500, ''),
+      homeworkTextEn: clampBoundedText(dl.homeworkTextEn, 1500, ''),
+      status: clampBoundedText(dl.status, 48, 'published'),
+      studentStates: dl.studentStates ?? {},
+      extra: {
+        academicYear: dl.academicYear,
+        attachmentLabel: dl.attachmentLabel ?? '',
+      },
+    });
+  }
+  if (recordKind === 'lesson_plan') {
+    const lp = item as LessonPlanItem;
+    return stripUndefinedDeep({
+      lessonId,
+      recordKind: 'lesson_plan' as const,
+      schoolId: sanitizeFirestoreId(fallbackSchoolId, 'global').slice(0, 64),
+      ownerUid: sanitizeFirestoreId(ownerUid, 'uid'),
+      teacherId: clampBoundedText(lp.teacherId, 64, ''),
+      teacherName: clampBoundedText(lp.teacherName, 120, ''),
+      className: clampBoundedText(lp.className, 64, ''),
+      subjectBn: clampBoundedText(lp.subjectBn, 120, ''),
+      subjectEn: clampBoundedText(lp.subjectEn, 120, ''),
+      titleBn: clampBoundedText(lp.chapterTitle, 240, 'Lesson Plan'),
+      lessonTopic: clampBoundedText(lp.lessonTopic, 500, ''),
+      status: clampBoundedText(lp.status, 48, 'planned'),
+      extra: {
+        learningObjective: lp.learningObjective,
+        teachingMethod: lp.teachingMethod,
+        durationMins: lp.durationMins,
+      },
+    });
+  }
+  if (recordKind === 'classwork') {
+    const cw = item as ClassworkItem;
+    return stripUndefinedDeep({
+      lessonId,
+      recordKind: 'classwork' as const,
+      schoolId: sanitizeFirestoreId(fallbackSchoolId, 'global').slice(0, 64),
+      ownerUid: sanitizeFirestoreId(ownerUid, 'uid'),
+      teacherId: clampBoundedText(cw.teacherId, 64, ''),
+      teacherName: clampBoundedText(cw.teacherName, 120, ''),
+      className: clampBoundedText(cw.className, 64, ''),
+      section: clampBoundedText(cw.section, 32, ''),
+      subjectBn: clampBoundedText(cw.subjectBn, 120, ''),
+      subjectEn: clampBoundedText(cw.subjectEn, 120, ''),
+      date: clampBoundedText(cw.date, 32, ''),
+      titleBn: clampBoundedText(cw.titleBn, 240, 'Classwork'),
+      titleEn: clampBoundedText(cw.titleEn, 240, 'Classwork'),
+      lessonTopic: clampBoundedText(cw.topic, 500, ''),
+      studentStatuses: Array.isArray(cw.studentStatuses) ? cw.studentStatuses.slice(0, 300) : [],
+    });
+  }
+  const hw = item as AssignmentItem;
+  return stripUndefinedDeep({
+    lessonId,
+    recordKind: 'homework' as const,
+    schoolId: sanitizeFirestoreId(fallbackSchoolId, 'global').slice(0, 64),
+    ownerUid: sanitizeFirestoreId(ownerUid, 'uid'),
+    className: clampBoundedText(hw.className, 64, ''),
+    subjectBn: clampBoundedText(hw.subjectBn, 120, ''),
+    subjectEn: clampBoundedText(hw.subjectEn, 120, ''),
+    dueDate: clampBoundedText(hw.dueDate, 32, ''),
+    titleBn: clampBoundedText(hw.titleBn, 240, 'Assignment'),
+    titleEn: clampBoundedText(hw.titleEn, 240, 'Assignment'),
+    status: clampBoundedText(hw.status, 48, 'pending'),
+    extra: {
+      studentId: hw.studentId,
+      isHomework: Boolean(hw.isHomework),
+      score: hw.score ?? null,
+      maxScore: hw.maxScore ?? null,
+      feedback: hw.feedback ?? '',
+    },
+  });
+}
+
+export function buildFirestoreExamRoutinePayload(routine: ExamRoutineRecord, ownerUid: string) {
+  const routineId = sanitizeFirestoreId(routine.id, 'EXRT').slice(0, 64);
+  return stripUndefinedDeep({
+    routineId,
+    schoolId: sanitizeFirestoreId(routine.schoolId || 'global', 'global').slice(0, 64),
+    ownerUid: sanitizeFirestoreId(ownerUid, 'uid'),
+    titleBn: clampBoundedText(routine.examTitleBn, 200, 'Exam Routine'),
+    titleEn: clampBoundedText(routine.examTitleEn, 200, 'Exam Routine'),
+    className: clampBoundedText(routine.className, 64, 'Class 1'),
+    academicYear: clampBoundedText(routine.academicYear, 32, '2026'),
+    status: clampBoundedText(routine.status, 48, 'Draft'),
+    entries: Array.isArray(routine.slots) ? routine.slots.slice(0, 200) : [],
+    extra: {
+      examId: routine.examId,
+      section: routine.section,
+      createdBy: routine.createdBy,
+      approvedBy: routine.approvedBy ?? '',
+      createdAt: routine.createdAt,
+      updatedAt: routine.updatedAt,
+      publishedAt: routine.publishedAt ?? '',
+    },
+  });
 }
 
 export function buildFirestoreAttendancePayload(
@@ -266,16 +1036,17 @@ export function buildFirestoreAttendancePayload(
       ? entry.source
       : 'manual_teacher';
 
-  return {
+  return stripUndefinedDeep({
     attendanceId,
     schoolId: sanitizeFirestoreId(entry.schoolId, 'SCH').slice(0, 64),
     studentId: sanitizeFirestoreId(entry.studentId, 'STU').slice(0, 64),
     recordedByUid: sanitizeFirestoreId(recordedByUid, 'uid'),
     dateIso: clampBoundedText(entry.dateIso, 20, new Date().toISOString().slice(0, 10)),
+    ...(entry.scanTime ? { scanTime: clampBoundedText(entry.scanTime, 32) } : {}),
     status,
     source,
     guardianNotified: Boolean(entry.guardianNotified),
-  };
+  });
 }
 
 export function buildFirestoreExamPayload(exam: ExamRecord, createdByUid: string) {
@@ -283,12 +1054,13 @@ export function buildFirestoreExamPayload(exam: ExamRecord, createdByUid: string
   const status =
     exam.status === 'scheduled' ||
     exam.status === 'marks_entry' ||
+    exam.status === 'finalized' ||
     exam.status === 'published' ||
     exam.status === 'held'
       ? exam.status
       : 'scheduled';
 
-  return {
+  return stripUndefinedDeep({
     examId,
     schoolId: sanitizeFirestoreId(exam.schoolId || 'global', 'global').slice(0, 64),
     createdByUid: sanitizeFirestoreId(createdByUid, 'uid'),
@@ -299,14 +1071,27 @@ export function buildFirestoreExamPayload(exam: ExamRecord, createdByUid: string
     status,
     centralPublished: Boolean(exam.centralPublished),
     fullMarks: Math.min(1000, Math.max(1, Math.trunc(Number(exam.fullMarks) || 100))),
-  };
+    ...(exam.examCategory ? { examCategory: clampBoundedText(exam.examCategory, 48) } : {}),
+    ...(exam.subjectBn ? { subjectBn: clampBoundedText(exam.subjectBn, 120) } : {}),
+    ...(exam.subjectEn ? { subjectEn: clampBoundedText(exam.subjectEn, 120) } : {}),
+    ...(exam.createdByTeacherId ? { createdByTeacherId: clampBoundedText(exam.createdByTeacherId, 64) } : {}),
+    ...(exam.createdByRole ? { createdByRole: clampBoundedText(exam.createdByRole, 32) } : {}),
+    ...(exam.createdByName ? { createdByName: clampBoundedText(exam.createdByName, 120) } : {}),
+    ...(exam.academicYear ? { academicYear: clampBoundedText(exam.academicYear, 32) } : {}),
+    isLocked: Boolean(exam.isCentralControlled && !exam.centralApproved),
+    ...(exam.finalizedBy ? { finalizedBy: clampBoundedText(exam.finalizedBy, 120) } : {}),
+    ...(exam.finalizedAt ? { finalizedAt: clampBoundedText(exam.finalizedAt, 64) } : {}),
+    ...(exam.publishedAt ? { publishedAt: clampBoundedText(exam.publishedAt, 64) } : {}),
+    entries: Array.isArray(exam.entries) ? exam.entries.slice(0, 500) : [],
+  });
 }
 
 export function buildFirestoreResultPayload(
   examId: string,
   schoolId: string,
   entry: ExamMarkEntry,
-  publishedByUid: string
+  publishedByUid: string,
+  statusLabel = 'published'
 ) {
   const cleanExamId = sanitizeFirestoreId(examId, 'EXM').slice(0, 64);
   const cleanStudentId = sanitizeFirestoreId(entry.studentId, 'STU').slice(0, 64);
@@ -321,34 +1106,166 @@ export function buildFirestoreResultPayload(
   const oral = Math.min(500, Math.max(0, Math.trunc(Number(entry.oral) || 0)));
   const continuous = Math.min(500, Math.max(0, Math.trunc(Number(entry.continuous) || 0)));
   const fullMarks = Math.min(1000, Math.max(1, Math.trunc(Number(entry.fullMarks) || 100)));
+  const passMarks = Math.min(1000, Math.max(0, Math.trunc(Number(entry.passMarks) || 33)));
   const totalMarks = Math.min(1000, written + mcq + oral + continuous);
 
-  return {
+  return stripUndefinedDeep({
     resultId,
     examId: cleanExamId,
-    schoolId: sanitizeFirestoreId(schoolId, 'SCH').slice(0, 64),
+    schoolId: sanitizeFirestoreId(schoolId || 'global', 'global').slice(0, 64),
     studentId: cleanStudentId,
     publishedByUid: sanitizeFirestoreId(publishedByUid, 'uid'),
+    studentName: clampBoundedText(entry.studentName, 120, 'Student'),
+    ...(entry.className ? { className: clampBoundedText(entry.className, 64) } : {}),
+    roll: Math.min(99999, Math.max(1, Math.trunc(Number(entry.roll) || 1))),
+    subjectBn: clampBoundedText(entry.subjectBn, 120, ''),
     subjectEn: clampBoundedText(entry.subjectEn, 80, 'General'),
+    written,
+    mcq,
+    oral,
+    continuous,
+    passMarks,
     totalMarks,
     fullMarks,
-    passed: totalMarks >= Math.max(0, Math.trunc(Number(entry.passMarks) || 33)),
-  };
+    passed: totalMarks >= passMarks,
+    status: clampBoundedText(statusLabel, 32, 'published'),
+  });
+}
+
+export function buildFirestoreResultSubmissionPayload(
+  recordKind: 'submission' | 'grading_rule' | 'result_audit',
+  item: SubjectResultSubmission | GradingRuleItem | ResultAuditEntry,
+  ownerUid: string,
+  fallbackSchoolId = 'global'
+) {
+  const submissionId = sanitizeFirestoreId(item.id, 'SUBM').slice(0, 64);
+  if (recordKind === 'submission') {
+    const sub = item as SubjectResultSubmission;
+    return stripUndefinedDeep({
+      submissionId,
+      recordKind: 'submission' as const,
+      schoolId: sanitizeFirestoreId(sub.schoolId || fallbackSchoolId, 'global').slice(0, 64),
+      ownerUid: sanitizeFirestoreId(ownerUid, 'uid'),
+      examId: clampBoundedText(sub.examId, 64, ''),
+      className: clampBoundedText(sub.className, 64, ''),
+      subjectBn: clampBoundedText(sub.subjectBn, 120, ''),
+      subjectEn: clampBoundedText(sub.subjectEn, 120, ''),
+      teacherId: clampBoundedText(sub.teacherId, 64, ''),
+      teacherName: clampBoundedText(sub.teacherName, 120, ''),
+      status: clampBoundedText(sub.status, 48, 'submitted'),
+      extra: {
+        academicYear: sub.academicYear,
+        submittedAt: sub.submittedAt ?? '',
+        verifiedBy: sub.verifiedBy ?? '',
+        correctionNote: sub.correctionNote ?? '',
+      },
+    });
+  }
+  if (recordKind === 'grading_rule') {
+    const gr = item as GradingRuleItem;
+    return stripUndefinedDeep({
+      submissionId,
+      recordKind: 'grading_rule' as const,
+      schoolId: sanitizeFirestoreId(fallbackSchoolId, 'global').slice(0, 64),
+      ownerUid: sanitizeFirestoreId(ownerUid, 'uid'),
+      status: clampBoundedText(gr.letterGrade, 48, 'A+'),
+      extra: {
+        minPercent: gr.minPercent,
+        maxPercent: gr.maxPercent,
+        letterGrade: gr.letterGrade,
+        gradePoint: gr.gradePoint,
+        remarkBn: gr.remarkBn,
+        remarkEn: gr.remarkEn,
+      },
+    });
+  }
+  const aud = item as ResultAuditEntry;
+  return stripUndefinedDeep({
+    submissionId,
+    recordKind: 'result_audit' as const,
+    schoolId: sanitizeFirestoreId(aud.schoolId || fallbackSchoolId, 'global').slice(0, 64),
+    ownerUid: sanitizeFirestoreId(ownerUid, 'uid'),
+    examId: clampBoundedText(aud.examId, 64, ''),
+    className: clampBoundedText(aud.className, 64, ''),
+    subjectEn: clampBoundedText(aud.subjectEn, 120, ''),
+    teacherName: clampBoundedText(aud.actorName, 120, ''),
+    status: clampBoundedText(aud.action, 48, 'marks_entered'),
+    extra: {
+      actorRole: aud.actorRole,
+      timestamp: aud.timestamp,
+      note: aud.note ?? '',
+    },
+  });
+}
+
+export function buildFirestoreFeePayload(
+  fee: FeeRecord,
+  ownerUid: string,
+  guardianUid?: string
+) {
+  const feeId = sanitizeFirestoreId(fee.id, 'FEE').slice(0, 64);
+  return stripUndefinedDeep({
+    feeId,
+    schoolId: sanitizeFirestoreId(fee.schoolId || 'global', 'global').slice(0, 64),
+    studentId: sanitizeFirestoreId(fee.studentId, 'STU').slice(0, 64),
+    ownerUid: sanitizeFirestoreId(ownerUid, 'uid'),
+    ...(guardianUid?.trim() ? { guardianUid: sanitizeFirestoreId(guardianUid, 'uid') } : {}),
+    studentName: clampBoundedText(fee.studentName, 120, 'Student'),
+    className: clampBoundedText(fee.className, 64, ''),
+    titleBn: clampBoundedText(fee.categoryBn || fee.categoryEn, 200, 'Tuition Fee'),
+    month: clampBoundedText(fee.month, 48, ''),
+    totalAmount: Math.min(1000000, Math.max(0, Math.trunc(Number(fee.totalAmount) || 0))),
+    paidAmount: Math.min(1000000, Math.max(0, Math.trunc(Number(fee.paidAmount) || 0))),
+    paidDate: clampBoundedText(fee.paidDate, 32, ''),
+    method: clampBoundedText(fee.method, 32, 'Unpaid'),
+    receiptNo: clampBoundedText(fee.receiptNo, 64, ''),
+    transactionRef: clampBoundedText(fee.transactionRef, 80, ''),
+  });
+}
+
+export type SchoolConfigRecordKind =
+  | 'school_setup'
+  | 'school_subject'
+  | 'subject_lock'
+  | 'teacher_permission'
+  | 'master_framework'
+  | 'daily_ops'
+  | 'holiday'
+  | 'promotion'
+  | 'official_doc';
+
+export function buildFirestoreSchoolConfigPayload(
+  recordKind: SchoolConfigRecordKind,
+  configId: string,
+  schoolId: string,
+  ownerUid: string,
+  payload: Record<string, unknown>
+) {
+  return stripUndefinedDeep({
+    configId: sanitizeFirestoreId(configId, 'CFG').slice(0, 96),
+    recordKind,
+    schoolId: sanitizeFirestoreId(schoolId || 'global', 'global').slice(0, 64),
+    ownerUid: sanitizeFirestoreId(ownerUid, 'uid'),
+    payload: stripUndefinedDeep(payload),
+  });
 }
 
 export function buildFirestoreNoticePayload(notice: NoticeItem, createdByUid: string) {
   const noticeId = sanitizeFirestoreId(notice.id, 'NTC').slice(0, 64);
+  const isSchoolScopedNotice =
+    Boolean(notice.schoolId?.trim()) && notice.noticeType !== 'central';
   const audience =
-    notice.audience === 'all' ||
     notice.audience === 'teachers' ||
     notice.audience === 'students' ||
     notice.audience === 'guardians'
       ? notice.audience
-      : 'school';
+      : isSchoolScopedNotice
+        ? 'school'
+        : 'all';
   const priority = notice.isEmergency ? 'urgent' : 'normal';
   const status = notice.status === 'Expired' || notice.status === 'Cancelled' ? 'archived' : 'published';
 
-  return {
+  return stripUndefinedDeep({
     noticeId,
     createdByUid: sanitizeFirestoreId(createdByUid, 'uid'),
     ...(notice.schoolId?.trim()
@@ -356,10 +1273,26 @@ export function buildFirestoreNoticePayload(notice: NoticeItem, createdByUid: st
       : {}),
     title: clampBoundedText(notice.titleBn || notice.titleEn, 200, 'Notice'),
     body: clampBoundedText(notice.bodyBn || notice.bodyEn, 2000, 'Details'),
+    titleBn: clampBoundedText(notice.titleBn, 200, 'Notice'),
+    titleEn: clampBoundedText(notice.titleEn, 200, 'Notice'),
+    bodyBn: clampBoundedText(notice.bodyBn, 2000, 'Details'),
+    bodyEn: clampBoundedText(notice.bodyEn, 2000, 'Details'),
+    category: clampBoundedText(notice.category, 32, 'general'),
     audience,
+    ...(notice.audienceGroup ? { audienceGroup: clampBoundedText(notice.audienceGroup, 32) } : {}),
+    ...(Array.isArray(notice.targetClassNames)
+      ? { targetClasses: notice.targetClassNames.slice(0, 20).map((c) => clampBoundedText(c, 48)) }
+      : {}),
+    date: clampBoundedText(notice.date, 32, new Date().toISOString().slice(0, 10)),
+    author: clampBoundedText(notice.author, 120, 'Admin'),
+    ...(notice.authorRole ? { authorRole: clampBoundedText(notice.authorRole, 32) } : {}),
+    isEmergency: Boolean(notice.isEmergency),
+    ...(notice.validityLabel ? { validityLabel: clampBoundedText(notice.validityLabel, 80) } : {}),
+    ...(notice.status ? { noticeStatus: clampBoundedText(notice.status, 32) } : {}),
+    allowImageDownload: Boolean(notice.allowImageDownload ?? true),
     priority,
     status,
-  };
+  });
 }
 
 export function buildFirestoreApplicationPayload(
@@ -379,7 +1312,7 @@ export function buildFirestoreApplicationPayload(
             ? 'under_review'
             : 'pending';
 
-  return {
+  return stripUndefinedDeep({
     applicationId,
     applicantUid: sanitizeFirestoreId(applicantUid, 'uid'),
     requestedRole,
@@ -389,7 +1322,29 @@ export function buildFirestoreApplicationPayload(
     targetEntityId: sanitizeFirestoreId(app.targetEntityId || app.id, applicationId).slice(0, 64),
     status,
     details: clampBoundedText(app.details, 600, 'Submitted'),
-  };
+  });
+}
+
+export function buildFirestoreAppSettingsPayload(input: {
+  updatedByUid: string;
+  webAppUrl: string;
+  androidApkUrl: string;
+  githubRepoUrl?: string;
+  apiBaseUrl?: string;
+  systemSettings?: Record<string, unknown>;
+}) {
+  return stripUndefinedDeep({
+    updatedByUid: sanitizeFirestoreId(input.updatedByUid, 'uid'),
+    webAppUrl: clampBoundedText(input.webAppUrl, 500, ''),
+    androidApkUrl: clampBoundedText(input.androidApkUrl, 500, ''),
+    ...(input.githubRepoUrl !== undefined
+      ? { githubRepoUrl: clampBoundedText(input.githubRepoUrl, 500, '') }
+      : {}),
+    ...(input.apiBaseUrl !== undefined
+      ? { apiBaseUrl: clampBoundedText(input.apiBaseUrl, 500, '') }
+      : {}),
+    ...(input.systemSettings ? { systemSettings: stripUndefinedDeep(input.systemSettings) } : {}),
+  });
 }
 
 export function buildFirestoreActivityLogPayload(input: {
@@ -401,7 +1356,7 @@ export function buildFirestoreActivityLogPayload(input: {
   summary: string;
   schoolId?: string;
 }) {
-  return {
+  return stripUndefinedDeep({
     actorUid: sanitizeFirestoreId(input.actorUid, 'uid'),
     actorRole: input.actorRole,
     actionType: clampBoundedText(input.actionType, 80, 'UPDATE'),
@@ -411,7 +1366,7 @@ export function buildFirestoreActivityLogPayload(input: {
     ...(input.schoolId?.trim()
       ? { schoolId: sanitizeFirestoreId(input.schoolId, 'SCH').slice(0, 64) }
       : {}),
-  };
+  });
 }
 
 // === Free Spark Plan Firestore Media Vault & Validators ===

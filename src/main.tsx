@@ -10,6 +10,9 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
   );
 
   if (!isCapacitorNative) {
+    if ('caches' in window) {
+      void window.caches.delete('psms-image-cache').catch(() => {});
+    }
     let refreshing = false;
     navigator.serviceWorker.addEventListener('controllerchange', () => {
       if (refreshing) return;

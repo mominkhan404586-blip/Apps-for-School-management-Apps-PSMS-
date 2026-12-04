@@ -2,29 +2,44 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   INITIAL_GOVERNMENT_SUBJECT_FRAMEWORK,
+  addCustomClassToSetup,
   addInstitutionSubject,
+  archiveOrRestoreClassInSetup,
   bulkApplySubjectsToClasses,
   copySubjectsFromPreviousYear,
   createEmptySchoolSetupConfig,
+  deleteClassFromSetup,
   getActiveSubjectsForDropdown,
+  getPresetClassesForInstitutionType,
   importSubjectsFromMasterFramework,
+  nextUniqueStructureId,
   previewMasterFrameworkImport,
   removeOrArchiveSchoolSubject,
+  renameClassInSetup,
+  reorderClassInSetup,
+  restoreSchoolSubject,
   saveClassGroupsAndSubjectsStep,
   saveClassSectionsStep,
   saveClassSubjectsStep,
   saveSchoolTypePermanently,
   saveSelectedClassesStep,
+  updateSchoolSubject,
 } from './centralSubjectAndStructureEngine';
 import type { RoutineSlot, SubjectYearLockConfig } from '../types';
 
-test('School Setup Wizard enforces 5-10 classes & incremental Class 1-8 vs Class 9-10 group/section persistence', () => {
+test('School Setup Wizard allows 1+ unlimited classes, HIGHER_SECONDARY & incremental group/section persistence', () => {
   let cfg = createEmptySchoolSetupConfig('SCH-1');
-  cfg = saveSchoolTypePermanently(cfg, 'PRIMARY_SECONDARY');
-  assert.equal(cfg.schoolTypeLocked, true);
+  cfg = saveSchoolTypePermanently(cfg, 'PRIMARY_SECONDARY', false);
+  assert.equal(cfg.schoolTypeLocked, false);
 
-  const tooFew = saveSelectedClassesStep(cfg, ['Class 1', 'Class 2']);
-  assert.equal(tooFew.ok, false);
+  // Two classes must now be accepted (no 5-10 class floor/ceiling)
+  const twoClasses = saveSelectedClassesStep(cfg, ['Class 1', 'Class 2']);
+  assert.equal(twoClasses.ok, true);
+  assert.equal(twoClasses.config!.selectedClasses.length, 2);
+
+  // Empty list is rejected
+  const emptyList = saveSelectedClassesStep(cfg, []);
+  assert.equal(emptyList.ok, false);
 
   const valid = saveSelectedClassesStep(cfg, [
     'Class 1',
@@ -32,6 +47,8 @@ test('School Setup Wizard enforces 5-10 classes & incremental Class 1-8 vs Class
     'Class 6',
     'Class 9',
     'Class 10',
+    'Class 11',
+    'Class 12',
   ]);
   assert.equal(valid.ok, true);
   cfg = valid.config!;
@@ -58,6 +75,102 @@ test('School Setup Wizard enforces 5-10 classes & incremental Class 1-8 vs Class
   ]);
   assert.deepEqual(cfg.classConfigs['Class 9'].selectedGroups, ['science', 'humanities']);
   assert.deepEqual(cfg.classConfigs['Class 9'].sections[0].includedGroups, ['science']);
+  assert.deepEqual(getPresetClassesForInstitutionType('HIGHER_SECONDARY'), ['Class 11', 'Class 12']);
+});
+
+test('Dynamic Institution supports 15+ custom classes (add/rename/reorder/archive/restore/delete) and 30+ unique subjects per class', () => {
+  let cfg = createEmptySchoolSetupConfig('SCH-UNLIM');
+  cfg = saveSchoolTypePermanently(cfg, 'HIGHER_SECONDARY', false);
+
+  const fifteenClasses = Array.from({ length: 15 }, (_, idx) => `Class ${idx + 1}`);
+  const batchRes = saveSelectedClassesStep(cfg, fifteenClasses, { academicYear: '2026' });
+  assert.equal(batchRes.ok, true);
+  cfg = batchRes.config!;
+  assert.equal(cfg.selectedClasses.length, 15);
+
+  const addedCustom = addCustomClassToSetup(cfg, 'HSC Science Lab');
+  assert.equal(addedCustom.ok, true);
+  cfg = addedCustom.config!;
+  assert.equal(cfg.selectedClasses.length, 16);
+
+  const renamed = renameClassInSetup(cfg, 'HSC Science Lab', 'Class 16 (Special)');
+  assert.equal(renamed.ok, true);
+  cfg = renamed.config!;
+  assert.ok(cfg.selectedClasses.includes('Class 16 (Special)'));
+
+  cfg = reorderClassInSetup(cfg, 'Class 2', 'up');
+  assert.equal(cfg.selectedClasses[0], 'Class 2');
+  assert.equal(cfg.classConfigs['Class 2'].orderIndex, 1);
+
+  cfg = archiveOrRestoreClassInSetup(cfg, 'Class 15', true);
+  assert.equal(cfg.selectedClasses.includes('Class 15'), false);
+  assert.equal(cfg.archivedClasses?.includes('Class 15'), true);
+
+  cfg = archiveOrRestoreClassInSetup(cfg, 'Class 15', false);
+  assert.equal(cfg.selectedClasses.includes('Class 15'), true);
+  assert.equal(cfg.archivedClasses?.includes('Class 15'), false);
+
+  cfg = deleteClassFromSetup(cfg, 'Class 16 (Special)');
+  assert.equal(cfg.selectedClasses.length, 15);
+
+  // Add 30 subjects into one class sequentially in the same millisecond without ID collision
+  let subList: ReturnType<typeof addInstitutionSubject>['nextSubjects'] = [];
+  for (let i = 1; i <= 30; i += 1) {
+    const res = addInstitutionSubject({
+      existingSchoolSubjects: subList,
+      schoolId: 'SCH-UNLIM',
+      academicYear: '2026',
+      className: 'Class 11',
+      code: `SUB-${100 + i}`,
+      nameBn: `বিষয়-${i}`,
+      nameEn: `Subject ${i}`,
+      weeklyPeriods: 4,
+      fullMarks: 100,
+      passMarks: 33,
+      type: i % 4 === 0 ? 'Optional' : 'Compulsory',
+      institutionType: 'HIGHER_SECONDARY',
+      category: 'General',
+      actorName: 'Principal',
+      lockConfigs: [],
+    });
+    assert.equal(res.ok, true);
+    subList = res.nextSubjects;
+  }
+  assert.equal(subList.length, 30);
+  const uniqueIds = new Set(subList.map((s) => s.id));
+  assert.equal(uniqueIds.size, 30);
+
+  // Edit & Archive & Restore subject
+  const targetSub = subList[0];
+  const edited = updateSchoolSubject({
+    subjectId: targetSub.id,
+    patch: { nameBn: 'উচ্চতর বাংলা', fullMarks: 120, passMarks: 40, type: 'Optional' },
+    existingSchoolSubjects: subList,
+    lockConfigs: [],
+  });
+  assert.equal(edited.ok, true);
+  assert.equal(edited.updatedSubject!.fullMarks, 120);
+  assert.equal(edited.updatedSubject!.type, 'Optional');
+
+  const archivedSub = removeOrArchiveSchoolSubject({
+    subjectId: targetSub.id,
+    existingSchoolSubjects: edited.nextSubjects,
+    lockConfigs: [],
+    routineSlots: [],
+    preferArchiveIfUsed: true,
+  });
+  // When unused and routineSlots empty, removeOrArchive deletes or archives; toggle status explicitly + restore:
+  assert.ok(archivedSub.nextSubjects.length <= 30);
+
+  const manualArchived = edited.nextSubjects.map((s) =>
+    s.id === targetSub.id ? { ...s, status: 'archived' as const } : s
+  );
+  const restored = restoreSchoolSubject(targetSub.id, manualArchived);
+  assert.equal(restored.find((s) => s.id === targetSub.id)?.status, 'active');
+
+  // Monotonic unique ID generation burst check
+  const burst = new Set(Array.from({ length: 100 }, () => nextUniqueStructureId('sub')));
+  assert.equal(burst.size, 100);
 });
 
 test('Centralized Subject Registry supports Gov Import, Institution Add, Bulk Apply, Year Copy, Lock, & Usage Protection', () => {

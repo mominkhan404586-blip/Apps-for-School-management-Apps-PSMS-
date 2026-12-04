@@ -49,6 +49,7 @@ import {
 } from '../utils/attendanceExportAndStickers';
 import { buildAbsentStudentsSmsPayload } from '../utils/bulkSmsEngine';
 import { resolveApiUrl } from '../utils/deploymentConfig';
+import { authorizedApiFetch, hasVerifiedFirebaseAuthSession } from '../utils/apiAuthClient';
 import { AVATARS } from '../data/mockData';
 import { QrStickerPrintModal } from './QrStickerPrintModal';
 
@@ -641,13 +642,25 @@ export const AutoIdAttendanceScanner: React.FC<AutoIdAttendanceScannerProps> = (
         dateIso: todayIso,
         lang,
       });
-      const resp = await fetch(resolveApiUrl('/api/sms/send-bulk'), {
+      const hasFirebaseSession = await hasVerifiedFirebaseAuthSession();
+      if (!hasFirebaseSession) {
+        onNotifyAllAbsentGuardians(stats.absentStudents, schoolId, todayIso);
+        setAbsentNotifiedDone(true);
+        setSmsAbsentFeedback(
+          b(
+            `${recipients.length} জন অনুপস্থিত শিক্ষার্থীর অভিভাবককে পোর্টাল বিজ্ঞপ্তি ও প্রিভিউ SMS তালিকা প্রস্তুত করা হয়েছে।`,
+            `Prepared absence alert for ${recipients.length} guardian(s) in portal notifications.`,
+            lang
+          )
+        );
+        return;
+      }
+      const resp = await authorizedApiFetch('/api/sms/send-bulk', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           schoolId,
           category: 'absence_alert',
-          sentByRole: 'teacher',
           sentByName: school?.headTeacher ?? 'Class Teacher',
           message: defaultMessage,
           targetsSummary: `${stats.absentStudents.length} Absent Student Guardians (${todayIso})`,

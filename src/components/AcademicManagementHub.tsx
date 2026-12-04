@@ -111,8 +111,12 @@ interface AcademicManagementHubProps {
   onAddCalendarEvent: (ev: Omit<AcademicCalendarEvent, 'id'>) => void;
   classSections: ClassSectionRoomConfig[];
   onAddClassSection: (cfg: Omit<ClassSectionRoomConfig, 'id'>) => void;
+  onUpdateClassSection?: (id: string, patch: Partial<ClassSectionRoomConfig>) => void;
+  onDeleteClassSection?: (id: string) => void;
   subjects: AcademicSubjectConfig[];
   onAddSubject: (sub: Omit<AcademicSubjectConfig, 'id'>) => void;
+  onUpdateSubject?: (id: string, patch: Partial<AcademicSubjectConfig>) => void;
+  onDeleteSubject?: (id: string) => void;
   teacherAssignments: TeacherSubjectAssignment[];
   onSaveTeacherAssignment: (item: Omit<TeacherSubjectAssignment, 'id' | 'assignedDate'>) => void;
   onReplaceAssignedTeacher: (assignmentId: string, newTeacherId: string) => void;
@@ -275,8 +279,12 @@ export const AcademicManagementHub: React.FC<AcademicManagementHubProps> = ({
   onAddCalendarEvent,
   classSections,
   onAddClassSection,
+  onUpdateClassSection,
+  onDeleteClassSection,
   subjects,
   onAddSubject,
+  onUpdateSubject,
+  onDeleteSubject,
   teacherAssignments,
   onSaveTeacherAssignment,
   onReplaceAssignedTeacher,
@@ -415,13 +423,48 @@ export const AcademicManagementHub: React.FC<AcademicManagementHubProps> = ({
   // Question Paper Preview selection
   const [selectedPaperIds, setSelectedPaperIds] = useState<string[]>(questionBank.map((q) => q.id));
 
-  // Class & Subject Draft
+  // Class & Subject Draft (Dynamic & Unlimited)
   const [newClassName, setNewClassName] = useState('Class 6');
   const [newSectionName, setNewSectionName] = useState('ক (A)');
   const [newRoomNo, setNewRoomNo] = useState('301');
-  const [newSubCode, setNewSubCode] = useState('NCTB-108');
+  const [newClassCapacity, setNewClassCapacity] = useState(45);
+  const [newClassGroup, setNewClassGroup] = useState('');
+  const [editingClassId, setEditingClassId] = useState<string | null>(null);
+  const [editClassDraft, setEditClassDraft] = useState<{
+    className: string;
+    section: string;
+    roomNo: string;
+    capacity: number;
+  }>({ className: '', section: '', roomNo: '', capacity: 45 });
+
+  const [newSubCode, setNewSubCode] = useState('SUB-101');
   const [newSubNameBn, setNewSubNameBn] = useState('');
   const [newSubNameEn, setNewSubNameEn] = useState('');
+  const [newSubClassRange, setNewSubClassRange] = useState('Class 1 – Class 10');
+  const [newSubFullMarks, setNewSubFullMarks] = useState(100);
+  const [newSubPassMarks, setNewSubPassMarks] = useState(33);
+  const [newSubPeriods, setNewSubPeriods] = useState(4);
+  const [newSubType, setNewSubType] = useState<AcademicSubjectConfig['type']>('Compulsory');
+  const [editingSubId, setEditingSubId] = useState<string | null>(null);
+  const [editSubDraft, setEditSubDraft] = useState<{
+    code: string;
+    nameBn: string;
+    nameEn: string;
+    classRange: string;
+    fullMarks: number;
+    passMarks: number;
+    weeklyPeriods: number;
+    type: AcademicSubjectConfig['type'];
+  }>({
+    code: '',
+    nameBn: '',
+    nameEn: '',
+    classRange: '',
+    fullMarks: 100,
+    passMarks: 33,
+    weeklyPeriods: 4,
+    type: 'Compulsory',
+  });
 
   const currentYear = academicYears.find((y) => y.isCurrent) ?? academicYears[0];
   const cwStats = useMemo(() => computeClassworkStats(classworks), [classworks]);
@@ -1114,36 +1157,76 @@ export const AcademicManagementHub: React.FC<AcademicManagementHubProps> = ({
             </div>
           )}
 
-          {/* 4. Class & Section Management */}
+          {/* 4. Class & Section Management (Unlimited Dynamic Classes) */}
           {activeModule === 'class_management' && (
             <div className="space-y-5 text-xs">
               {!readOnlyOversight && (
                 <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-wrap items-end gap-3">
                   <div>
-                    <label className="block font-semibold mb-1">{b('শ্রেণি', 'Class', lang)}</label>
-                    <input value={newClassName} onChange={(e) => setNewClassName(e.target.value)} className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+                    <label className="block font-semibold mb-1">{b('শ্রেণির নাম', 'Class Name', lang)}</label>
+                    <input
+                      value={newClassName}
+                      onChange={(e) => setNewClassName(e.target.value)}
+                      placeholder="Class 11 / Alim / Nursery"
+                      className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                    />
                   </div>
                   <div>
-                    <label className="block font-semibold mb-1">{b('শাখা / গ্রুপ', 'Section / Group', lang)}</label>
-                    <input value={newSectionName} onChange={(e) => setNewSectionName(e.target.value)} className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+                    <label className="block font-semibold mb-1">{b('শাখা', 'Section', lang)}</label>
+                    <input
+                      value={newSectionName}
+                      onChange={(e) => setNewSectionName(e.target.value)}
+                      className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold mb-1">{b('গ্রুপ (ঐচ্ছিক)', 'Stream/Group', lang)}</label>
+                    <input
+                      value={newClassGroup}
+                      onChange={(e) => setNewClassGroup(e.target.value)}
+                      placeholder="Science / Humanities"
+                      className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                    />
                   </div>
                   <div>
                     <label className="block font-semibold mb-1">{b('রুম নং', 'Room No', lang)}</label>
-                    <input value={newRoomNo} onChange={(e) => setNewRoomNo(e.target.value)} className="h-9 w-24 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+                    <input
+                      value={newRoomNo}
+                      onChange={(e) => setNewRoomNo(e.target.value)}
+                      className="h-9 w-24 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold mb-1">{b('আসন', 'Capacity', lang)}</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={500}
+                      value={newClassCapacity}
+                      onChange={(e) => setNewClassCapacity(Math.max(1, Number(e.target.value)))}
+                      className="h-9 w-20 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                    />
                   </div>
                   <button
                     type="button"
-                    onClick={() =>
+                    onClick={() => {
+                      if (!newClassName.trim()) return;
                       onAddClassSection({
-                        className: newClassName,
-                        section: newSectionName,
-                        roomNo: newRoomNo,
-                        capacity: 45,
+                        schoolId: school.id,
+                        className: newClassName.trim(),
+                        section: newSectionName.trim() || 'ক (A)',
+                        groupName: newClassGroup.trim() || undefined,
+                        roomNo: newRoomNo.trim() || '101',
+                        capacity: newClassCapacity,
                         enrolledCount: 0,
                         classTeacherId: teachers[0]?.id ?? 'tch-1',
                         classTeacherName: teachers[0]?.nameBn ?? school.headTeacher,
-                      })
-                    }
+                        institutionType: school.schoolType !== 'OTHER' ? school.schoolType : undefined,
+                        academicYear: currentYear?.yearLabel ?? school.academicYear ?? '2026',
+                        orderIndex: classSections.length,
+                        status: 'active',
+                      });
+                    }}
                     className="h-9 px-4 rounded-lg bg-blue-700 text-white font-semibold cursor-pointer"
                   >
                     + {b('শ্রেণি/শাখা যোগ করুন', 'Add Class & Section', lang)}
@@ -1152,33 +1235,141 @@ export const AcademicManagementHub: React.FC<AcademicManagementHubProps> = ({
               )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                {classSections.map((cs) => (
-                  <div key={cs.id} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm font-bold text-slate-900 dark:text-white">{cs.className} · {cs.section}</span>
-                      <span className="font-mono text-blue-700 dark:text-blue-400 font-semibold">Room {cs.roomNo}</span>
+                {classSections.map((cs) => {
+                  const isEditing = editingClassId === cs.id;
+                  return (
+                    <div key={cs.id} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-2.5">
+                      {isEditing ? (
+                        <div className="space-y-2">
+                          <div className="grid grid-cols-2 gap-2">
+                            <input
+                              value={editClassDraft.className}
+                              onChange={(e) => setEditClassDraft((p) => ({ ...p, className: e.target.value }))}
+                              className="h-8 px-2 rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                            />
+                            <input
+                              value={editClassDraft.section}
+                              onChange={(e) => setEditClassDraft((p) => ({ ...p, section: e.target.value }))}
+                              className="h-8 px-2 rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                            />
+                            <input
+                              value={editClassDraft.roomNo}
+                              onChange={(e) => setEditClassDraft((p) => ({ ...p, roomNo: e.target.value }))}
+                              className="h-8 px-2 rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                            />
+                            <input
+                              type="number"
+                              min={1}
+                              value={editClassDraft.capacity}
+                              onChange={(e) => setEditClassDraft((p) => ({ ...p, capacity: Math.max(1, Number(e.target.value)) }))}
+                              className="h-8 px-2 rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                            />
+                          </div>
+                          <div className="flex gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onUpdateClassSection?.(cs.id, editClassDraft);
+                                setEditingClassId(null);
+                              }}
+                              className="px-2.5 py-1 rounded bg-emerald-600 text-white font-semibold cursor-pointer"
+                            >
+                              {b('সেভ', 'Save', lang)}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingClassId(null)}
+                              className="px-2.5 py-1 rounded bg-slate-200 dark:bg-slate-700 font-semibold cursor-pointer"
+                            >
+                              {b('বাতিল', 'Cancel', lang)}
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-sm font-bold text-slate-900 dark:text-white">
+                              {cs.className} · {cs.section}
+                              {cs.groupName ? ` (${cs.groupName})` : ''}
+                            </span>
+                            <span className="font-mono text-blue-700 dark:text-blue-400 font-semibold">
+                              Room {cs.roomNo}
+                            </span>
+                          </div>
+                          <div className="text-slate-500">
+                            {b('শ্রেণি শিক্ষক:', 'Class Teacher:', lang)} {cs.classTeacherName}
+                            {cs.status === 'archived' && (
+                              <span className="ml-2 text-amber-600 font-semibold">[Archived]</span>
+                            )}
+                          </div>
+                          <ProgressMeter
+                            label={b('শিক্ষার্থী ধারণক্ষমতা', 'Capacity', lang)}
+                            value={cs.enrolledCount}
+                            max={cs.capacity}
+                            detailText={`${cs.enrolledCount}/${cs.capacity}`}
+                          />
+                          {!readOnlyOversight && (onUpdateClassSection || onDeleteClassSection) && (
+                            <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-100 dark:border-slate-800">
+                              {onUpdateClassSection && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingClassId(cs.id);
+                                      setEditClassDraft({
+                                        className: cs.className,
+                                        section: cs.section,
+                                        roomNo: cs.roomNo,
+                                        capacity: cs.capacity,
+                                      });
+                                    }}
+                                    className="px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 font-semibold cursor-pointer"
+                                  >
+                                    {b('এডিট', 'Edit', lang)}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onUpdateClassSection(cs.id, {
+                                        status: cs.status === 'archived' ? 'active' : 'archived',
+                                      })
+                                    }
+                                    className="px-2 py-0.5 rounded bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 font-semibold cursor-pointer"
+                                  >
+                                    {cs.status === 'archived'
+                                      ? b('পুনরুদ্ধার', 'Restore', lang)
+                                      : b('আর্কাইভ', 'Archive', lang)}
+                                  </button>
+                                </>
+                              )}
+                              {onDeleteClassSection && (
+                                <button
+                                  type="button"
+                                  onClick={() => onDeleteClassSection(cs.id)}
+                                  className="px-2 py-0.5 rounded bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-300 font-semibold cursor-pointer ml-auto"
+                                >
+                                  {b('মুছুন', 'Delete', lang)}
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </>
+                      )}
                     </div>
-                    <div className="text-slate-500">{b('শ্রেণি শিক্ষক:', 'Class Teacher:', lang)} {cs.classTeacherName}</div>
-                    <ProgressMeter
-                      label={b('শিক্ষার্থী ধারণক্ষমতা', 'Capacity', lang)}
-                      value={cs.enrolledCount}
-                      max={cs.capacity}
-                      detailText={`${cs.enrolledCount}/${cs.capacity}`}
-                    />
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}
 
-          {/* 5. Subject Management */}
+          {/* 5. Subject Management (Unlimited Subjects & Full Attributes) */}
           {activeModule === 'subject_management' && (
             <div className="space-y-5 text-xs">
               {!readOnlyOversight && (
                 <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-wrap items-end gap-3">
                   <div>
                     <label className="block font-semibold mb-1">Code</label>
-                    <input value={newSubCode} onChange={(e) => setNewSubCode(e.target.value)} className="h-9 w-28 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono" />
+                    <input value={newSubCode} onChange={(e) => setNewSubCode(e.target.value)} className="h-9 w-24 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono" />
                   </div>
                   <div>
                     <label className="block font-semibold mb-1">{b('বিষয়ের নাম (বাংলা)', 'Subject (BN)', lang)}</label>
@@ -1188,19 +1379,54 @@ export const AcademicManagementHub: React.FC<AcademicManagementHubProps> = ({
                     <label className="block font-semibold mb-1">{b('নাম (ইংরেজি)', 'Subject (EN)', lang)}</label>
                     <input value={newSubNameEn} onChange={(e) => setNewSubNameEn(e.target.value)} placeholder={b('বিষয়ের নাম (ইংরেজি)', 'Subject name (EN)', lang)} className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
                   </div>
+                  <div>
+                    <label className="block font-semibold mb-1">{b('শ্রেণি / পরিসর', 'Class / Range', lang)}</label>
+                    <input value={newSubClassRange} onChange={(e) => setNewSubClassRange(e.target.value)} placeholder="Class 9 / All" className="h-9 w-36 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+                  </div>
+                  <div>
+                    <label className="block font-semibold mb-1">{b('ধরন', 'Type', lang)}</label>
+                    <select
+                      value={newSubType}
+                      onChange={(e) => setNewSubType(e.target.value as AcademicSubjectConfig['type'])}
+                      className="h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                    >
+                      <option value="Compulsory">Compulsory</option>
+                      <option value="Elective">Elective</option>
+                      <option value="Optional">Optional</option>
+                      <option value="Co-Curricular">Co-Curricular</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold mb-1">{b('পূর্ণমান', 'Full', lang)}</label>
+                    <input type="number" min={1} max={1000} value={newSubFullMarks} onChange={(e) => setNewSubFullMarks(Math.max(1, Number(e.target.value)))} className="h-9 w-20 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+                  </div>
+                  <div>
+                    <label className="block font-semibold mb-1">{b('পাশ', 'Pass', lang)}</label>
+                    <input type="number" min={0} max={1000} value={newSubPassMarks} onChange={(e) => setNewSubPassMarks(Math.max(0, Number(e.target.value)))} className="h-9 w-16 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+                  </div>
+                  <div>
+                    <label className="block font-semibold mb-1">{b('পিরিয়ড', 'Periods', lang)}</label>
+                    <input type="number" min={0} max={40} value={newSubPeriods} onChange={(e) => setNewSubPeriods(Math.max(0, Number(e.target.value)))} className="h-9 w-16 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+                  </div>
                   <button
                     type="button"
                     onClick={() => {
                       if (!newSubNameBn.trim()) return;
                       onAddSubject({
-                        code: newSubCode,
+                        schoolId: school.id,
+                        code: newSubCode.trim() || `SUB-${subjects.length + 1}`,
                         nameBn: newSubNameBn.trim(),
                         nameEn: newSubNameEn.trim() || newSubNameBn.trim(),
-                        classRange: 'Class 1 – Class 5',
-                        weeklyPeriods: 3,
-                        fullMarks: 100,
-                        passMarks: 33,
-                        type: 'Co-Curricular',
+                        classRange: newSubClassRange.trim() || 'Class 1 – Class 10',
+                        className: newSubClassRange.trim() || undefined,
+                        weeklyPeriods: newSubPeriods,
+                        fullMarks: newSubFullMarks,
+                        passMarks: newSubPassMarks,
+                        type: newSubType,
+                        isOptional: newSubType === 'Optional',
+                        institutionType: school.schoolType !== 'OTHER' ? school.schoolType : undefined,
+                        academicYear: currentYear?.yearLabel ?? school.academicYear ?? '2026',
+                        status: 'active',
                       });
                       setNewSubNameBn('');
                       setNewSubNameEn('');
@@ -1212,27 +1438,141 @@ export const AcademicManagementHub: React.FC<AcademicManagementHubProps> = ({
                 </div>
               )}
 
-              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 text-slate-500">
                       <th className="py-3 px-4 font-semibold">Code</th>
                       <th className="py-3 px-3 font-semibold">{b('বিষয়', 'Subject', lang)}</th>
                       <th className="py-3 px-3 font-semibold">{b('শ্রেণি সীমা', 'Class Range', lang)}</th>
+                      <th className="py-3 px-3 font-semibold">{b('ধরন', 'Type', lang)}</th>
                       <th className="py-3 px-3 font-semibold text-right">{b('পূর্ণমান / পাশ', 'Full / Pass', lang)}</th>
                       <th className="py-3 px-4 font-semibold text-right">{b('সাপ্তাহিক পিরিয়ড', 'Weekly Periods', lang)}</th>
+                      {!readOnlyOversight && (onUpdateSubject || onDeleteSubject) && (
+                        <th className="py-3 px-4 font-semibold text-right">{b('অ্যাকশন', 'Actions', lang)}</th>
+                      )}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {subjects.map((s) => (
-                      <tr key={s.id}>
-                        <td className="py-3 px-4 font-mono font-semibold text-blue-700 dark:text-blue-400">{s.code}</td>
-                        <td className="py-3 px-3 font-bold">{b(s.nameBn, s.nameEn, lang)}</td>
-                        <td className="py-3 px-3">{s.classRange}</td>
-                        <td className="py-3 px-3 text-right tabular-nums">{s.fullMarks} / {s.passMarks}</td>
-                        <td className="py-3 px-4 text-right tabular-nums font-semibold">{s.weeklyPeriods}</td>
-                      </tr>
-                    ))}
+                    {subjects.map((s) => {
+                      const isEditing = editingSubId === s.id;
+                      return (
+                        <tr key={s.id} className={s.status === 'archived' ? 'opacity-60' : ''}>
+                          <td className="py-2.5 px-4 font-mono font-semibold text-blue-700 dark:text-blue-400">
+                            {isEditing ? (
+                              <input value={editSubDraft.code} onChange={(e) => setEditSubDraft((p) => ({ ...p, code: e.target.value }))} className="w-24 h-8 px-2 rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+                            ) : s.code}
+                          </td>
+                          <td className="py-2.5 px-3 font-bold">
+                            {isEditing ? (
+                              <div className="flex flex-col gap-1">
+                                <input value={editSubDraft.nameBn} onChange={(e) => setEditSubDraft((p) => ({ ...p, nameBn: e.target.value }))} className="h-8 px-2 rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+                                <input value={editSubDraft.nameEn} onChange={(e) => setEditSubDraft((p) => ({ ...p, nameEn: e.target.value }))} className="h-8 px-2 rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+                              </div>
+                            ) : b(s.nameBn, s.nameEn, lang)}
+                          </td>
+                          <td className="py-2.5 px-3">
+                            {isEditing ? (
+                              <input value={editSubDraft.classRange} onChange={(e) => setEditSubDraft((p) => ({ ...p, classRange: e.target.value }))} className="w-32 h-8 px-2 rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+                            ) : s.classRange}
+                          </td>
+                          <td className="py-2.5 px-3">
+                            {isEditing ? (
+                              <select value={editSubDraft.type} onChange={(e) => setEditSubDraft((p) => ({ ...p, type: e.target.value as AcademicSubjectConfig['type'] }))} className="h-8 px-2 rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+                                <option value="Compulsory">Compulsory</option>
+                                <option value="Elective">Elective</option>
+                                <option value="Optional">Optional</option>
+                                <option value="Co-Curricular">Co-Curricular</option>
+                              </select>
+                            ) : s.type}
+                          </td>
+                          <td className="py-2.5 px-3 text-right tabular-nums">
+                            {isEditing ? (
+                              <div className="inline-flex gap-1">
+                                <input type="number" value={editSubDraft.fullMarks} onChange={(e) => setEditSubDraft((p) => ({ ...p, fullMarks: Math.max(1, Number(e.target.value)) }))} className="w-16 h-8 px-1.5 rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+                                <input type="number" value={editSubDraft.passMarks} onChange={(e) => setEditSubDraft((p) => ({ ...p, passMarks: Math.max(0, Number(e.target.value)) }))} className="w-14 h-8 px-1.5 rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+                              </div>
+                            ) : `${s.fullMarks} / ${s.passMarks}`}
+                          </td>
+                          <td className="py-2.5 px-4 text-right tabular-nums font-semibold">
+                            {isEditing ? (
+                              <input type="number" value={editSubDraft.weeklyPeriods} onChange={(e) => setEditSubDraft((p) => ({ ...p, weeklyPeriods: Math.max(0, Number(e.target.value)) }))} className="w-14 h-8 px-1.5 rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+                            ) : s.weeklyPeriods}
+                          </td>
+                          {!readOnlyOversight && (onUpdateSubject || onDeleteSubject) && (
+                            <td className="py-2.5 px-4 text-right whitespace-nowrap space-x-2">
+                              {isEditing ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onUpdateSubject?.(s.id, editSubDraft);
+                                      setEditingSubId(null);
+                                    }}
+                                    className="px-2 py-1 rounded bg-emerald-600 text-white font-semibold cursor-pointer"
+                                  >
+                                    {b('সেভ', 'Save', lang)}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingSubId(null)}
+                                    className="px-2 py-1 rounded bg-slate-200 dark:bg-slate-700 font-semibold cursor-pointer"
+                                  >
+                                    {b('বাতিল', 'Cancel', lang)}
+                                  </button>
+                                </>
+                              ) : (
+                                <>
+                                  {onUpdateSubject && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setEditingSubId(s.id);
+                                          setEditSubDraft({
+                                            code: s.code,
+                                            nameBn: s.nameBn,
+                                            nameEn: s.nameEn,
+                                            classRange: s.classRange,
+                                            fullMarks: s.fullMarks,
+                                            passMarks: s.passMarks,
+                                            weeklyPeriods: s.weeklyPeriods,
+                                            type: s.type,
+                                          });
+                                        }}
+                                        className="text-blue-600 hover:underline font-semibold cursor-pointer"
+                                      >
+                                        {b('এডিট', 'Edit', lang)}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          onUpdateSubject(s.id, {
+                                            status: s.status === 'archived' ? 'active' : 'archived',
+                                          })
+                                        }
+                                        className="text-amber-600 hover:underline font-semibold cursor-pointer"
+                                      >
+                                        {s.status === 'archived' ? b('পুনরুদ্ধার', 'Restore', lang) : b('আর্কাইভ', 'Archive', lang)}
+                                      </button>
+                                    </>
+                                  )}
+                                  {onDeleteSubject && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onDeleteSubject(s.id)}
+                                      className="text-red-600 hover:underline font-semibold cursor-pointer"
+                                    >
+                                      {b('মুছুন', 'Delete', lang)}
+                                    </button>
+                                  )}
+                                </>
+                              )}
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

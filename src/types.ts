@@ -8,6 +8,7 @@ export type SchoolTypeCode =
   | 'PRIMARY'
   | 'SECONDARY'
   | 'PRIMARY_SECONDARY'
+  | 'HIGHER_SECONDARY'
   | 'OTHER';
 
 export type RecordStatus =
@@ -1025,9 +1026,15 @@ export interface AcademicCalendarEvent {
 
 export interface ClassSectionRoomConfig {
   id: string;
+  schoolId?: string;
   className: string;
   section: string;
   groupName?: string;
+  groups?: ClassStreamGroup[];
+  institutionType?: SchoolSetupType;
+  academicYear?: string;
+  orderIndex?: number;
+  status?: 'active' | 'archived';
   roomNo: string;
   capacity: number;
   enrolledCount: number;
@@ -1037,14 +1044,21 @@ export interface ClassSectionRoomConfig {
 
 export interface AcademicSubjectConfig {
   id: string;
+  schoolId?: string;
   code: string;
   nameBn: string;
   nameEn: string;
+  className?: string;
   classRange: string;
+  institutionType?: SchoolSetupType;
+  academicYear?: string;
+  category?: string;
+  isOptional?: boolean;
+  status?: 'active' | 'archived';
   weeklyPeriods: number;
   fullMarks: number;
   passMarks: number;
-  type: 'Compulsory' | 'Elective' | 'Co-Curricular';
+  type: 'Compulsory' | 'Elective' | 'Co-Curricular' | 'Optional';
 }
 
 export interface TeacherSubjectAssignment {
@@ -1650,6 +1664,7 @@ export type SchoolDailyTeachingStatus =
   | 'exam_running';
 
 export interface SchoolDailyOperationsState {
+  id?: string;
   schoolId: string;
   dateIso: string;
   isStarted: boolean;
@@ -1704,6 +1719,7 @@ export type SchoolSetupType =
   | 'PRIMARY'
   | 'SECONDARY'
   | 'PRIMARY_SECONDARY'
+  | 'HIGHER_SECONDARY'
   | 'KINDERGARTEN'
   | 'MADRASA';
 
@@ -1727,6 +1743,9 @@ export interface ClassSubjectDraftItem {
 
 export interface ClassStructureConfig {
   className: string;
+  orderIndex?: number;
+  academicYear?: string;
+  status?: 'active' | 'archived';
   subjects: ClassSubjectDraftItem[];
   subjectsSavedAt?: string;
   selectedGroups: ClassStreamGroup[];
@@ -1742,6 +1761,7 @@ export interface SchoolSetupConfig {
   schoolType: SchoolSetupType | null;
   schoolTypeLocked: boolean;
   selectedClasses: string[];
+  archivedClasses?: string[];
   classConfigs: Record<string, ClassStructureConfig>;
   updatedAt: string;
 }
@@ -1756,7 +1776,7 @@ export interface MasterSubjectFrameworkItem {
   weeklyPeriods: number;
   fullMarks: number;
   passMarks: number;
-  type: 'Compulsory' | 'Elective' | 'Co-Curricular';
+  type: 'Compulsory' | 'Elective' | 'Co-Curricular' | 'Optional';
   origin: 'government';
 }
 
@@ -1766,19 +1786,23 @@ export interface SchoolSubjectRecord {
   academicYear: string;
   className: string;
   groupName?: ClassStreamGroup;
+  institutionType?: SchoolSetupType;
+  category?: string;
+  notes?: string;
   code: string;
   nameBn: string;
   nameEn: string;
   weeklyPeriods: number;
   fullMarks: number;
   passMarks: number;
-  type: 'Compulsory' | 'Elective' | 'Co-Curricular';
+  type: 'Compulsory' | 'Elective' | 'Co-Curricular' | 'Optional';
   origin: 'government' | 'institution';
   sourceFrameworkId?: string;
   status: 'active' | 'archived';
   isLocked?: boolean;
   createdBy: string;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface TeacherSubjectPermissionConfig {
@@ -1791,6 +1815,7 @@ export interface TeacherSubjectPermissionConfig {
 }
 
 export interface SubjectYearLockConfig {
+  id?: string;
   schoolId: string;
   academicYear: string;
   yearLocked: boolean;

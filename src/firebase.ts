@@ -10,12 +10,14 @@ import {
   browserLocalPersistence,
   createUserWithEmailAndPassword,
   getAuth,
+  getRedirectResult,
   reauthenticateWithCredential,
   sendEmailVerification,
   sendPasswordResetEmail,
   setPersistence,
   signInWithEmailAndPassword,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   updatePassword,
   updateProfile,
@@ -119,6 +121,18 @@ export const rtdb = getDatabase(app, configuredRtdbUrl);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+export function isNativeCapacitorEnvironment(): boolean {
+  if (typeof window === 'undefined') return false;
+  const win = window as unknown as {
+    Capacitor?: { isNativePlatform?: () => boolean };
+  };
+  return Boolean(
+    win.Capacitor?.isNativePlatform?.() ||
+      window.location.protocol === 'capacitor:' ||
+      window.location.protocol === 'ionic:'
+  );
+}
 
 const envRecord = (
   import.meta as unknown as { env?: Record<string, string | undefined> }
@@ -232,9 +246,75 @@ export interface FirestoreUserProfile {
   isActive?: boolean;
 }
 
-export async function signInWithFirebaseGoogle(): Promise<User> {
-  const result = await signInWithPopup(auth, googleProvider);
-  return result.user;
+export async function signInWithFirebaseGoogle(): Promise<User | null> {
+  if (isNativeCapacitorEnvironment()) {
+    await signInWithRedirect(auth, googleProvider);
+    return null;
+  }
+  try {
+    const result = await signInWithPopup(auth, googleProvider);
+    return result.user;
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: string }).code ?? '')
+        : '';
+    if (
+      code === 'auth/popup-blocked' ||
+      code === 'auth/operation-not-supported-in-this-environment'
+    ) {
+      await signInWithRedirect(auth, googleProvider);
+      return null;
+    }
+    throw err;
+  }
+}
+
+export async function checkFirebaseRedirectResult(): Promise<User | null> {
+  try {
+    const result = await getRedirectResult(auth);
+    return result?.user ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function provisionFirebaseAuthAccount(
+  email: string,
+  password: string,
+  displayName?: string
+): Promise<{ ok: boolean; uid?: string; errorCode?: string; errorMessage?: string }> {
+  const cleanEmail = email.trim();
+  if (!cleanEmail || !password || password.length < 6) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_INPUT',
+      errorMessage: 'Valid email and at least 6-character password required.',
+    };
+  }
+  try {
+    const secondaryApp =
+      getApps().find((candidate) => candidate.name === 'psms-provisioner') ||
+      initializeApp(firebaseConfig, 'psms-provisioner');
+    const secondaryAuth = getAuth(secondaryApp);
+    const cred = await createUserWithEmailAndPassword(secondaryAuth, cleanEmail, password);
+    if (displayName?.trim()) {
+      await updateProfile(cred.user, {
+        displayName: displayName.trim().slice(0, 120),
+      }).catch(() => {});
+    }
+    await sendEmailVerification(cred.user).catch(() => {});
+    const createdUid = cred.user.uid;
+    await signOut(secondaryAuth).catch(() => {});
+    return { ok: true, uid: createdUid };
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: string }).code ?? '')
+        : 'PROVISION_FAILED';
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, errorCode: code, errorMessage: msg };
+  }
 }
 
 export async function signInWithFirebaseEmail(email: string, password: string): Promise<User> {

@@ -13,6 +13,27 @@ import {
   authenticateTeacherAccount,
 } from './authGuard';
 import { authenticateRegisteredParent } from './parentLinkingEngine';
+import {
+  checkLoginThrottle,
+  clearLoginThrottle,
+  hashPortalSecret,
+  isDefaultFactoryPortalPassword,
+  isSaltedPortalSecretHash,
+  recordFailedLoginAttempt,
+  verifyPortalSecret,
+  type LoginThrottleStatus,
+} from './portalCrypto';
+
+export {
+  checkLoginThrottle,
+  clearLoginThrottle,
+  hashPortalSecret,
+  isDefaultFactoryPortalPassword,
+  isSaltedPortalSecretHash,
+  recordFailedLoginAttempt,
+  verifyPortalSecret,
+  type LoginThrottleStatus,
+};
 
 export type UnifiedLoginOutcome =
   | {
@@ -93,7 +114,7 @@ export function resolveUnifiedPortalLogin(
     const overrideKey = buildPasswordOverrideKey('school_admin', matchedSchoolRecord.id);
     const customPass = overrides[overrideKey];
     if (customPass) {
-      if (rawPass === customPass) {
+      if (verifyPortalSecret(rawPass, customPass)) {
         if (
           matchedSchoolRecord.status === 'deactivated' ||
           matchedSchoolRecord.status === 'archived' ||
@@ -169,7 +190,7 @@ export function resolveUnifiedPortalLogin(
           errorEn: `${matchedTeacherRecord.nameEn} is currently ${matchedTeacherRecord.status}.`,
         };
       }
-      if (rawPass === customPass) {
+      if (verifyPortalSecret(rawPass, customPass)) {
         return {
           kind: 'portal_authenticated',
           role: 'teacher',
@@ -268,7 +289,7 @@ export function resolveUnifiedPortalLogin(
     const primaryMobile = guardianLinked[0].guardianMobile;
     const guardianOverride = overrides[buildPasswordOverrideKey('guardian', primaryMobile)];
     if (guardianOverride) {
-      if (rawPass === guardianOverride) {
+      if (verifyPortalSecret(rawPass, guardianOverride)) {
         return {
           kind: 'portal_authenticated',
           role: 'guardian',

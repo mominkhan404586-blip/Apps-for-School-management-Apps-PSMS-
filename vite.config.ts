@@ -20,6 +20,7 @@ export default defineConfig(() => {
           'official-app-icon.png',
           'favicon.ico',
           'favicon.png',
+          'favicon-48x48.png',
           'favicon-32x32.png',
           'apple-touch-icon.png',
           'pwa-192x192.png',
@@ -41,19 +42,19 @@ export default defineConfig(() => {
           categories: ['education', 'productivity'],
           icons: [
             {
-              src: `${basePath}pwa-192x192.png`,
+              src: `${basePath}pwa-192x192.png?v=20261204`,
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: `${basePath}pwa-512x512.png`,
+              src: `${basePath}pwa-512x512.png?v=20261204`,
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: `${basePath}pwa-maskable-512x512.png`,
+              src: `${basePath}pwa-maskable-512x512.png?v=20261204`,
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
@@ -87,10 +88,25 @@ export default defineConfig(() => {
               },
             },
             {
+              urlPattern: ({url}) =>
+                /\/(?:favicon[^/]*|apple-touch-icon\.png|official-app-icon\.png|pwa-[^/]+\.png|manifest\.webmanifest)$/i.test(
+                  url.pathname
+                ),
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'psms-site-icons-v2',
+                networkTimeoutSeconds: 3,
+                expiration: {
+                  maxEntries: 20,
+                  maxAgeSeconds: 60 * 60 * 24,
+                },
+              },
+            },
+            {
               urlPattern: ({request}) => request.destination === 'image',
               handler: 'CacheFirst',
               options: {
-                cacheName: 'psms-image-cache',
+                cacheName: 'psms-image-cache-v2',
                 expiration: {
                   maxEntries: 100,
                   maxAgeSeconds: 60 * 60 * 24 * 30,
@@ -137,6 +153,32 @@ export default defineConfig(() => {
     resolve: {
       alias: {
         '@': path.resolve(import.meta.dirname ?? process.cwd(), '.'),
+      },
+    },
+    build: {
+      chunkSizeWarningLimit: 1200,
+      rollupOptions: {
+        output: {
+          manualChunks(id: string): string | undefined {
+            if (!id.includes('node_modules')) return undefined;
+            if (id.includes('/react/') || id.includes('/react-dom/') || id.includes('/scheduler/')) {
+              return 'vendor-react';
+            }
+            if (id.includes('/firebase/') || id.includes('/@firebase/')) {
+              return 'vendor-firebase';
+            }
+            if (id.includes('/recharts/') || id.includes('/d3-') || id.includes('/victory-vendor/')) {
+              return 'vendor-charts';
+            }
+            if (id.includes('/qrcode/') || id.includes('/jsqr/')) {
+              return 'vendor-qr';
+            }
+            if (id.includes('/lucide-react/')) {
+              return 'vendor-ui';
+            }
+            return undefined;
+          },
+        },
       },
     },
     server: {

@@ -4126,7 +4126,7 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
                     <input
                       type="number"
                       min={1}
-                      max={10}
+                      max={12}
                       value={fwClassMin}
                       onChange={(e) => setFwClassMin(Number(e.target.value))}
                       className="w-1/2 h-9 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
@@ -4134,7 +4134,7 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
                     <input
                       type="number"
                       min={1}
-                      max={10}
+                      max={12}
                       value={fwClassMax}
                       onChange={(e) => setFwClassMax(Number(e.target.value))}
                       className="w-1/2 h-9 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
@@ -4160,7 +4160,7 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
                   onClick={() => {
                     if (!fwCode.trim() || !fwNameBn.trim()) return;
                     const minC = Math.max(1, Math.min(fwClassMin, fwClassMax));
-                    const maxC = Math.min(10, Math.max(fwClassMin, fwClassMax));
+                    const maxC = Math.min(12, Math.max(fwClassMin, fwClassMax));
                     const classes: string[] = [];
                     for (let c = minC; c <= maxC; c++) classes.push(`Class ${c}`);
                     const newItem: MasterSubjectFrameworkItem = {

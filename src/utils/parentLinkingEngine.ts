@@ -9,6 +9,7 @@ import {
   checkUsernameAndUniqueIdUniqueness,
   getSuggestedAvatarsByGender,
 } from './userAccountProfileEngine';
+import { hashPortalSecret, verifyPortalSecret } from './portalCrypto';
 
 export interface RegisterParentInput {
   name: string;
@@ -88,7 +89,7 @@ export function registerParentAccount(input: RegisterParentInput): RegisterParen
     mobile,
     gender: input.gender,
     photoUrl: input.photoUrl || defaultAvatar,
-    password,
+    password: hashPortalSecret(password),
     linkedChildIds: [],
     verificationStatus: 'pending',
     createdAt: new Date().toISOString().slice(0, 10),
@@ -281,7 +282,7 @@ export function authenticateRegisteredParent(
       passwordOverrides[`guardian:${matchedParent.id.toLowerCase()}`] ||
       passwordOverrides[`guardian:${matchedParent.mobile.toLowerCase()}`];
     const expectedPass = customPass || matchedParent.password;
-    if (pass !== expectedPass) {
+    if (!verifyPortalSecret(pass, expectedPass)) {
       return {
         ok: false,
         linkedStudentIds: [],

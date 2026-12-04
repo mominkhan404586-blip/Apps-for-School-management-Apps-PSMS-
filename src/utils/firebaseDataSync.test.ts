@@ -4,18 +4,27 @@ import {
   buildCascadeDeletePlan,
   buildFirestoreActivityLogPayload,
   buildFirestoreAttendancePayload,
+  buildFirestoreClassPayload,
   buildFirestoreExamPayload,
+  buildFirestoreInstitutionClassPayload,
+  buildFirestoreInstitutionPayload,
+  buildFirestoreInstitutionSubjectPayload,
+  buildFirestoreInstitutionYearPayload,
   buildFirestoreMediaAssetPayload,
   buildFirestoreResultPayload,
   buildFirestoreSchoolPayload,
   buildFirestoreStudentPayload,
+  buildFirestoreSubjectPayload,
   buildFirestoreTeacherPayload,
   buildStorageObjectPath,
   evaluateAppCheckConfig,
   isAccountLoginBlocked,
   MAX_SPARK_INLINE_BYTES,
+  mergeDomainArraysById,
   resolveApprovalTransition,
   sanitizeFirestoreId,
+  stripUndefinedDeep,
+  toFirestoreSlugId,
   validateStorageUploadCandidate,
 } from './firebaseDataSync';
 
@@ -259,4 +268,180 @@ test('buildCascadeDeletePlan includes Firestore, RTDB, and Spark media scopes wi
   assert.ok(schoolPlan.firestoreDocPaths.includes('schools/sch-101'));
   assert.ok(schoolPlan.rtdbPaths.includes('schools/sch-101'));
   assert.ok(schoolPlan.mediaAssetScopes.includes('sch-101'));
+});
+
+test('stripUndefinedDeep removes undefined keys/elements without altering valid false/0 values', () => {
+  const cleaned = stripUndefinedDeep({
+    id: 'cls-1',
+    count: 0,
+    active: false,
+    note: undefined,
+    nested: { label: 'Bangla', empty: undefined },
+    list: ['a', undefined, 'b'],
+  });
+  assert.equal('note' in cleaned, false);
+  assert.equal('empty' in cleaned.nested, false);
+  assert.equal(cleaned.count, 0);
+  assert.equal(cleaned.active, false);
+  assert.deepEqual(cleaned.list, ['a', 'b']);
+});
+
+test('mergeDomainArraysById performs non-destructive merge and respects deletedIds tombstones', () => {
+  const local = [
+    { id: '1', name: 'Local Name', extra: 'keep-me' },
+    { id: '2', name: 'Deleted Item' },
+  ];
+  const remote = [
+    { id: '1', name: '', extra: 'updated-extra', addedField: 'remote-val' },
+    { id: '2', name: 'Ghost Remote' },
+    { id: '3', name: 'New Remote' },
+  ];
+  const merged = mergeDomainArraysById(local, remote, new Set(['2']));
+  assert.equal(merged.length, 2);
+  const item1 = merged.find((x) => x.id === '1') as Record<string, unknown>;
+  assert.equal(item1.name, 'Local Name');
+  assert.equal(item1.extra, 'updated-extra');
+  assert.equal(item1.addedField, 'remote-val');
+  assert.equal(merged.some((x) => x.id === '2'), false);
+  assert.equal(merged.some((x) => x.id === '3'), true);
+});
+
+test('Scalable /institutions hierarchy builders & class/subject payloads support 15+ classes & Bengali names without collisions', () => {
+  const fifteen = Array.from({ length: 15 }, (_, i) => `Class ${i + 1}`);
+  const inst = buildFirestoreInstitutionPayload(
+    {
+      schoolId: 'SCH-HS',
+      schoolType: 'HIGHER_SECONDARY',
+      schoolTypeLocked: false,
+      selectedClasses: fifteen,
+      archivedClasses: ['Class 16'],
+      classConfigs: {},
+      updatedAt: '2026-12-04T00:00:00.000Z',
+    },
+    'uid-admin',
+    {
+      id: 'SCH-HS',
+      code: 'HS-01',
+      eiin: '123456',
+      nameBn: 'সরকারি কলেজ',
+      nameEn: 'Govt College',
+      schoolType: 'HIGHER_SECONDARY',
+      mobile: '01700000000',
+      email: 'hs@psms.bd',
+      cluster: 'C1',
+      division: 'Dhaka',
+      district: 'Dhaka',
+      upazila: 'Mirpur',
+      union: 'U1',
+      village: 'V1',
+      fullAddress: 'Mirpur, Dhaka',
+      addressSource: 'MANUAL',
+      headTeacher: 'Principal',
+      adminUsername: 'hsadmin',
+      studentCount: 500,
+      teacherCount: 25,
+      classRange: '1-15',
+      approvedClasses: fifteen,
+      academicYear: '2026',
+      status: 'approved',
+      registrationMethod: 'ONLINE',
+      documents: [],
+      verifiedDate: '2026-12-01',
+      attendanceRate: 96,
+    }
+  );
+  assert.equal(inst.institutionType, 'HIGHER_SECONDARY');
+  assert.equal(inst.activeClasses.length, 15);
+  assert.deepEqual(inst.archivedClasses, ['Class 16']);
+
+  const yr = buildFirestoreInstitutionYearPayload('SCH-HS', '২০২৬', 'uid-admin', {
+    schoolId: 'SCH-HS',
+    schoolType: 'HIGHER_SECONDARY',
+    schoolTypeLocked: false,
+    selectedClasses: fifteen,
+    classConfigs: {},
+    updatedAt: '2026-12-04T00:00:00.000Z',
+  });
+  assert.match(yr.yearId, /^[a-zA-Z0-9_-]+$/);
+  assert.equal(yr.classCount, 15);
+
+  // Distinct Bengali class names must not collide in slug IDs
+  const bnSlug1 = toFirestoreSlugId('ষষ্ঠ শ্রেণি', 'CLS');
+  const bnSlug2 = toFirestoreSlugId('সপ্তম শ্রেণি', 'CLS');
+  assert.notEqual(bnSlug1, bnSlug2);
+  assert.match(bnSlug1, /^[a-zA-Z0-9_-]+$/);
+
+  const clsRec = buildFirestoreInstitutionClassPayload('SCH-HS', '2026', 'ষষ্ঠ শ্রেণি', 'uid-admin', undefined, 3, 'active');
+  assert.equal(clsRec.classId, bnSlug1);
+  assert.equal(clsRec.orderIndex, 3);
+
+  const flatCls = buildFirestoreClassPayload(
+    {
+      id: 'cls-11',
+      schoolId: 'SCH-HS',
+      className: 'Class 11',
+      section: 'Science A',
+      roomNo: '301',
+      capacity: 60,
+      enrolledCount: 52,
+      classTeacherId: 'tch-1',
+      classTeacherName: 'Teacher One',
+      institutionType: 'HIGHER_SECONDARY',
+      orderIndex: 11,
+      status: 'active',
+      groups: ['science'],
+    },
+    'SCH-HS',
+    'uid-admin'
+  );
+  assert.equal(flatCls.institutionType, 'HIGHER_SECONDARY');
+  assert.equal(flatCls.orderIndex, 11);
+  assert.deepEqual(flatCls.groups, ['science']);
+
+  const instSub = buildFirestoreInstitutionSubjectPayload(
+    {
+      id: 'ssub-1',
+      schoolId: 'SCH-HS',
+      academicYear: '2026',
+      className: 'Class 11',
+      institutionType: 'HIGHER_SECONDARY',
+      code: 'PHY-101',
+      nameBn: 'পদার্থবিজ্ঞান ১ম পত্র',
+      nameEn: 'Physics 1st Paper',
+      weeklyPeriods: 5,
+      fullMarks: 100,
+      passMarks: 33,
+      type: 'Optional',
+      origin: 'institution',
+      status: 'active',
+      createdBy: 'Principal',
+      createdAt: '2026-12-04T00:00:00.000Z',
+    },
+    'uid-admin'
+  );
+  assert.equal(instSub.subjectType, 'Optional');
+  assert.equal(instSub.classId, 'Class_11');
+
+  const flatSub = buildFirestoreSubjectPayload(
+    {
+      id: 'sub-11',
+      schoolId: 'SCH-HS',
+      code: 'STAT-101',
+      nameBn: 'পরিসংখ্যান',
+      nameEn: 'Statistics',
+      classRange: 'Class 11',
+      className: 'Class 11',
+      type: 'Optional',
+      weeklyPeriods: 4,
+      fullMarks: 100,
+      passMarks: 33,
+      institutionType: 'HIGHER_SECONDARY',
+      academicYear: '2026',
+      status: 'active',
+    },
+    'SCH-HS',
+    'uid-admin'
+  );
+  assert.equal(flatSub.isOptional, true);
+  assert.equal(flatSub.institutionType, 'HIGHER_SECONDARY');
 });

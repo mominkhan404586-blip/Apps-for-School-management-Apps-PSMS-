@@ -92,6 +92,7 @@ import {
 import { uploadFileToStorage } from '../firebaseStorage';
 import { mapFirebaseAuthErrorMessage } from '../utils/authGuard';
 import { validateRealtimeUserAccountUpdate } from '../utils/realtimeDatabaseSync';
+import { authorizedApiFetch, hasVerifiedFirebaseAuthSession } from '../utils/apiAuthClient';
 
 export interface SettingsCenterViewProps {
   role: Role;
@@ -2655,11 +2656,21 @@ export const SettingsCenterView: React.FC<SettingsCenterViewProps> = ({
           }
           setSavingDeployment(true);
           try {
-            const res = await fetch(resolveApiUrl('/api/deployment'), {
+            const hasVerifiedAuth = await hasVerifiedFirebaseAuthSession();
+            if (!hasVerifiedAuth) {
+              setDeploymentError(
+                b(
+                  'নিরাপত্তার জন্য সার্ভারের ডিপ্লয়মেন্ট লিংক পরিবর্তন করতে যাচাইকৃত Super Central Admin (Gmail/Google) লগইন প্রয়োজন।',
+                  'Verified Super Central Admin Firebase sign-in is required to update shared deployment links.',
+                  lang
+                )
+              );
+              return;
+            }
+            const res = await authorizedApiFetch('/api/deployment', {
               method: 'PATCH',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
-                role,
                 actorName,
                 webAppUrl: checks[0].normalized,
                 androidApkUrl: checks[1].normalized,
