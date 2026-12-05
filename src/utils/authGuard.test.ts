@@ -222,7 +222,7 @@ test('buildCloudBackupPayload enforces safe bounds and omits JSON strings', () =
 });
 
 test('Super Central Admin requires Firebase Auth (mominkhan404586@gmail.com or Firestore admin doc) and legacy static password is removed', async () => {
-  const { CENTRAL_ADMIN_CREDENTIALS, INITIAL_ADMIN_ACCOUNTS } = await import('../data/mockData');
+  const { CENTRAL_ADMIN_CREDENTIALS, INITIAL_ADMIN_ACCOUNTS } = await import('../config/systemDefaults');
   const { isAuthorizedSuperAdminSession } = await import('./authGuard');
 
   // Legacy hardcoded password must NOT exist on CENTRAL_ADMIN_CREDENTIALS

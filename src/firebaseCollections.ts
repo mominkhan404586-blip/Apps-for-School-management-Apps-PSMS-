@@ -100,7 +100,7 @@ export interface FirestoreApplicationRecord {
   applicationId: string;
   applicantUid: string;
   requestedRole: Role;
-  applicationType: 'school' | 'teacher' | 'student' | 'academic' | 'tc';
+  applicationType: 'school' | 'teacher' | 'student' | 'guardian' | 'academic' | 'tc';
   schoolId: string;
   applicantName: string;
   targetEntityId: string;
@@ -945,6 +945,47 @@ export async function reviewApplicationAndUserInFirestore(input: {
     usedCloudFunction: false,
     message: `Firestore + RTDB direct update completed (${transition.nextUserStatus}).`,
   };
+}
+
+export async function syncEntityUserStatusInFirestore(input: {
+  collectionName: 'schools' | 'teachers' | 'parents';
+  entityId: string;
+  ownerUid?: string;
+  decision: ApprovalDecision;
+  role: Role;
+  schoolId?: string;
+  note?: string;
+  actorRole: Role;
+  applicationId?: string;
+}): Promise<{ ok: boolean; syncedUser: boolean; message: string }> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    return { ok: false, syncedUser: false, message: 'Verified Firebase Admin session required.' };
+  }
+  const cleanId = sanitizeFirestoreId(input.entityId, 'ENT');
+  let targetUid = input.ownerUid?.trim();
+  if (!targetUid) {
+    const snap = await getDoc(doc(db, input.collectionName, cleanId)).catch(() => null);
+    const data = snap?.exists() ? (snap.data() as Record<string, unknown>) : null;
+    if (typeof data?.ownerUid === 'string' && data.ownerUid.trim()) {
+      targetUid = data.ownerUid.trim();
+    } else if (typeof data?.createdByUid === 'string' && data.createdByUid.trim()) {
+      targetUid = data.createdByUid.trim();
+    }
+  }
+  if (!targetUid) {
+    return { ok: true, syncedUser: false, message: 'No ownerUid linked to entity.' };
+  }
+  const outcome = await reviewApplicationAndUserInFirestore({
+    targetUid,
+    applicationId: input.applicationId,
+    decision: input.decision,
+    role: input.role,
+    schoolId: input.schoolId,
+    note: input.note,
+    actorRole: input.actorRole,
+  });
+  return { ok: outcome.ok, syncedUser: true, message: outcome.message };
 }
 
 export async function removeRtdbEntityNode(path: string): Promise<void> {

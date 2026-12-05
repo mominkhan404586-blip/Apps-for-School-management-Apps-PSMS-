@@ -50,7 +50,7 @@ import {
 import { buildAbsentStudentsSmsPayload } from '../utils/bulkSmsEngine';
 import { resolveApiUrl } from '../utils/deploymentConfig';
 import { authorizedApiFetch, hasVerifiedFirebaseAuthSession } from '../utils/apiAuthClient';
-import { AVATARS } from '../data/mockData';
+import { AVATARS } from '../config/systemDefaults';
 import { QrStickerPrintModal } from './QrStickerPrintModal';
 
 const maskMobile = (raw?: string): string => {

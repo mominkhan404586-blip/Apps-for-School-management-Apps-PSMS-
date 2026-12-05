@@ -49,6 +49,8 @@ export const AVATARS = {
   centralAdmin: '/src/assets/images/avatar_central_admin_1794948103951.jpg',
   headTeacher: '/src/assets/images/avatar_head_teacher_1794948103808.jpg',
   studentRahim: '/src/assets/images/avatar_student_rahim_1794948104743.jpg',
+  neutralUser:
+    "data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 80 80'%3E%3Crect width='80' height='80' rx='40' fill='%23E2E8F0'/%3E%3Ccircle cx='40' cy='31' r='14' fill='%2394A3B8'/%3E%3Cpath d='M16 68c0-13.255 10.745-22 24-22s24 8.745 24 22' fill='%2394A3B8'/%3E%3C/svg%3E",
 };
 
 export interface RecommendedCoverPreset {

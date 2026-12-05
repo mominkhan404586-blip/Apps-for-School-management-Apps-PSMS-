@@ -5,7 +5,7 @@ import { BadgeCheck, Check, Copy, Download, Printer, QrCode, ShieldCheck } from 
 import type { Language, SchoolRecord, StudentRecord } from '../types';
 import { b } from '../i18n/translations';
 import { buildStudentQrPayload } from '../utils/studentQrGenerator';
-import { AVATARS } from '../data/mockData';
+import { AVATARS } from '../config/systemDefaults';
 
 interface StudentQrIdCardPanelProps {
   lang: Language;

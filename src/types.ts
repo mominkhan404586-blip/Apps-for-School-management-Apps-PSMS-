@@ -246,11 +246,12 @@ export interface SchoolRecord {
   loginPassword?: string;
   headTeacherPhotoUrl?: string;
   uniqueIdCode?: string;
+  ownerUid?: string;
 }
 
 export interface ApprovalRequest {
   id: string;
-  type: 'school' | 'teacher' | 'student' | 'academic' | 'tc';
+  type: 'school' | 'teacher' | 'student' | 'guardian' | 'academic' | 'tc';
   verificationCategory?: VerificationCategoryId;
   typeLabelBn: string;
   typeLabelEn: string;
@@ -590,6 +591,7 @@ export interface TeacherRecord {
   partBCompleted?: boolean;
   username?: string;
   uniqueIdCode?: string;
+  ownerUid?: string;
 }
 
 export interface TeacherSchoolPermissions {
@@ -1594,7 +1596,7 @@ export interface ExamRoutineRecord {
 
 // === User Account Identity, Parent Linking, Operations, School Wizard, Subject Registry & Promotion ===
 
-export type ProfileVerificationStatus = 'verified' | 'pending' | 'reverification_required';
+export type ProfileVerificationStatus = 'verified' | 'pending' | 'reverification_required' | 'suspended';
 
 export interface UserProfileRecord {
   entityId: string;
@@ -1627,6 +1629,7 @@ export interface ParentAccountRecord {
   verificationStatus: ProfileVerificationStatus;
   createdAt: string;
   updatedAt?: string;
+  ownerUid?: string;
 }
 
 export interface StudentYearSnapshot {

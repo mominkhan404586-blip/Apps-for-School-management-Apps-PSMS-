@@ -24,8 +24,9 @@ export interface ParentRegistrationModalProps {
   onRegistered: (
     parent: ParentAccountRecord,
     updatedStudents: StudentRecord[],
-    autoLogin?: boolean
-  ) => void;
+    autoLogin?: boolean,
+    rawPassword?: string
+  ) => Promise<{ ok: boolean; error?: string } | void> | { ok: boolean; error?: string } | void;
 }
 
 export const ParentRegistrationModal: React.FC<ParentRegistrationModalProps> = ({
@@ -49,20 +50,48 @@ export const ParentRegistrationModal: React.FC<ParentRegistrationModalProps> = (
   const [initialSchoolQuery, setInitialSchoolQuery] = useState('');
   const [initialStudentQuery, setInitialStudentQuery] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [registeredParent, setRegisteredParent] = useState<ParentAccountRecord | null>(null);
 
   const avatarPreview = useMemo(() => getSuggestedAvatarsByGender(gender)[0]?.dataUrl, [gender]);
 
   if (!open) return null;
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const resetAndClose = () => {
+    setRegisteredParent(null);
+    setName('');
+    setUsername('');
+    setUniqueIdCode('');
+    setMobile('');
+    setEmail('');
+    setPassword('');
+    setInitialSchoolQuery('');
+    setInitialStudentQuery('');
+    setErrorMsg('');
+    setSubmitting(false);
+    onClose();
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      setErrorMsg(
+        b(
+          'অ্যাকাউন্ট ভেরিফিকেশন ও লগইনের জন্য সঠিক ইমেইল ঠিকানা দেওয়া আবশ্যক।',
+          'A valid email address is required for Firebase Auth verification and login.',
+          lang
+        )
+      );
+      return;
+    }
     const res = registerParentAccount({
       name,
       username,
       uniqueIdCode,
       mobile,
-      email: email.trim() || undefined,
+      email: cleanEmail,
       gender,
       password,
       photoUrl: avatarPreview,
@@ -80,8 +109,24 @@ export const ParentRegistrationModal: React.FC<ParentRegistrationModalProps> = (
       return;
     }
 
-    onRegistered(res.parent, res.updatedStudents ?? students, true);
-    onClose();
+    setSubmitting(true);
+    try {
+      const outcome = await onRegistered(res.parent, res.updatedStudents ?? students, false, password);
+      if (outcome && outcome.ok === false) {
+        setErrorMsg(
+          outcome.error ||
+            b(
+              'নিবন্ধন ডাটাবেজে সংরক্ষণ করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।',
+              'Failed to save Parent registration to database.',
+              lang
+            )
+        );
+        return;
+      }
+      setRegisteredParent(res.parent);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -108,7 +153,7 @@ export const ParentRegistrationModal: React.FC<ParentRegistrationModalProps> = (
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={resetAndClose}
             aria-label={b('বন্ধ করুন', 'Close', lang)}
             className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 cursor-pointer"
           >
@@ -116,7 +161,35 @@ export const ParentRegistrationModal: React.FC<ParentRegistrationModalProps> = (
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-5 space-y-3.5 text-xs">
+        {registeredParent ? (
+          <div className="p-5 space-y-4 text-xs">
+            <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-2">
+              <div className="text-sm font-bold text-emerald-800 dark:text-emerald-300">
+                {b('Parent অ্যাকাউন্ট নিবন্ধন জমা ও ডাটাবেজে সংরক্ষিত হয়েছে!', 'Parent Account Submitted & Saved!', lang)}
+              </div>
+              <div className="font-mono font-bold text-slate-900 dark:text-white">
+                {registeredParent.uniqueIdCode} · {registeredParent.email}
+              </div>
+              <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                {b(
+                  'আপনার ইমেইলে ভেরিফিকেশন লিংক পাঠানো হয়েছে। ইমেইল যাচাই এবং অ্যাডমিনের অনুমোদনের পর আপনি লগইন করে সন্তানের ড্যাশবোর্ডে প্রবেশ করতে পারবেন।',
+                  'A verification email has been sent. Once your email is verified and an Admin approves your account, you can sign in to the Parent portal.',
+                  lang
+                )}
+              </p>
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={resetAndClose}
+                className="px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold cursor-pointer"
+              >
+                {b('ঠিক আছে', 'Done', lang)}
+              </button>
+            </div>
+          </div>
+        ) : (
+        <form onSubmit={(e) => void handleSubmit(e)} className="p-5 space-y-3.5 text-xs">
           <div className="flex items-center gap-3 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800">
             <img
               src={avatarPreview}
@@ -212,11 +285,14 @@ export const ParentRegistrationModal: React.FC<ParentRegistrationModalProps> = (
           </div>
 
           <div>
-            <label className="block font-semibold mb-1">{b('ইমেইল (ঐচ্ছিক)', 'Email (Optional)', lang)}</label>
+            <label className="block font-semibold mb-1">{b('ইমেইল (ভেরিফিকেশনের জন্য আবশ্যক) *', 'Email (Required for Verification) *', lang)}</label>
             <input
               type="email"
+              required
+              data-testid="parent-reg-email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
+              placeholder="parent@example.com"
               className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
             />
           </div>
@@ -253,21 +329,26 @@ export const ParentRegistrationModal: React.FC<ParentRegistrationModalProps> = (
           <div className="flex justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
             <button
               type="button"
-              onClick={onClose}
-              className="px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 font-semibold cursor-pointer"
+              disabled={submitting}
+              onClick={resetAndClose}
+              className="px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 font-semibold cursor-pointer disabled:opacity-50"
             >
               {b('বাতিল', 'Cancel', lang)}
             </button>
             <button
               type="submit"
+              disabled={submitting}
               data-testid="parent-reg-submit-btn"
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold cursor-pointer disabled:opacity-60"
             >
               <UserPlus className="w-4 h-4" />
-              {b('Parent অ্যাকাউন্ট তৈরি করুন', 'Create Parent Account', lang)}
+              {submitting
+                ? b('সংরক্ষণ হচ্ছে...', 'Saving...', lang)
+                : b('Parent অ্যাকাউন্ট তৈরি করুন', 'Create Parent Account', lang)}
             </button>
           </div>
         </form>
+        )}
       </div>
     </div>
   );

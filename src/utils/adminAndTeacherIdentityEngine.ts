@@ -272,7 +272,24 @@ export function authenticateSchoolAccount(
     };
   }
 
-  if (matched.status === 'deactivated' || matched.status === 'archived' || matched.status === 'rejected') {
+  if (
+    matched.status === 'pending' ||
+    matched.status === 'under_review' ||
+    matched.status === 'revision_requested'
+  ) {
+    return {
+      ok: false,
+      errorBn: `${matched.nameBn} অ্যাকাউন্টটি এখনো অ্যাডমিনের অনুমোদনের অপেক্ষায় রয়েছে।`,
+      errorEn: `${matched.nameEn} is pending admin approval and cannot sign in yet.`,
+    };
+  }
+
+  if (
+    matched.status === 'suspended' ||
+    matched.status === 'deactivated' ||
+    matched.status === 'archived' ||
+    matched.status === 'rejected'
+  ) {
     return {
       ok: false,
       errorBn: `${matched.nameBn} বর্তমানে ${matched.status} অবস্থায় রয়েছে — লগইন অনুমোদিত নয়।`,

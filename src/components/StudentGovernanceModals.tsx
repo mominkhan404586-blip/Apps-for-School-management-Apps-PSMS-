@@ -16,7 +16,7 @@ import type {
   StudentImportantFieldKey,
   StudentRecord,
 } from '../types';
-import { ALL_CLASSES } from '../data/mockData';
+import { ALL_CLASSES } from '../config/systemDefaults';
 import {
   IMPORTANT_FIELD_LABELS,
   type StudentEditPatch,

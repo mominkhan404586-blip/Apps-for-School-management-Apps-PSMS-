@@ -80,6 +80,7 @@ import type {
   NotificationPreferences,
   OfficialDocumentRecord,
   OfficialDocumentTemplate,
+  ParentAccountRecord,
   PermissionKey,
   PromotionReleaseHistoryEntry,
   QuestionBankItem,
@@ -110,7 +111,7 @@ import type {
   TeacherSubjectAssignment,
   TeacherSubjectPermissionConfig,
 } from '../types';
-import { AVATARS, CENTRAL_ADMIN_CREDENTIALS } from '../data/mockData';
+import { AVATARS, CENTRAL_ADMIN_CREDENTIALS } from '../config/systemDefaults';
 import {
   getSchoolTypeConfig,
   SCHOOL_TYPE_OPTIONS,
@@ -238,7 +239,16 @@ interface CentralAdminViewsProps {
   teacherRequests: TeacherChangeRequest[];
   routineSlots: RoutineSlot[];
   navKey?: number;
-  onRegisterTeacher: (teacher: TeacherRecord) => void;
+  onRegisterTeacher: (
+    teacher: TeacherRecord,
+    password?: string
+  ) => Promise<{ ok: boolean; error?: string } | void> | { ok: boolean; error?: string } | void;
+  registeredParents?: ParentAccountRecord[];
+  onUpdateParentStatus?: (
+    parentId: string,
+    status: 'verified' | 'pending' | 'suspended',
+    reason: string
+  ) => void;
   onEditTeacherInfo: (teacherId: string, patch: TeacherEditPatch) => void;
   onTeacherWorkflowAction: (teacherId: string, payload: TeacherWorkflowActionPayload) => void;
   onUpdateTeacherStatus: (teacherId: string, status: TeacherStatus, reason: string) => void;
@@ -408,6 +418,8 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
   routineSlots,
   navKey = 0,
   onRegisterTeacher,
+  registeredParents = [],
+  onUpdateParentStatus,
   onEditTeacherInfo,
   onTeacherWorkflowAction,
   onUpdateTeacherStatus,
@@ -2922,6 +2934,117 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
           </div>
         </div>
 
+        {/* Registered Parent Accounts Approval & Status Management */}
+        {onUpdateParentStatus && (
+          <div
+            data-testid="central-parent-approval-panel"
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden"
+          >
+            <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-bold text-sm text-slate-900 dark:text-white">
+                <Users className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                <span>
+                  {b(
+                    'অভিভাবক (Parent) অ্যাকাউন্ট যাচাই ও অনুমোদন',
+                    'Parent Account Verification & Approval',
+                    lang
+                  )}
+                </span>
+              </div>
+              <span className="text-xs font-semibold tabular-nums text-amber-700 dark:text-amber-400">
+                {registeredParents.filter((p) => p.verificationStatus === 'pending').length}{' '}
+                {b('অপেক্ষমাণ', 'Pending', lang)}
+              </span>
+            </div>
+            <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+              {registeredParents.length === 0 ? (
+                <div className="p-6 text-center text-slate-500">
+                  {b('কোনো নিবন্ধিত অভিভাবক অ্যাকাউন্ট নেই।', 'No registered parent accounts yet.', lang)}
+                </div>
+              ) : (
+                registeredParents.map((par) => (
+                  <div
+                    key={par.id}
+                    className="p-4 flex flex-wrap items-center justify-between gap-3"
+                  >
+                    <div>
+                      <div className="font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                        <span>{par.name}</span>
+                        <span className="font-mono text-[11px] text-slate-500">
+                          ({par.uniqueIdCode} · @{par.username})
+                        </span>
+                      </div>
+                      <div className="text-slate-500 mt-0.5">
+                        {par.mobile}
+                        {par.email ? ` · ${par.email}` : ''} ·{' '}
+                        {b(
+                          `যুক্ত সন্তান: ${par.linkedChildIds.length} জন`,
+                          `Linked children: ${par.linkedChildIds.length}`,
+                          lang
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className={`px-2 py-0.5 rounded border font-semibold ${
+                          par.verificationStatus === 'verified'
+                            ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800'
+                            : par.verificationStatus === 'suspended'
+                              ? 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-400 border-rose-200 dark:border-rose-800'
+                              : 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-400 border-amber-200 dark:border-amber-800'
+                        }`}
+                      >
+                        {par.verificationStatus}
+                      </span>
+                      {par.verificationStatus !== 'verified' && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onOpenConfirm({
+                              title: b('অভিভাবক অ্যাকাউন্ট অনুমোদন', 'Approve Parent Account', lang),
+                              message: b(
+                                `${par.name}-এর Parent অ্যাকাউন্টটি সক্রিয় করতে চান?`,
+                                `Approve and activate ${par.name}'s Parent account?`,
+                                lang
+                              ),
+                              confirmLabel: b('অনুমোদন দিন', 'Approve', lang),
+                              onConfirm: (reason) => onUpdateParentStatus(par.id, 'verified', reason),
+                            })
+                          }
+                          className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold cursor-pointer"
+                        >
+                          {b('অনুমোদন করুন', 'Approve', lang)}
+                        </button>
+                      )}
+                      {par.verificationStatus === 'verified' && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onOpenConfirm({
+                              title: b('অভিভাবক অ্যাকাউন্ট স্থগিত', 'Suspend Parent Account', lang),
+                              message: b(
+                                `${par.name}-এর Parent লগইন স্থগিত করার কারণ লিখুন:`,
+                                `Enter reason to suspend ${par.name}'s Parent account:`,
+                                lang
+                              ),
+                              confirmLabel: b('স্থগিত করুন', 'Suspend', lang),
+                              requireReason: true,
+                              onConfirm: (reason) => onUpdateParentStatus(par.id, 'suspended', reason),
+                            })
+                          }
+                          className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold cursor-pointer"
+                        >
+                          {b('স্থগিত করুন', 'Suspend', lang)}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+
         {/* Contact Admin Inbox (Direct Messages to Main Admin) */}
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
           <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
@@ -3514,6 +3637,7 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
     const canApproveReqType = (type: ApprovalRequest['type']) => {
       if (type === 'school') return can('school:approve');
       if (type === 'teacher') return can('teacher:approve');
+      if (type === 'guardian') return can('verification:verify') || can('student:approve');
       return can('student:approve');
     };
 
@@ -3559,6 +3683,7 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
                 { id: 'all', label: b('সব', 'All', lang) },
                 { id: 'school', label: b('বিদ্যালয়', 'School', lang) },
                 { id: 'teacher', label: b('শিক্ষক', 'Teacher', lang) },
+                { id: 'guardian', label: b('অভিভাবক', 'Parent', lang) },
                 { id: 'student', label: b('শিক্ষার্থী', 'Student', lang) },
                 { id: 'tc', label: 'TC' },
               ].map((f) => (

@@ -1,7 +1,7 @@
 import React from 'react';
 import { Building2, Camera, Crop, MapPin, ShieldCheck, Users } from 'lucide-react';
 import type { Language, SchoolRecord } from '../types';
-import { RECOMMENDED_SCHOOL_COVERS } from '../data/mockData';
+import { RECOMMENDED_SCHOOL_COVERS } from '../config/systemDefaults';
 import { b } from '../i18n/translations';
 
 export interface SchoolCoverBannerProps {

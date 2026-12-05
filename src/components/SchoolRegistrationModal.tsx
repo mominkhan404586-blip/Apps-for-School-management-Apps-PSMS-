@@ -24,7 +24,7 @@ import {
   validateAddressHierarchy,
 } from '../utils/schoolConfigAndAddress';
 import { generateStandardSchoolId } from '../utils/adminAndTeacherIdentityEngine';
-import { RECOMMENDED_SCHOOL_COVERS } from '../data/mockData';
+import { RECOMMENDED_SCHOOL_COVERS } from '../config/systemDefaults';
 import { b, tr } from '../i18n/translations';
 
 interface SchoolRegistrationModalProps {
@@ -34,7 +34,9 @@ interface SchoolRegistrationModalProps {
   locationDb: BdLocationDatabase;
   existingSchools?: SchoolRecord[];
   onClose: () => void;
-  onRegisterSchool: (school: SchoolRecord) => void;
+  onRegisterSchool: (
+    school: SchoolRecord
+  ) => Promise<{ ok: boolean; error?: string } | void> | { ok: boolean; error?: string } | void;
 }
 
 export const SchoolRegistrationModal: React.FC<SchoolRegistrationModalProps> = ({
@@ -55,7 +57,8 @@ export const SchoolRegistrationModal: React.FC<SchoolRegistrationModalProps> = (
   const [cluster, setCluster] = useState('');
   const [headTeacher, setHeadTeacher] = useState('');
   const [headTeacherMobile, setHeadTeacherMobile] = useState('');
-  const [schoolPassword, setSchoolPassword] = useState('school@123');
+  const [schoolPassword, setSchoolPassword] = useState('');
+  const [submitting, setSubmitting] = useState(false);
 
   // School Type Configuration
   const [schoolType, setSchoolType] = useState<SchoolTypeCode>('PRIMARY');
@@ -136,13 +139,36 @@ export const SchoolRegistrationModal: React.FC<SchoolRegistrationModalProps> = (
     setError('');
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!nameBn.trim() || !code.trim() || !headTeacher.trim() || !mobile.trim()) {
       setError(
         b(
           'বিদ্যালয়ের নাম, রেজিস্ট্রেশন কোড, মোবাইল এবং প্রধান শিক্ষকের নাম আবশ্যক।',
           'School name, registration code, mobile, and head teacher name are required.',
+          lang
+        )
+      );
+      return;
+    }
+
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      setError(
+        b(
+          'বিদ্যালয় অ্যাডমিনের সঠিক ইমেইল ঠিকানা দেওয়া আবশ্যক।',
+          'A valid official email address is required for verification and login.',
+          lang
+        )
+      );
+      return;
+    }
+
+    if (!schoolPassword.trim() || schoolPassword.trim().length < 6) {
+      setError(
+        b(
+          'কমপক্ষে ৬ অক্ষরের লগইন পাসওয়ার্ড দিন।',
+          'Please set a login password of at least 6 characters.',
           lang
         )
       );
@@ -204,7 +230,7 @@ export const SchoolRegistrationModal: React.FC<SchoolRegistrationModalProps> = (
       code: cleanCode,
       eiin: eiin.trim() || 'PENDING-EIIN',
       coverImageUrl: RECOMMENDED_SCHOOL_COVERS[0].url,
-      loginPassword: schoolPassword.trim() || 'school@123',
+      loginPassword: schoolPassword.trim(),
       nameBn: nameBn.trim(),
       nameEn: nameEn.trim() || nameBn.trim(),
       schoolType: effectiveType,
@@ -213,7 +239,7 @@ export const SchoolRegistrationModal: React.FC<SchoolRegistrationModalProps> = (
       educationLevel: classRangeStr,
       establishedYear: '2026',
       mobile: mobile.trim(),
-      email: email.trim() || `${cleanCode.toLowerCase()}@edu.bd`,
+      email: cleanEmail,
       cluster: cluster.trim() || 'সাধারণ ক্লাস্টার',
       division: addressSource === 'MANUAL' ? manualDivision.trim() : divObj?.nameBn ?? '',
       district: addressSource === 'MANUAL' ? manualDistrict.trim() : distObj?.nameBn ?? '',
@@ -248,7 +274,7 @@ export const SchoolRegistrationModal: React.FC<SchoolRegistrationModalProps> = (
           id: `adm-${cleanCode}`,
           name: headTeacher.trim(),
           username: adminUser,
-          email: email.trim() || `${cleanCode.toLowerCase()}@edu.bd`,
+          email: cleanEmail,
           mobile: headTeacherMobile.trim() || mobile.trim(),
           roleType: 'Primary Admin',
           invitationStatus: 'Invited',
@@ -270,16 +296,34 @@ export const SchoolRegistrationModal: React.FC<SchoolRegistrationModalProps> = (
       ],
     };
 
-    onRegisterSchool(newSchool);
-    setNameBn('');
-    setNameEn('');
-    setCode('');
-    setEiin('');
-    setMobile('');
-    setEmail('');
-    setHeadTeacher('');
+    setSubmitting(true);
     setError('');
-    onClose();
+    try {
+      const outcome = await onRegisterSchool(newSchool);
+      if (outcome && outcome.ok === false) {
+        setError(
+          outcome.error ||
+            b(
+              'বিদ্যালয় নিবন্ধন ডাটাবেজে সংরক্ষণ করা যায়নি।',
+              'Failed to save school registration to database.',
+              lang
+            )
+        );
+        return;
+      }
+      setNameBn('');
+      setNameEn('');
+      setCode('');
+      setEiin('');
+      setMobile('');
+      setEmail('');
+      setSchoolPassword('');
+      setHeadTeacher('');
+      setError('');
+      onClose();
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -369,7 +413,7 @@ export const SchoolRegistrationModal: React.FC<SchoolRegistrationModalProps> = (
           </div>
         </div>
 
-        <form onSubmit={handleSubmit} className="flex flex-col flex-1 min-h-0 text-xs">
+        <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col flex-1 min-h-0 text-xs">
           <div className="overflow-y-auto flex-1 px-6 py-4 space-y-5">
             {/* Blue Strip Title + Info Bar */}
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200/70 dark:border-blue-800/50 overflow-hidden">
@@ -439,9 +483,11 @@ export const SchoolRegistrationModal: React.FC<SchoolRegistrationModalProps> = (
                 />
               </div>
               <div>
-                <label className="block font-semibold mb-1">{b('অফিসিয়াল Gmail / Email', 'Official Gmail / Email', lang)}</label>
+                <label className="block font-semibold mb-1">{b('অফিসিয়াল Gmail / Email *', 'Official Gmail / Email *', lang)}</label>
                 <input
                   type="email"
+                  required
+                  data-testid="school-reg-email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder={b('অফিসিয়াল ইমেইল ঠিকানা', 'Official email address', lang)}
@@ -761,11 +807,25 @@ export const SchoolRegistrationModal: React.FC<SchoolRegistrationModalProps> = (
           </div>
 
           <div className="shrink-0 flex items-center justify-between gap-2 px-6 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900">
-            <button type="button" onClick={onClose} className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 font-semibold cursor-pointer">
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={onClose}
+              className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 font-semibold cursor-pointer disabled:opacity-50"
+            >
               {tr('cancel', lang)}
             </button>
-            <button type="submit" className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold inline-flex items-center gap-2 shadow-sm cursor-pointer">
-              <span>{b('নিবন্ধন করুন', 'Submit Registration', lang)}</span>
+            <button
+              type="submit"
+              disabled={submitting}
+              data-testid="school-reg-submit-btn"
+              className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold inline-flex items-center gap-2 shadow-sm cursor-pointer disabled:opacity-60"
+            >
+              <span>
+                {submitting
+                  ? b('সংরক্ষণ হচ্ছে...', 'Saving...', lang)
+                  : b('নিবন্ধন করুন', 'Submit Registration', lang)}
+              </span>
               <ArrowRight className="w-4 h-4" />
             </button>
           </div>

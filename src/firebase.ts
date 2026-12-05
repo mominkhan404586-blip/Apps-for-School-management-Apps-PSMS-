@@ -11,6 +11,7 @@ import {
   createUserWithEmailAndPassword,
   getAuth,
   getRedirectResult,
+  inMemoryPersistence,
   reauthenticateWithCredential,
   sendEmailVerification,
   sendPasswordResetEmail,
@@ -27,6 +28,7 @@ import {
   doc as firestoreDoc,
   addDoc,
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocFromServer,
@@ -56,6 +58,7 @@ import {
 import {
   evaluateAppCheckConfig,
   isAccountLoginBlocked,
+  sanitizeFirestoreId,
   type AppCheckConfigEvaluation,
 } from './utils/firebaseDataSync';
 import {
@@ -239,8 +242,13 @@ export interface FirestoreUserProfile {
   displayName: string;
   phone?: string;
   role: Role | 'pending';
+  requestedRole?: Role;
+  username?: string;
+  uniqueIdCode?: string;
+  registrationDate?: string;
   schoolId?: string;
   teacherId?: string;
+  parentId?: string;
   studentId?: string;
   status: 'active' | 'pending' | 'suspended' | 'rejected' | 'deactivated';
   isActive?: boolean;
@@ -322,17 +330,278 @@ export async function signInWithFirebaseEmail(email: string, password: string): 
   return result.user;
 }
 
+export interface AtomicPortalRegistrationInput {
+  email: string;
+  password: string;
+  displayName: string;
+  phone?: string;
+  username?: string;
+  uniqueIdCode?: string;
+  requestedRole: 'school_admin' | 'teacher' | 'guardian';
+  schoolId?: string;
+  teacherId?: string;
+  parentId?: string;
+  entityCollection?: 'schools' | 'teachers' | 'parents';
+  entityDocId?: string;
+  entityPayload?: Record<string, unknown>;
+  applicationId?: string;
+  applicationPayload?: Record<string, unknown>;
+}
+
+export async function registerPortalAccountAtomic(
+  input: AtomicPortalRegistrationInput
+): Promise<{ ok: boolean; uid?: string; errorCode?: string; errorMessage?: string }> {
+  const cleanEmail = input.email.trim().toLowerCase();
+  const cleanName = input.displayName.trim().slice(0, 120) || 'Portal User';
+  if (!cleanEmail || !cleanEmail.includes('@') || !input.password || input.password.length < 6) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_INPUT',
+      errorMessage: 'Valid email address and password (min 6 chars) are required.',
+    };
+  }
+  if ((input.requestedRole as string) === 'central_admin') {
+    return {
+      ok: false,
+      errorCode: 'ADMIN_SIGNUP_FORBIDDEN',
+      errorMessage: 'Public Admin account registration is permanently disabled.',
+    };
+  }
+
+  const regApp =
+    getApps().find((candidate) => candidate.name === 'psms-registrar') ||
+    initializeApp(firebaseConfig, 'psms-registrar');
+  const regAuth = getAuth(regApp);
+  await setPersistence(regAuth, inMemoryPersistence).catch(() => {});
+  const regDb =
+    configuredDbId && configuredDbId !== '(default)'
+      ? getFirestore(regApp, configuredDbId)
+      : getFirestore(regApp);
+
+  let createdUser: User | null = null;
+  const createdRefs: Array<ReturnType<typeof doc>> = [];
+
+  try {
+    const cred = await createUserWithEmailAndPassword(regAuth, cleanEmail, input.password);
+    createdUser = cred.user;
+    if (cleanName) {
+      await updateProfile(createdUser, { displayName: cleanName }).catch(() => {});
+    }
+
+    const uid = createdUser.uid;
+    const todayIso = new Date().toISOString().slice(0, 10);
+
+    const userRef = doc(regDb, 'users', uid);
+    const userPayload: Record<string, unknown> = {
+      uid,
+      email: cleanEmail,
+      displayName: cleanName,
+      role: 'pending',
+      requestedRole: input.requestedRole,
+      status: 'pending',
+      isActive: false,
+      registrationDate: todayIso,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (input.phone?.trim()) userPayload.phone = input.phone.trim().slice(0, 32);
+    if (input.username?.trim()) userPayload.username = input.username.trim().slice(0, 64);
+    if (input.uniqueIdCode?.trim()) userPayload.uniqueIdCode = input.uniqueIdCode.trim().slice(0, 64);
+    if (input.schoolId?.trim()) userPayload.schoolId = input.schoolId.trim();
+    if (input.teacherId?.trim()) userPayload.teacherId = input.teacherId.trim();
+    if (input.parentId?.trim()) userPayload.parentId = input.parentId.trim();
+
+    await setDoc(userRef, userPayload);
+    createdRefs.push(userRef);
+
+    if (input.entityCollection && input.entityDocId && input.entityPayload) {
+      const cleanEntityId = sanitizeFirestoreId(input.entityDocId, 'ENT');
+      const entityRef = doc(regDb, input.entityCollection, cleanEntityId);
+      const forcedEntityPayload: Record<string, unknown> = {
+        ...input.entityPayload,
+        ownerUid: uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      delete forcedEntityPayload.createdByUid;
+      if (input.entityCollection === 'parents') {
+        forcedEntityPayload.parentId = cleanEntityId;
+        forcedEntityPayload.verificationStatus = 'pending';
+      } else if (input.entityCollection === 'schools') {
+        forcedEntityPayload.schoolId = cleanEntityId;
+        forcedEntityPayload.status = 'pending';
+      } else if (input.entityCollection === 'teachers') {
+        forcedEntityPayload.teacherId = cleanEntityId;
+        forcedEntityPayload.status = 'pending';
+        forcedEntityPayload.isActive = false;
+      }
+      await setDoc(entityRef, forcedEntityPayload);
+      createdRefs.push(entityRef);
+    }
+
+    if (input.applicationId && input.applicationPayload) {
+      const cleanAppId = sanitizeFirestoreId(input.applicationId, 'APP');
+      const appRef = doc(regDb, 'applications', cleanAppId);
+      await setDoc(appRef, {
+        ...input.applicationPayload,
+        applicationId: cleanAppId,
+        applicantUid: uid,
+        requestedRole: input.requestedRole,
+        status: 'pending',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      createdRefs.push(appRef);
+    }
+
+    await sendEmailVerification(createdUser).catch(() => {});
+    await signOut(regAuth).catch(() => {});
+    return { ok: true, uid };
+  } catch (err) {
+    for (const ref of [...createdRefs].reverse()) {
+      await deleteDoc(ref).catch(() => {});
+    }
+    if (createdUser) {
+      await createdUser.delete().catch(() => {});
+    }
+    await signOut(regAuth).catch(() => {});
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: string }).code ?? '')
+        : 'REGISTRATION_FAILED';
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, errorCode: code, errorMessage: msg };
+  }
+}
+
+export async function provisionSubAdminInFirebaseAndFirestore(input: {
+  email: string;
+  password: string;
+  displayName: string;
+  phone?: string;
+  username?: string;
+  accessLevel: string;
+}): Promise<{ ok: boolean; uid?: string; errorCode?: string; errorMessage?: string }> {
+  const actor = auth.currentUser;
+  if (
+    !actor ||
+    !actor.emailVerified ||
+    (actor.email ?? '').trim().toLowerCase() !== BOOT_ADMIN_EMAIL.toLowerCase()
+  ) {
+    return {
+      ok: false,
+      errorCode: 'UNAUTHORIZED_ADMIN_PROVISIONING',
+      errorMessage: 'Only verified Super Central Admin can provision Sub-Admin accounts.',
+    };
+  }
+
+  const cleanEmail = input.email.trim().toLowerCase();
+  const cleanName = input.displayName.trim().slice(0, 120) || 'Sub-Admin';
+  if (!cleanEmail || !cleanEmail.includes('@') || !input.password || input.password.length < 6) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_INPUT',
+      errorMessage: 'Valid Gmail/Email and at least 6-character password are required.',
+    };
+  }
+
+  const secondaryApp =
+    getApps().find((candidate) => candidate.name === 'psms-provisioner') ||
+    initializeApp(firebaseConfig, 'psms-provisioner');
+  const secondaryAuth = getAuth(secondaryApp);
+  await setPersistence(secondaryAuth, inMemoryPersistence).catch(() => {});
+
+  let createdUser: User | null = null;
+  const createdAdminRefs: Array<ReturnType<typeof doc>> = [];
+
+  try {
+    const cred = await createUserWithEmailAndPassword(secondaryAuth, cleanEmail, input.password);
+    createdUser = cred.user;
+    if (cleanName) {
+      await updateProfile(createdUser, { displayName: cleanName }).catch(() => {});
+    }
+    const createdUid = createdUser.uid;
+    const todayIso = new Date().toISOString().slice(0, 10);
+
+    const adminRef = doc(db, 'admins', createdUid);
+    await setDoc(adminRef, {
+      uid: createdUid,
+      email: cleanEmail,
+      displayName: cleanName,
+      accessLevel: input.accessLevel || 'Regional Reviewer',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    createdAdminRefs.push(adminRef);
+
+    const userRef = doc(db, 'users', createdUid);
+    await setDoc(userRef, {
+      uid: createdUid,
+      email: cleanEmail,
+      displayName: cleanName,
+      ...(input.phone?.trim() ? { phone: input.phone.trim().slice(0, 32) } : {}),
+      ...(input.username?.trim() ? { username: input.username.trim().slice(0, 64) } : {}),
+      role: 'central_admin',
+      status: 'active',
+      isActive: true,
+      registrationDate: todayIso,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    createdAdminRefs.push(userRef);
+
+    await sendEmailVerification(createdUser).catch(() => {});
+    await signOut(secondaryAuth).catch(() => {});
+    return { ok: true, uid: createdUid };
+  } catch (err) {
+    for (const ref of [...createdAdminRefs].reverse()) {
+      await deleteDoc(ref).catch(() => {});
+    }
+    if (createdUser) {
+      await createdUser.delete().catch(() => {});
+    }
+    await signOut(secondaryAuth).catch(() => {});
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: string }).code ?? '')
+        : 'SUBADMIN_PROVISION_FAILED';
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, errorCode: code, errorMessage: msg };
+  }
+}
+
 export async function registerWithFirebaseEmail(
   email: string,
   password: string,
   displayName: string
 ): Promise<User> {
-  const result = await createUserWithEmailAndPassword(auth, email.trim(), password);
-  if (displayName.trim()) {
-    await updateProfile(result.user, { displayName: displayName.trim().slice(0, 120) });
+  const cleanEmail = email.trim().toLowerCase();
+  const cleanName = displayName.trim().slice(0, 120) || 'Portal User';
+  const result = await createUserWithEmailAndPassword(auth, cleanEmail, password);
+  try {
+    if (cleanName) {
+      await updateProfile(result.user, { displayName: cleanName });
+    }
+    await setDoc(doc(db, 'users', result.user.uid), {
+      uid: result.user.uid,
+      email: cleanEmail,
+      displayName: cleanName,
+      role: 'pending',
+      requestedRole: 'guardian',
+      status: 'pending',
+      isActive: false,
+      registrationDate: new Date().toISOString().slice(0, 10),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await sendEmailVerification(result.user);
+    return result.user;
+  } catch (err) {
+    await deleteDoc(doc(db, 'users', result.user.uid)).catch(() => {});
+    await result.user.delete().catch(() => {});
+    await signOut(auth).catch(() => {});
+    throw err;
   }
-  await sendEmailVerification(result.user);
-  return result.user;
 }
 
 export async function resendFirebaseVerificationEmail(): Promise<void> {
@@ -573,6 +842,7 @@ export async function resolveAndSyncFirebaseUser(
           isActive: resolvedActive,
           ...(existingData?.schoolId ? { schoolId: existingData.schoolId } : {}),
           ...(existingData?.teacherId ? { teacherId: existingData.teacherId } : {}),
+          ...(existingData?.parentId ? { parentId: existingData.parentId } : {}),
           ...(existingData?.studentId ? { studentId: existingData.studentId } : {}),
           updatedByUid: firebaseUser.uid,
           updatedAt: rtdbServerTimestamp(),
@@ -600,6 +870,7 @@ export async function resolveAndSyncFirebaseUser(
       provider: isGoogle ? 'firebase_google' : 'firebase_email',
       schoolId: existingData?.schoolId,
       teacherId: existingData?.teacherId,
+      parentId: existingData?.parentId,
       studentId: existingData?.studentId,
       signedInAtIso: new Date().toISOString(),
     },

@@ -19,6 +19,7 @@ import {
   resolveAndSyncFirebaseUser,
   sendFirebasePasswordReset,
   signInWithFirebaseEmail,
+  signOutFirebase,
 } from '../firebase';
 import { mapFirebaseAuthErrorMessage, type AuthenticatedSession } from '../utils/authGuard';
 
@@ -92,6 +93,7 @@ export const FirebaseEmailAuthModal: React.FC<FirebaseEmailAuthModalProps> = ({
 
       const resolved = await resolveAndSyncFirebaseUser(user);
       if (resolved.blockedReasonBn || resolved.blockedReasonEn) {
+        await signOutFirebase().catch(() => {});
         setError(b(resolved.blockedReasonBn ?? 'অ্যাকাউন্ট ব্লক করা হয়েছে।', resolved.blockedReasonEn ?? 'Account is blocked.', lang));
         return;
       }
@@ -187,10 +189,22 @@ export const FirebaseEmailAuthModal: React.FC<FirebaseEmailAuthModalProps> = ({
         return;
       }
       const resolved = await resolveAndSyncFirebaseUser(refreshed);
+      if (resolved.blockedReasonBn || resolved.blockedReasonEn) {
+        await signOutFirebase().catch(() => {});
+        setError(
+          b(
+            resolved.blockedReasonBn ?? 'আপনার অ্যাকাউন্ট এখনো অনুমোদনের অপেক্ষায় বা স্থগিত রয়েছে।',
+            resolved.blockedReasonEn ?? 'Your account is pending approval or blocked.',
+            lang
+          )
+        );
+        return;
+      }
       if (resolved.session) {
         onAuthSuccess(resolved.session);
         onClose();
       } else {
+        await signOutFirebase().catch(() => {});
         onPendingApprovalNotice?.(refreshed.email ?? '');
         onClose();
       }

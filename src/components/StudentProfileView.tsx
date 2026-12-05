@@ -39,7 +39,7 @@ import type {
   StudentRecord,
   StudentStatus,
 } from '../types';
-import { AVATARS } from '../data/mockData';
+import { AVATARS } from '../config/systemDefaults';
 import { calculateBMI } from '../utils/rbacAndGrading';
 import { DEFAULT_NCTB_GRADING_RULES, computeEntryTotalMarks } from '../utils/academicEngine';
 import { deriveVerificationStatus } from '../utils/governanceAndVerification';

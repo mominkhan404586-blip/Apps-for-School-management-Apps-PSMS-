@@ -44,7 +44,7 @@ import type {
   StudyMaterialItem,
   TeacherRecord,
 } from '../types';
-import { AVATARS } from '../data/mockData';
+import { AVATARS } from '../config/systemDefaults';
 import {
   DEFAULT_NCTB_GRADING_RULES,
   calculateCustomGradeAndGPA,

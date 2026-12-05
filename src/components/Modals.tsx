@@ -54,7 +54,7 @@ import {
   authenticateTeacherAccount,
 } from '../utils/authGuard';
 import { authenticateRegisteredParent } from '../utils/parentLinkingEngine';
-import { ALL_CLASSES, AVATARS, CENTRAL_ADMIN_CREDENTIALS } from '../data/mockData';
+import { ALL_CLASSES, AVATARS, CENTRAL_ADMIN_CREDENTIALS } from '../config/systemDefaults';
 import { b, tr } from '../i18n/translations';
 import { TrendLineChart } from './Charts';
 import { OfficialAppLogo } from './OfficialAppLogo';
@@ -976,15 +976,20 @@ export const AddAdminModal: React.FC<{
   open: boolean;
   lang: Language;
   onClose: () => void;
-  onAddAdmin: (admin: AdminAccount) => void;
+  onAddAdmin: (
+    admin: AdminAccount,
+    password?: string
+  ) => Promise<{ ok: boolean; error?: string } | void> | { ok: boolean; error?: string } | void;
 }> = ({ open, lang, onClose, onAddAdmin }) => {
   const [name, setName] = useState('');
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
   const [mobile, setMobile] = useState('');
+  const [password, setPassword] = useState('');
   const [accessLevel, setAccessLevel] = useState<AdminAccount['accessLevel']>('Regional Reviewer');
   const [permissions, setPermissions] = useState<string[]>(['schools', 'verification', 'notices']);
   const [error, setError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
 
   if (!open) return null;
 
@@ -994,32 +999,63 @@ export const AddAdminModal: React.FC<{
     );
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim() || !username.trim() || !email.trim()) {
       setError(b('নাম, ইউজারনেম ও ইমেইল প্রয়োজন।', 'Name, username, and email are required.', lang));
       return;
     }
-    onAddAdmin({
-      id: `adm-${Date.now()}`,
-      name: name.trim(),
-      username: username.trim(),
-      email: email.trim(),
-      mobile: mobile.trim() || '01700000000',
-      accessLevel,
-      isMainOwner: false,
-      permissions: permissions.length > 0 ? permissions : ['schools', 'verification'],
-      status: 'active',
-      lastLogin: 'Invited (Pending First Login)',
-      twoFactorEnabled: true,
-    });
-    setName('');
-    setUsername('');
-    setEmail('');
-    setMobile('');
-    setPermissions(['schools', 'verification', 'notices']);
+    if (!password.trim() || password.trim().length < 6) {
+      setError(
+        b(
+          'Sub-Admin অ্যাকাউন্টের জন্য কমপক্ষে ৬ অক্ষরের পাসওয়ার্ড দিন।',
+          'Password of at least 6 characters is required for Sub-Admin login.',
+          lang
+        )
+      );
+      return;
+    }
+    setSubmitting(true);
     setError('');
-    onClose();
+    try {
+      const outcome = await onAddAdmin(
+        {
+          id: `adm-${Date.now()}`,
+          name: name.trim(),
+          username: username.trim(),
+          email: email.trim().toLowerCase(),
+          mobile: mobile.trim() || '01700000000',
+          accessLevel,
+          isMainOwner: false,
+          permissions: permissions.length > 0 ? permissions : ['schools', 'verification'],
+          status: 'active',
+          lastLogin: 'Invited (Pending First Login)',
+          twoFactorEnabled: true,
+        },
+        password.trim()
+      );
+      if (outcome && outcome.ok === false) {
+        setError(
+          outcome.error ||
+            b(
+              'Sub-Admin তৈরি ও ডাটাবেজে সংরক্ষণ করা যায়নি।',
+              'Could not create and save Sub-Admin account.',
+              lang
+            )
+        );
+        return;
+      }
+      setName('');
+      setUsername('');
+      setEmail('');
+      setMobile('');
+      setPassword('');
+      setPermissions(['schools', 'verification', 'notices']);
+      setError('');
+      onClose();
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -1049,7 +1085,7 @@ export const AddAdminModal: React.FC<{
           )}
         </p>
 
-        <form onSubmit={handleSubmit} className="space-y-3 text-sm">
+        <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3 text-sm">
           <div>
             <label className="block text-xs font-semibold mb-1">{b('পূর্ণ নাম *', 'Full Name *', lang)}</label>
             <input
@@ -1079,14 +1115,30 @@ export const AddAdminModal: React.FC<{
               />
             </div>
           </div>
-          <div>
-            <label className="block text-xs font-semibold mb-1">{b('ইমেইল / Gmail *', 'Email / Gmail *', lang)}</label>
-            <input
-              type="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 outline-none"
-            />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold mb-1">{b('ইমেইল / Gmail *', 'Email / Gmail *', lang)}</label>
+              <input
+                type="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1">{b('পাসওয়ার্ড (৬+ অক্ষর) *', 'Password (6+ chars) *', lang)}</label>
+              <input
+                type="password"
+                required
+                minLength={6}
+                data-testid="subadmin-password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="••••••••"
+                className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 outline-none"
+              />
+            </div>
           </div>
           <div>
             <label className="block text-xs font-semibold mb-1">{b('Access Level', 'Access Level', lang)}</label>
@@ -1122,11 +1174,22 @@ export const AddAdminModal: React.FC<{
           </div>
           {error && <p className="text-xs text-red-600">{error}</p>}
           <div className="flex justify-end gap-2 pt-2">
-            <button type="button" onClick={onClose} className="px-4 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer">
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={onClose}
+              className="px-4 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer disabled:opacity-50"
+            >
               {tr('cancel', lang)}
             </button>
-            <button type="submit" className="px-4 py-2 text-xs font-semibold rounded-lg bg-blue-700 text-white cursor-pointer">
-              {b('Sub-Admin যুক্ত করুন', 'Create Sub-Admin', lang)}
+            <button
+              type="submit"
+              disabled={submitting}
+              className="px-4 py-2 text-xs font-semibold rounded-lg bg-blue-700 text-white cursor-pointer disabled:opacity-60"
+            >
+              {submitting
+                ? b('তৈরি হচ্ছে...', 'Creating...', lang)
+                : b('Sub-Admin যুক্ত করুন', 'Create Sub-Admin', lang)}
             </button>
           </div>
         </form>

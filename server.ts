@@ -86,6 +86,7 @@ import {
 import {
   hashPortalSecret,
   isDefaultFactoryPortalPassword,
+  isSaltedPortalSecretHash,
 } from './src/utils/portalCrypto';
 import {
   buildPasswordOverrideKey,
@@ -791,8 +792,10 @@ async function startServer() {
     });
 
     if (outcome.kind === 'error') {
-      res.status(401).json({
+      const isBlockedAccount = /pending|suspended|deactivated|rejected|approval/i.test(outcome.errorEn);
+      res.status(isBlockedAccount ? 403 : 401).json({
         ok: false,
+        errorCode: isBlockedAccount ? 'ACCOUNT_BLOCKED' : 'INVALID_CREDENTIALS',
         errorBn: outcome.errorBn,
         errorEn: outcome.errorEn,
       });
@@ -929,10 +932,18 @@ async function startServer() {
       }
 
       const rawPassword = String(incoming.loginPassword ?? '').trim();
-      const hashedPassword = rawPassword ? hashPortalSecret(rawPassword) : '';
+      const hashedPassword = rawPassword
+        ? isSaltedPortalSecretHash(rawPassword)
+          ? rawPassword
+          : hashPortalSecret(rawPassword)
+        : '';
       const serverAllowedActive = Boolean(caller?.isCentralAdmin);
       const savedSchool: SchoolRecord = {
         ...incoming,
+        ownerUid:
+          typeof incoming.ownerUid === 'string' && incoming.ownerUid.trim()
+            ? incoming.ownerUid.trim()
+            : undefined,
         status: serverAllowedActive && incoming.status === 'active' ? 'active' : 'pending',
         approvalStatus: serverAllowedActive && incoming.approvalStatus === 'approved' ? 'approved' : 'pending',
         verificationStatus: serverAllowedActive && incoming.verificationStatus === 'verified' ? 'verified' : 'pending',
@@ -995,6 +1006,10 @@ async function startServer() {
         (caller?.role === 'school_admin' && caller.schoolId === cleanTeacher.schoolId);
       const savedTeacher: TeacherRecord = {
         ...cleanTeacher,
+        ownerUid:
+          typeof cleanTeacher.ownerUid === 'string' && cleanTeacher.ownerUid.trim()
+            ? cleanTeacher.ownerUid.trim()
+            : undefined,
         status: canActivateDirectly && cleanTeacher.status === 'active' ? 'active' : 'pending',
         approvalStatus: canActivateDirectly && cleanTeacher.approvalStatus === 'approved' ? 'approved' : 'pending',
         verificationStatus: canActivateDirectly && cleanTeacher.verificationStatus === 'verified' ? 'verified' : 'pending',
@@ -1002,7 +1017,7 @@ async function startServer() {
       db.teachers = upsertById(db.teachers, savedTeacher);
       if (rawPassword) {
         db.passwordOverrides[buildPasswordOverrideKey('teacher', savedTeacher.id)] =
-          hashPortalSecret(rawPassword);
+          isSaltedPortalSecretHash(rawPassword) ? rawPassword : hashPortalSecret(rawPassword);
       }
       if (savedTeacher.status === 'pending') {
         const reqItem: ApprovalRequest = {
@@ -1049,7 +1064,8 @@ async function startServer() {
     }
 
     const rawPass = String(incomingParent.password ?? '').trim();
-    if (!rawPass || rawPass.length < 6) {
+    const isPreHashed = isSaltedPortalSecretHash(rawPass);
+    if (!rawPass || (!isPreHashed && rawPass.length < 6)) {
       res.status(400).json({
         ok: false,
         errorBn: 'কমপক্ষে ৬ অক্ষরের পাসওয়ার্ড দিন।',
@@ -1057,7 +1073,7 @@ async function startServer() {
       });
       return;
     }
-    const hashedPass = hashPortalSecret(rawPass);
+    const hashedPass = isPreHashed ? rawPass : hashPortalSecret(rawPass);
     const autoLinkedIds = db.students
       .filter(
         (s) =>
@@ -1068,8 +1084,20 @@ async function startServer() {
       )
       .map((s) => s.id);
 
+    const canActivateParentDirectly = Boolean(
+      caller?.isCentralAdmin || caller?.role === 'school_admin'
+    );
+    const parentVerificationStatus: ParentAccountRecord['verificationStatus'] =
+      canActivateParentDirectly && incomingParent.verificationStatus === 'verified'
+        ? 'verified'
+        : 'pending';
+
     const savedParent: ParentAccountRecord = {
       id: incomingParent.id,
+      ownerUid:
+        typeof incomingParent.ownerUid === 'string' && incomingParent.ownerUid.trim()
+          ? incomingParent.ownerUid.trim()
+          : undefined,
       name: String(incomingParent.name ?? 'Parent').trim(),
       username: String(incomingParent.username ?? '').trim(),
       uniqueIdCode: String(incomingParent.uniqueIdCode ?? incomingParent.id).trim(),
@@ -1079,17 +1107,44 @@ async function startServer() {
       photoUrl: incomingParent.photoUrl,
       password: hashedPass,
       linkedChildIds: Array.from(new Set(autoLinkedIds)),
-      verificationStatus: 'verified',
+      verificationStatus: parentVerificationStatus,
       createdAt: incomingParent.createdAt || new Date().toISOString().slice(0, 10),
     };
     db.parents = upsertById(db.parents, savedParent);
     db.passwordOverrides[buildPasswordOverrideKey('guardian', savedParent.id)] = hashedPass;
     db.passwordOverrides[buildPasswordOverrideKey('guardian', savedParent.mobile)] = hashedPass;
-    saveDbFile(db);
 
     const firstLinkedStudent = db.students.find((s) =>
       savedParent.linkedChildIds.includes(s.id)
     );
+    if (savedParent.verificationStatus !== 'verified') {
+      const parentReq: ApprovalRequest = {
+        id: `REQ-PAR-${savedParent.id}`,
+        type: 'guardian',
+        typeLabelBn: 'নতুন অভিভাবক (Parent) অনুমোদন',
+        typeLabelEn: 'New Parent Registration',
+        applicantName: savedParent.name,
+        schoolName: firstLinkedStudent?.schoolNameBn ?? 'অভিভাবক নিবন্ধন',
+        schoolId: firstLinkedStudent?.schoolId ?? 'global',
+        targetEntityId: savedParent.id,
+        submittedAt: savedParent.createdAt || new Date().toISOString().slice(0, 10),
+        verificationStatus: 'pending',
+        status: 'pending',
+        priority: 'normal',
+        details: `${savedParent.name} (${savedParent.mobile}${savedParent.email ? ` • ${savedParent.email}` : ''})`,
+      };
+      db.requests = upsertById(db.requests, parentReq);
+      saveDbFile(db);
+      res.status(201).json({
+        ok: true,
+        pendingApproval: true,
+        entity: sanitizeParentForOutput(savedParent),
+      });
+      return;
+    }
+
+    saveDbFile(db);
+
     const uid = `portal-parent-${savedParent.id}`;
     const portalToken = signPortalBearerToken(
       {
@@ -1654,10 +1709,14 @@ async function startServer() {
     const sanitizeMutationItem = (raw: Record<string, unknown>): Record<string, unknown> => {
       const copy = { ...raw };
       if (collection === 'schools' && typeof copy.loginPassword === 'string' && copy.loginPassword.trim()) {
-        copy.loginPassword = hashPortalSecret(copy.loginPassword);
+        copy.loginPassword = isSaltedPortalSecretHash(copy.loginPassword)
+          ? copy.loginPassword
+          : hashPortalSecret(copy.loginPassword);
       }
       if (collection === 'parents' && typeof copy.password === 'string' && copy.password.trim()) {
-        copy.password = hashPortalSecret(copy.password);
+        copy.password = isSaltedPortalSecretHash(copy.password)
+          ? copy.password
+          : hashPortalSecret(copy.password);
       }
       return copy;
     };

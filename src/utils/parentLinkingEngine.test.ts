@@ -66,9 +66,19 @@ test('registerParentAccount enforces uniqueness and supports multi-child linking
   assert.equal(link2.ok, true);
   assert.equal(link2.parent!.linkedChildIds.length, 2);
 
-  // Authenticate registered Parent account and verify both children resolve
-  const authRes = authenticateRegisteredParent(
+  // Pending Parent account must be blocked before admin approval
+  const pendingAuthRes = authenticateRegisteredParent(
     [link2.parent!],
+    link2.students!,
+    'parent_rafiq',
+    'password123'
+  );
+  assert.equal(pendingAuthRes.ok, false);
+
+  // Approve Parent account and verify authentication & both linked children resolve
+  const approvedParent = { ...link2.parent!, verificationStatus: 'verified' as const };
+  const authRes = authenticateRegisteredParent(
+    [approvedParent],
     link2.students!,
     'parent_rafiq',
     'password123'

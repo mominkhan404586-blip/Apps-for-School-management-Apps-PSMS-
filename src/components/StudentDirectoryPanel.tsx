@@ -42,7 +42,7 @@ import type {
   StudentRecord,
   StudentStatus,
 } from '../types';
-import { ALL_CLASSES, AVATARS } from '../data/mockData';
+import { ALL_CLASSES, AVATARS } from '../config/systemDefaults';
 import { studentsToCsv } from '../utils/rbacAndGrading';
 import { deriveVerificationStatus } from '../utils/governanceAndVerification';
 import {

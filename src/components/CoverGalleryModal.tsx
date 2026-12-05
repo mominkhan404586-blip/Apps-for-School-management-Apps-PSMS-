@@ -1,6 +1,6 @@
 import React from 'react';
 import { CheckCircle2, Crop, Image as ImageIcon, RotateCcw, Sparkles, X } from 'lucide-react';
-import { RECOMMENDED_SCHOOL_COVERS } from '../data/mockData';
+import { RECOMMENDED_SCHOOL_COVERS } from '../config/systemDefaults';
 
 export interface CoverGalleryModalProps {
   isOpen: boolean;

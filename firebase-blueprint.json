@@ -29,6 +29,22 @@
           "type": "string",
           "enum": ["central_admin", "school_admin", "teacher", "guardian", "pending"]
         },
+        "requestedRole": {
+          "type": "string",
+          "enum": ["school_admin", "teacher", "guardian", "pending"]
+        },
+        "username": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "uniqueIdCode": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "registrationDate": {
+          "type": "string",
+          "maxLength": 32
+        },
         "schoolId": {
           "type": "string",
           "maxLength": 64
@@ -644,7 +660,7 @@
         "applicationId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "applicantUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "requestedRole": { "type": "string", "enum": ["central_admin", "school_admin", "teacher", "guardian"] },
-        "applicationType": { "type": "string", "enum": ["school", "teacher", "student", "academic", "tc"] },
+        "applicationType": { "type": "string", "enum": ["school", "teacher", "student", "guardian", "academic", "tc"] },
         "schoolId": { "type": "string", "minLength": 1, "maxLength": 64 },
         "applicantName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "targetEntityId": { "type": "string", "minLength": 1, "maxLength": 64 },

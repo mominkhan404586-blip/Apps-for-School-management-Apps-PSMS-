@@ -278,6 +278,26 @@ export function authenticateRegisteredParent(
   );
 
   if (matchedParent) {
+    if (
+      matchedParent.verificationStatus === 'pending' ||
+      matchedParent.verificationStatus === 'reverification_required'
+    ) {
+      return {
+        ok: false,
+        linkedStudentIds: [],
+        errorBn: 'আপনার অভিভাবক অ্যাকাউন্টটি এখনো অ্যাডমিনের অনুমোদনের অপেক্ষায় রয়েছে।',
+        errorEn: 'Your Parent account is pending admin approval.',
+      };
+    }
+    if (matchedParent.verificationStatus === 'suspended') {
+      return {
+        ok: false,
+        linkedStudentIds: [],
+        errorBn: 'আপনার অভিভাবক অ্যাকাউন্টটি সাময়িকভাবে স্থগিত (Suspended) করা হয়েছে।',
+        errorEn: 'Your Parent account has been suspended by an administrator.',
+      };
+    }
+
     const customPass =
       passwordOverrides[`guardian:${matchedParent.id.toLowerCase()}`] ||
       passwordOverrides[`guardian:${matchedParent.mobile.toLowerCase()}`];

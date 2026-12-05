@@ -6,7 +6,7 @@ import {
   getNextWorkflowStatuses,
   validateStudentActivationLogin,
 } from './schoolConfigAndAddress';
-import { INITIAL_BD_LOCATIONS } from '../data/bdLocations';
+import { INITIAL_BD_LOCATIONS } from '../config/bdLocations';
 
 test('School Type Configuration enforces strict class isolation by school_type', () => {
   const primary = getSchoolTypeConfig('PRIMARY');

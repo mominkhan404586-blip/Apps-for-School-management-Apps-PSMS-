@@ -151,11 +151,11 @@ export function isAccountLoginBlocked(profile: {
   status?: string | null;
   isActive?: boolean | null;
 }): UserAccountStatusCheck {
-  if (profile.isActive === false || profile.status === 'deactivated') {
+  if (profile.status === 'pending' || profile.status === 'under_review') {
     return {
       blocked: true,
-      reasonBn: 'আপনার অ্যাকাউন্টটি স্থায়ীভাবে নিষ্ক্রিয় (Deactivated) করা হয়েছে। সহায়তার জন্য কেন্দ্রীয় অ্যাডমিনের সাথে যোগাযোগ করুন।',
-      reasonEn: 'Your account has been deactivated. Contact Central Admin for assistance.',
+      reasonBn: 'আপনার অ্যাকাউন্টটি অ্যাডমিনের অনুমোদনের অপেক্ষায় রয়েছে। অনুমোদন সম্পন্ন হলে লগইন করতে পারবেন।',
+      reasonEn: 'Your account is pending admin approval. You can sign in once an administrator approves it.',
     };
   }
   if (profile.status === 'suspended') {
@@ -170,6 +170,13 @@ export function isAccountLoginBlocked(profile: {
       blocked: true,
       reasonBn: 'আপনার আবেদনটি প্রত্যাখ্যান (Rejected) করা হয়েছে। প্রয়োজনে তথ্য সংশোধন করে পুনরায় আবেদন করুন।',
       reasonEn: 'Your application was rejected. Please review feedback or contact Central Admin.',
+    };
+  }
+  if (profile.status === 'deactivated' || profile.isActive === false) {
+    return {
+      blocked: true,
+      reasonBn: 'আপনার অ্যাকাউন্টটি স্থায়ীভাবে নিষ্ক্রিয় (Deactivated) করা হয়েছে। সহায়তার জন্য কেন্দ্রীয় অ্যাডমিনের সাথে যোগাযোগ করুন।',
+      reasonEn: 'Your account has been deactivated. Contact Central Admin for assistance.',
     };
   }
   return { blocked: false };
@@ -255,7 +262,7 @@ export function buildFirestoreSchoolPayload(school: SchoolRecord, ownerUid: stri
 
   return stripUndefinedDeep({
     schoolId,
-    ownerUid: sanitizeFirestoreId(ownerUid, 'uid'),
+    ownerUid: sanitizeFirestoreId(school.ownerUid || ownerUid, 'uid'),
     nameBn: clampBoundedText(school.nameBn, 200, 'PSMS School'),
     nameEn: clampBoundedText(school.nameEn, 200, 'PSMS School'),
     code: clampBoundedText(school.code, 48, schoolId),
@@ -319,7 +326,7 @@ export function buildFirestoreTeacherPayload(teacher: TeacherRecord, ownerUid: s
   return stripUndefinedDeep({
     teacherId,
     schoolId,
-    ownerUid: sanitizeFirestoreId(ownerUid, 'uid'),
+    ownerUid: sanitizeFirestoreId(teacher.ownerUid || ownerUid, 'uid'),
     teacherCode: clampBoundedText(teacher.teacherCode, 64, teacherId),
     schoolNameBn: clampBoundedText(teacher.schoolNameBn, 200, ''),
     nameBn: clampBoundedText(teacher.nameBn, 120, 'Teacher'),
@@ -453,14 +460,16 @@ export function buildFirestoreParentPayload(
 ) {
   const parentId = sanitizeFirestoreId(parent.id, 'PAR').slice(0, 64);
   const verificationStatus =
-    parent.verificationStatus === 'verified' || parent.verificationStatus === 'pending'
+    parent.verificationStatus === 'verified' ||
+    parent.verificationStatus === 'pending' ||
+    parent.verificationStatus === 'suspended'
       ? parent.verificationStatus
       : 'pending';
   const photoUrl = clampSafeImageUrl(parent.photoUrl);
 
   return stripUndefinedDeep({
     parentId,
-    ownerUid: sanitizeFirestoreId(ownerUid, 'uid'),
+    ownerUid: sanitizeFirestoreId(parent.ownerUid || ownerUid, 'uid'),
     name: clampBoundedText(parent.name, 120, 'Guardian'),
     username: clampBoundedText(parent.username, 80, parentId),
     uniqueIdCode: clampBoundedText(parent.uniqueIdCode, 64, parentId),

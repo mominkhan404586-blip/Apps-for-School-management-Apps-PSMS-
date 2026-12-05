@@ -111,21 +111,41 @@ export function resolveUnifiedPortalLogin(
   );
 
   if (matchedSchoolRecord) {
+    if (
+      matchedSchoolRecord.status === 'pending' ||
+      matchedSchoolRecord.status === 'under_review' ||
+      matchedSchoolRecord.status === 'revision_requested'
+    ) {
+      return {
+        kind: 'error',
+        errorBn: `${matchedSchoolRecord.nameBn} অ্যাকাউন্টটি এখনো অ্যাডমিনের অনুমোদনের অপেক্ষায় রয়েছে।`,
+        errorEn: `${matchedSchoolRecord.nameEn} is pending admin approval and cannot sign in yet.`,
+      };
+    }
+    if (
+      matchedSchoolRecord.status === 'suspended' ||
+      matchedSchoolRecord.status === 'deactivated' ||
+      matchedSchoolRecord.status === 'archived' ||
+      matchedSchoolRecord.status === 'rejected'
+    ) {
+      return {
+        kind: 'error',
+        errorBn: `${matchedSchoolRecord.nameBn} বর্তমানে ${matchedSchoolRecord.status} অবস্থায় রয়েছে — লগইন অনুমোদিত নয়।`,
+        errorEn: `${matchedSchoolRecord.nameEn} is currently ${matchedSchoolRecord.status}.`,
+      };
+    }
+
+    if (matchedSchoolRecord.ownerUid && matchedSchoolRecord.email) {
+      return {
+        kind: 'firebase_email',
+        email: matchedSchoolRecord.email,
+      };
+    }
+
     const overrideKey = buildPasswordOverrideKey('school_admin', matchedSchoolRecord.id);
     const customPass = overrides[overrideKey];
     if (customPass) {
       if (verifyPortalSecret(rawPass, customPass)) {
-        if (
-          matchedSchoolRecord.status === 'deactivated' ||
-          matchedSchoolRecord.status === 'archived' ||
-          matchedSchoolRecord.status === 'rejected'
-        ) {
-          return {
-            kind: 'error',
-            errorBn: `${matchedSchoolRecord.nameBn} বর্তমানে ${matchedSchoolRecord.status} অবস্থায় রয়েছে — লগইন অনুমোদিত নয়।`,
-            errorEn: `${matchedSchoolRecord.nameEn} is currently ${matchedSchoolRecord.status}.`,
-          };
-        }
         return {
           kind: 'portal_authenticated',
           role: 'school_admin',
@@ -175,21 +195,39 @@ export function resolveUnifiedPortalLogin(
   });
 
   if (matchedTeacherRecord) {
+    if (
+      matchedTeacherRecord.status === 'pending' ||
+      matchedTeacherRecord.status === 'under_review'
+    ) {
+      return {
+        kind: 'error',
+        errorBn: `${matchedTeacherRecord.nameBn}-এর শিক্ষক অ্যাকাউন্ট এখনো অ্যাডমিনের অনুমোদনের অপেক্ষায় রয়েছে।`,
+        errorEn: `${matchedTeacherRecord.nameEn}'s teacher account is pending admin approval.`,
+      };
+    }
+    if (
+      matchedTeacherRecord.status === 'deactivated' ||
+      matchedTeacherRecord.status === 'archived' ||
+      matchedTeacherRecord.status === 'rejected' ||
+      matchedTeacherRecord.status === 'suspended'
+    ) {
+      return {
+        kind: 'error',
+        errorBn: `${matchedTeacherRecord.nameBn} বর্তমানে ${matchedTeacherRecord.status} অবস্থায় আছেন — লগইন অনুমোদিত নয়।`,
+        errorEn: `${matchedTeacherRecord.nameEn} is currently ${matchedTeacherRecord.status}.`,
+      };
+    }
+
+    if (matchedTeacherRecord.ownerUid && matchedTeacherRecord.email) {
+      return {
+        kind: 'firebase_email',
+        email: matchedTeacherRecord.email,
+      };
+    }
+
     const overrideKey = buildPasswordOverrideKey('teacher', matchedTeacherRecord.id);
     const customPass = overrides[overrideKey];
     if (customPass) {
-      if (
-        matchedTeacherRecord.status === 'deactivated' ||
-        matchedTeacherRecord.status === 'archived' ||
-        matchedTeacherRecord.status === 'rejected' ||
-        matchedTeacherRecord.status === 'suspended'
-      ) {
-        return {
-          kind: 'error',
-          errorBn: `${matchedTeacherRecord.nameBn} বর্তমানে ${matchedTeacherRecord.status} অবস্থায় আছেন — লগইন অনুমোদিত নয়।`,
-          errorEn: `${matchedTeacherRecord.nameEn} is currently ${matchedTeacherRecord.status}.`,
-        };
-      }
       if (verifyPortalSecret(rawPass, customPass)) {
         return {
           kind: 'portal_authenticated',
@@ -252,6 +290,29 @@ export function resolveUnifiedPortalLogin(
         (p.email ?? '').toLowerCase() === idLower
     );
     if (parentMatched) {
+      if (
+        parentMatched.verificationStatus === 'pending' ||
+        parentMatched.verificationStatus === 'reverification_required'
+      ) {
+        return {
+          kind: 'error',
+          errorBn: 'আপনার অভিভাবক অ্যাকাউন্টটি এখনো অ্যাডমিনের অনুমোদনের অপেক্ষায় রয়েছে।',
+          errorEn: 'Your Parent account is pending admin approval.',
+        };
+      }
+      if (parentMatched.verificationStatus === 'suspended') {
+        return {
+          kind: 'error',
+          errorBn: 'আপনার অভিভাবক অ্যাকাউন্টটি সাময়িকভাবে স্থগিত (Suspended) করা হয়েছে।',
+          errorEn: 'Your Parent account has been suspended by an administrator.',
+        };
+      }
+      if (parentMatched.ownerUid && parentMatched.email) {
+        return {
+          kind: 'firebase_email',
+          email: parentMatched.email,
+        };
+      }
       const parentAuth = authenticateRegisteredParent(
         params.parents,
         params.students,

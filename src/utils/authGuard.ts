@@ -313,6 +313,7 @@ export function validateStoredSessionPayload(raw: unknown): AuthenticatedSession
     provider: candidate.provider,
     schoolId: typeof candidate.schoolId === 'string' ? candidate.schoolId.trim() : undefined,
     teacherId: typeof candidate.teacherId === 'string' ? candidate.teacherId.trim() : undefined,
+    parentId: typeof candidate.parentId === 'string' ? candidate.parentId.trim() : undefined,
     studentId: typeof candidate.studentId === 'string' ? candidate.studentId.trim() : undefined,
     guardianMobile:
       typeof candidate.guardianMobile === 'string' ? candidate.guardianMobile.trim() : undefined,
@@ -421,6 +422,14 @@ export function authenticateTeacherAccount(
       ok: false,
       errorBn: 'প্রদত্ত Teacher ID বা মোবাইলের কোনো শিক্ষক খুঁজে পাওয়া যায়নি।',
       errorEn: 'No registered teacher found matching that Teacher ID or mobile.',
+    };
+  }
+
+  if (matched.status === 'pending' || matched.status === 'under_review') {
+    return {
+      ok: false,
+      errorBn: `${matched.nameBn}-এর শিক্ষক অ্যাকাউন্ট এখনো অ্যাডমিনের অনুমোদনের অপেক্ষায় রয়েছে।`,
+      errorEn: `${matched.nameEn}'s teacher account is pending admin approval.`,
     };
   }
 

@@ -87,51 +87,9 @@ import {
   CENTRAL_ADMIN_CREDENTIALS,
   DEFAULT_PROFILE_AVATARS,
   INITIAL_ADMIN_ACCOUNTS,
-  INITIAL_APPROVAL_REQUESTS,
-  INITIAL_ASSIGNMENTS,
-  INITIAL_ATTENDANCE_HISTORY,
-  INITIAL_AUDIT_LOGS,
-  INITIAL_CONTACT_ADMIN_MESSAGES,
   INITIAL_DOCUMENT_TEMPLATES,
-  INITIAL_EXAMS,
-  INITIAL_EXAM_ROUTINES,
-  INITIAL_FEES,
-  INITIAL_KIOSK_SCANS,
-  INITIAL_LEAVE_REQUESTS,
-  INITIAL_NOTICES,
-  INITIAL_NOTIFICATIONS,
-  INITIAL_OFFICIAL_DOCUMENTS,
-  INITIAL_ROUTINE_SLOTS,
-  INITIAL_SCHOOLS,
-  INITIAL_STUDENTS,
-  INITIAL_STUDENT_CHANGE_REQUESTS,
-  INITIAL_TEACHERS,
-  INITIAL_TEACHER_CHANGE_REQUESTS,
-  INITIAL_TEACHER_MESSAGES,
-  INITIAL_TEACHER_SCHOOL_ASSIGNMENTS,
   RECOMMENDED_SCHOOL_COVERS,
-} from './data/mockData';
-import {
-  INITIAL_ACADEMIC_SUBJECTS,
-  INITIAL_ACADEMIC_YEARS,
-  INITIAL_CALENDAR_EVENTS,
-  INITIAL_CLASS_SECTIONS,
-  INITIAL_CLASS_TESTS,
-  INITIAL_CLASSWORKS,
-  INITIAL_CURRICULUM_UNITS,
-  INITIAL_DAILY_LESSONS,
-  INITIAL_EXAM_SCHEDULES,
-  INITIAL_EXTRA_ACADEMIC_ITEMS,
-  INITIAL_LESSON_PLANS,
-  INITIAL_QUESTION_BANK,
-  INITIAL_RESULT_AUDIT_LOGS,
-  INITIAL_RESULT_SUBMISSIONS,
-  INITIAL_STUDY_MATERIALS,
-  INITIAL_SUBSTITUTE_PERMISSIONS,
-  INITIAL_TEACHER_ASSIGNMENTS,
-  INITIAL_TEACHER_ATTENDANCE,
-} from './data/academicSeedData';
-import { INITIAL_MASTER_ROUTINES } from './data/routineSeedData';
+} from './config/systemDefaults';
 import {
   DEFAULT_NCTB_GRADING_RULES,
   assignSubstituteWithReason,
@@ -195,7 +153,7 @@ import {
   setCentralTermExamPublished,
   type CreateLocalExamPayload,
 } from './utils/examGovernanceEngine';
-import { INITIAL_BD_LOCATIONS } from './data/bdLocations';
+import { INITIAL_BD_LOCATIONS } from './config/bdLocations';
 import { canAccessSchoolData, canAccessStudentData } from './utils/rbacAndGrading';
 import { getSchoolTypeConfig } from './utils/schoolConfigAndAddress';
 import {
@@ -267,7 +225,9 @@ import {
   checkFirebaseRedirectResult,
   loadRtdbAccountSnapshot,
   provisionFirebaseAuthAccount,
+  provisionSubAdminInFirebaseAndFirestore,
   recordFirebaseAuditEvent,
+  registerPortalAccountAtomic,
   reloadCurrentFirebaseUser,
   resendFirebaseVerificationEmail,
   resolveAndSyncFirebaseUser,
@@ -315,6 +275,7 @@ import {
   syncAppSettingsToFirestore,
   syncAttendanceToFirestore,
   syncClassToFirestore,
+  syncEntityUserStatusInFirestore,
   syncExamRoutineToFirestore,
   syncExamToFirestore,
   syncFeeToFirestore,
@@ -343,7 +304,12 @@ import {
   savePersistedDomainState,
   type GuardianProfileState,
 } from './utils/localDomainPersistence';
-import { mergeDomainArraysById } from './utils/firebaseDataSync';
+import {
+  buildFirestoreParentPayload,
+  buildFirestoreSchoolPayload,
+  buildFirestoreTeacherPayload,
+  mergeDomainArraysById,
+} from './utils/firebaseDataSync';
 import {
   buildPasswordOverrideKey,
   checkLoginThrottle,
@@ -566,97 +532,93 @@ export default function App() {
 
   const [schools, setSchools] = useState<SchoolRecord[]>(() => {
     const overrides = readStoredCoverOverrides();
-    const mergedSchools = mergeDomainRecordsById(INITIAL_SCHOOLS, initialPersistedDomain?.schools);
-    return mergedSchools.map((s) =>
+    const baseSchools = initialPersistedDomain?.schools ?? [];
+    return baseSchools.map((s) =>
       Object.prototype.hasOwnProperty.call(overrides, s.id)
         ? { ...s, coverImageUrl: overrides[s.id] }
         : s
     );
   });
   const [locationDb, setLocationDb] = useState<BdLocationDatabase>(INITIAL_BD_LOCATIONS);
-  const [requests, setRequests] = useState<ApprovalRequest[]>(() =>
-    mergeDomainRecordsById(INITIAL_APPROVAL_REQUESTS, initialPersistedDomain?.requests)
+  const [requests, setRequests] = useState<ApprovalRequest[]>(
+    () => initialPersistedDomain?.requests ?? []
   );
-  const [teacherRequests, setTeacherRequests] = useState<TeacherChangeRequest[]>(() =>
-    mergeDomainRecordsById(INITIAL_TEACHER_CHANGE_REQUESTS, initialPersistedDomain?.teacherRequests)
+  const [teacherRequests, setTeacherRequests] = useState<TeacherChangeRequest[]>(
+    () => initialPersistedDomain?.teacherRequests ?? []
   );
-  const [studentRequests, setStudentRequests] = useState<StudentChangeRequest[]>(() =>
-    mergeDomainRecordsById(INITIAL_STUDENT_CHANGE_REQUESTS, initialPersistedDomain?.studentRequests)
+  const [studentRequests, setStudentRequests] = useState<StudentChangeRequest[]>(
+    () => initialPersistedDomain?.studentRequests ?? []
   );
-  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>(INITIAL_AUDIT_LOGS);
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [adminAccounts, setAdminAccounts] = useState<AdminAccount[]>(() =>
     mergeDomainRecordsById(INITIAL_ADMIN_ACCOUNTS, initialPersistedDomain?.adminAccounts)
   );
   const [currentAdminId] = useState<string>('adm-1');
   const [students, setStudents] = useState<StudentRecord[]>(() => {
     const tombstoneSet = new Set(initialPersistedDomain?.deletedStudentIds ?? []);
-    return mergeDomainRecordsById(INITIAL_STUDENTS, initialPersistedDomain?.students).filter(
-      (s) => !tombstoneSet.has(s.id)
-    );
+    return (initialPersistedDomain?.students ?? []).filter((s) => !tombstoneSet.has(s.id));
   });
   const [teachers, setTeachers] = useState<TeacherRecord[]>(() => {
     const tombstoneSet = new Set(initialPersistedDomain?.deletedTeacherIds ?? []);
-    return mergeDomainRecordsById(INITIAL_TEACHERS, initialPersistedDomain?.teachers).filter(
-      (t) => !tombstoneSet.has(t.id)
-    );
+    return (initialPersistedDomain?.teachers ?? []).filter((t) => !tombstoneSet.has(t.id));
   });
   const [registeredParents, setRegisteredParents] = useState<ParentAccountRecord[]>(
     () => initialPersistedDomain?.parents ?? []
   );
   const [activeParentId, setActiveParentId] = useState<string>('');
   const [extraUserProfiles, setExtraUserProfiles] = useState<UserProfileRecord[]>([]);
-  const [teacherSchoolAssignments, setTeacherSchoolAssignments] = useState<TeacherSchoolAssignment[]>(() =>
-    mergeDomainRecordsById(INITIAL_TEACHER_SCHOOL_ASSIGNMENTS, initialPersistedDomain?.teacherSchoolAssignments)
+  const [teacherSchoolAssignments, setTeacherSchoolAssignments] = useState<TeacherSchoolAssignment[]>(
+    () => initialPersistedDomain?.teacherSchoolAssignments ?? []
   );
   const [activeTeacherSchoolId, setActiveTeacherSchoolId] = useState<string>('');
-  const [officialDocuments, setOfficialDocuments] = useState<OfficialDocumentRecord[]>(() =>
-    mergeDomainRecordsById(INITIAL_OFFICIAL_DOCUMENTS, initialPersistedDomain?.officialDocuments)
+  const [officialDocuments, setOfficialDocuments] = useState<OfficialDocumentRecord[]>(
+    () => initialPersistedDomain?.officialDocuments ?? []
   );
   const [documentTemplates] = useState<OfficialDocumentTemplate[]>(INITIAL_DOCUMENT_TEMPLATES);
-  const [examRoutines, setExamRoutines] = useState<ExamRoutineRecord[]>(() =>
-    mergeDomainRecordsById(INITIAL_EXAM_ROUTINES, initialPersistedDomain?.examRoutines)
+  const [examRoutines, setExamRoutines] = useState<ExamRoutineRecord[]>(
+    () => initialPersistedDomain?.examRoutines ?? []
   );
   const [maxNoticeImages, setMaxNoticeImages] = useState<number>(5);
-  const [contactAdminMessages, setContactAdminMessages] = useState<ContactAdminMessage[]>(() =>
-    mergeDomainRecordsById(INITIAL_CONTACT_ADMIN_MESSAGES, initialPersistedDomain?.contactAdminMessages)
+  const [contactAdminMessages, setContactAdminMessages] = useState<ContactAdminMessage[]>(
+    () => initialPersistedDomain?.contactAdminMessages ?? []
   );
-  const [routineSlots, setRoutineSlots] = useState<RoutineSlot[]>(() =>
-    mergeDomainRecordsById(INITIAL_ROUTINE_SLOTS, initialPersistedDomain?.routineSlots)
+  const [routineSlots, setRoutineSlots] = useState<RoutineSlot[]>(
+    () => initialPersistedDomain?.routineSlots ?? []
   );
-  const [masterRoutines, setMasterRoutines] = useState<MasterRoutineRecord[]>(() =>
-    mergeDomainRecordsById(INITIAL_MASTER_ROUTINES, initialPersistedDomain?.masterRoutines)
+  const [masterRoutines, setMasterRoutines] = useState<MasterRoutineRecord[]>(
+    () => initialPersistedDomain?.masterRoutines ?? []
   );
-  const [kioskScans, setKioskScans] = useState<KioskScanEvent[]>(() =>
-    mergeDomainRecordsById(INITIAL_KIOSK_SCANS, initialPersistedDomain?.kioskScans)
+  const [kioskScans, setKioskScans] = useState<KioskScanEvent[]>(
+    () => initialPersistedDomain?.kioskScans ?? []
   );
-  const [attendanceHistory, setAttendanceHistory] = useState<StudentAttendanceHistoryEntry[]>(() =>
-    mergeDomainRecordsById(INITIAL_ATTENDANCE_HISTORY, initialPersistedDomain?.attendanceHistory)
+  const [attendanceHistory, setAttendanceHistory] = useState<StudentAttendanceHistoryEntry[]>(
+    () => initialPersistedDomain?.attendanceHistory ?? []
   );
-  const [exams, setExams] = useState<ExamRecord[]>(() =>
-    mergeDomainRecordsById(INITIAL_EXAMS, initialPersistedDomain?.exams)
+  const [exams, setExams] = useState<ExamRecord[]>(
+    () => initialPersistedDomain?.exams ?? []
   );
-  const [fees, setFees] = useState<FeeRecord[]>(() =>
-    mergeDomainRecordsById(INITIAL_FEES, initialPersistedDomain?.fees)
+  const [fees, setFees] = useState<FeeRecord[]>(
+    () => initialPersistedDomain?.fees ?? []
   );
-  const [notices, setNotices] = useState<NoticeItem[]>(() =>
-    mergeDomainRecordsById(INITIAL_NOTICES, initialPersistedDomain?.notices)
+  const [notices, setNotices] = useState<NoticeItem[]>(
+    () => initialPersistedDomain?.notices ?? []
   );
   const [guardianProfile, setGuardianProfile] = useState<GuardianProfileState>(
     () => initialPersistedDomain?.guardianProfile ?? createDefaultGuardianProfile('', '')
   );
-  const [notifications, setNotifications] = useState<NotificationItem[]>(INITIAL_NOTIFICATIONS);
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [notificationPreferences, setNotificationPreferences] = useState<NotificationPreferences>(
     DEFAULT_NOTIFICATION_PREFERENCES
   );
   const [lastLoginIso, setLastLoginIso] = useState<string>('');
-  const [assignments, setAssignments] = useState<AssignmentItem[]>(() =>
-    mergeDomainRecordsById(INITIAL_ASSIGNMENTS, initialPersistedDomain?.assignments)
+  const [assignments, setAssignments] = useState<AssignmentItem[]>(
+    () => initialPersistedDomain?.assignments ?? []
   );
-  const [leaveRequests, setLeaveRequests] = useState<LeaveRequestItem[]>(() =>
-    mergeDomainRecordsById(INITIAL_LEAVE_REQUESTS, initialPersistedDomain?.leaveRequests)
+  const [leaveRequests, setLeaveRequests] = useState<LeaveRequestItem[]>(
+    () => initialPersistedDomain?.leaveRequests ?? []
   );
-  const [messages, setMessages] = useState<TeacherMessageItem[]>(() =>
-    mergeDomainRecordsById(INITIAL_TEACHER_MESSAGES, initialPersistedDomain?.messages)
+  const [messages, setMessages] = useState<TeacherMessageItem[]>(
+    () => initialPersistedDomain?.messages ?? []
   );
 
   // Extended Academic Management, Operations, Structure & Promotion State
@@ -689,50 +651,50 @@ export default function App() {
     () => initialPersistedDomain?.promotionHistory ?? []
   );
 
-  const [academicYears, setAcademicYears] = useState<AcademicYearRecord[]>(() =>
-    mergeDomainRecordsById(INITIAL_ACADEMIC_YEARS, initialPersistedDomain?.academicYears)
+  const [academicYears, setAcademicYears] = useState<AcademicYearRecord[]>(
+    () => initialPersistedDomain?.academicYears ?? []
   );
-  const [calendarEvents, setCalendarEvents] = useState<AcademicCalendarEvent[]>(() =>
-    mergeDomainRecordsById(INITIAL_CALENDAR_EVENTS, initialPersistedDomain?.calendarEvents)
+  const [calendarEvents, setCalendarEvents] = useState<AcademicCalendarEvent[]>(
+    () => initialPersistedDomain?.calendarEvents ?? []
   );
-  const [classSections, setClassSections] = useState<ClassSectionRoomConfig[]>(() =>
-    mergeDomainRecordsById(INITIAL_CLASS_SECTIONS, initialPersistedDomain?.classSections)
+  const [classSections, setClassSections] = useState<ClassSectionRoomConfig[]>(
+    () => initialPersistedDomain?.classSections ?? []
   );
-  const [academicSubjects, setAcademicSubjects] = useState<AcademicSubjectConfig[]>(() =>
-    mergeDomainRecordsById(INITIAL_ACADEMIC_SUBJECTS, initialPersistedDomain?.academicSubjects)
+  const [academicSubjects, setAcademicSubjects] = useState<AcademicSubjectConfig[]>(
+    () => initialPersistedDomain?.academicSubjects ?? []
   );
-  const [teacherAssignments, setTeacherAssignments] = useState<TeacherSubjectAssignment[]>(() =>
-    mergeDomainRecordsById(INITIAL_TEACHER_ASSIGNMENTS, initialPersistedDomain?.teacherAssignments)
+  const [teacherAssignments, setTeacherAssignments] = useState<TeacherSubjectAssignment[]>(
+    () => initialPersistedDomain?.teacherAssignments ?? []
   );
-  const [teacherAttendance, setTeacherAttendance] = useState<TeacherAttendanceLog[]>(() =>
-    mergeDomainRecordsById(INITIAL_TEACHER_ATTENDANCE, initialPersistedDomain?.teacherAttendance)
+  const [teacherAttendance, setTeacherAttendance] = useState<TeacherAttendanceLog[]>(
+    () => initialPersistedDomain?.teacherAttendance ?? []
   );
-  const [classworks, setClassworks] = useState<ClassworkItem[]>(() =>
-    mergeDomainRecordsById(INITIAL_CLASSWORKS, initialPersistedDomain?.classworks)
+  const [classworks, setClassworks] = useState<ClassworkItem[]>(
+    () => initialPersistedDomain?.classworks ?? []
   );
-  const [curriculumUnits] = useState<CurriculumUnit[]>(INITIAL_CURRICULUM_UNITS);
-  const [lessonPlans, setLessonPlans] = useState<LessonPlanItem[]>(() =>
-    mergeDomainRecordsById(INITIAL_LESSON_PLANS, initialPersistedDomain?.lessonPlans)
+  const [curriculumUnits] = useState<CurriculumUnit[]>([]);
+  const [lessonPlans, setLessonPlans] = useState<LessonPlanItem[]>(
+    () => initialPersistedDomain?.lessonPlans ?? []
   );
-  const [studyMaterials] = useState<StudyMaterialItem[]>(INITIAL_STUDY_MATERIALS);
-  const [classTests] = useState<ClassTestQuizItem[]>(INITIAL_CLASS_TESTS);
-  const [questionBank] = useState<QuestionBankItem[]>(INITIAL_QUESTION_BANK);
-  const [examSchedules] = useState<ExamScheduleItem[]>(INITIAL_EXAM_SCHEDULES);
+  const [studyMaterials] = useState<StudyMaterialItem[]>([]);
+  const [classTests] = useState<ClassTestQuizItem[]>([]);
+  const [questionBank] = useState<QuestionBankItem[]>([]);
+  const [examSchedules] = useState<ExamScheduleItem[]>([]);
   const [gradingRules, setGradingRules] = useState<GradingRuleItem[]>(() =>
     mergeDomainRecordsById(DEFAULT_NCTB_GRADING_RULES, initialPersistedDomain?.gradingRules)
   );
-  const [extraAcademicItems] = useState<ExtraAcademicItem[]>(INITIAL_EXTRA_ACADEMIC_ITEMS);
-  const [dailyLessons, setDailyLessons] = useState<DailyLessonHomeworkItem[]>(() =>
-    mergeDomainRecordsById(INITIAL_DAILY_LESSONS, initialPersistedDomain?.dailyLessons)
+  const [extraAcademicItems] = useState<ExtraAcademicItem[]>([]);
+  const [dailyLessons, setDailyLessons] = useState<DailyLessonHomeworkItem[]>(
+    () => initialPersistedDomain?.dailyLessons ?? []
   );
-  const [substitutePermissions, setSubstitutePermissions] = useState<SubstitutePermissionRecord[]>(() =>
-    mergeDomainRecordsById(INITIAL_SUBSTITUTE_PERMISSIONS, initialPersistedDomain?.substitutePermissions)
+  const [substitutePermissions, setSubstitutePermissions] = useState<SubstitutePermissionRecord[]>(
+    () => initialPersistedDomain?.substitutePermissions ?? []
   );
-  const [subjectSubmissions, setSubjectSubmissions] = useState<SubjectResultSubmission[]>(() =>
-    mergeDomainRecordsById(INITIAL_RESULT_SUBMISSIONS, initialPersistedDomain?.subjectSubmissions)
+  const [subjectSubmissions, setSubjectSubmissions] = useState<SubjectResultSubmission[]>(
+    () => initialPersistedDomain?.subjectSubmissions ?? []
   );
-  const [resultAuditLogs, setResultAuditLogs] = useState<ResultAuditEntry[]>(() =>
-    mergeDomainRecordsById(INITIAL_RESULT_AUDIT_LOGS, initialPersistedDomain?.resultAuditLogs)
+  const [resultAuditLogs, setResultAuditLogs] = useState<ResultAuditEntry[]>(
+    () => initialPersistedDomain?.resultAuditLogs ?? []
   );
   const [favoriteModules, setFavoriteModules] = useState<AcademicModuleId[]>([
     'class_routine',
@@ -2353,6 +2315,8 @@ export default function App() {
             if (idx >= 0) {
               next[idx] = {
                 ...next[idx],
+                ownerUid:
+                  typeof rs.ownerUid === 'string' && rs.ownerUid ? rs.ownerUid : next[idx].ownerUid,
                 nameBn: String(rs.nameBn || next[idx].nameBn),
                 nameEn: String(rs.nameEn || next[idx].nameEn),
                 eiin: String(rs.eiin || next[idx].eiin),
@@ -2361,6 +2325,7 @@ export default function App() {
             } else {
               next.unshift({
                 id: String(rs.schoolId),
+                ownerUid: typeof rs.ownerUid === 'string' && rs.ownerUid ? rs.ownerUid : undefined,
                 code: String(rs.schoolId),
                 eiin: String(rs.eiin || ''),
                 nameBn: String(rs.nameBn || ''),
@@ -2451,6 +2416,8 @@ export default function App() {
             if (idx >= 0) {
               next[idx] = {
                 ...next[idx],
+                ownerUid:
+                  typeof rt.ownerUid === 'string' && rt.ownerUid ? rt.ownerUid : next[idx].ownerUid,
                 schoolId: String(rt.schoolId || next[idx].schoolId),
                 nameBn: String(rt.nameBn || next[idx].nameBn),
                 nameEn: String(rt.nameEn || next[idx].nameEn),
@@ -2462,6 +2429,7 @@ export default function App() {
             } else {
               next.unshift({
                 id: tId,
+                ownerUid: typeof rt.ownerUid === 'string' && rt.ownerUid ? rt.ownerUid : undefined,
                 teacherCode: tId,
                 schoolId: String(rt.schoolId || ''),
                 schoolNameBn: String(rt.schoolId || ''),
@@ -4368,11 +4336,18 @@ export default function App() {
   );
 
   // Central Admin Handlers
-  const handleRegisterSchool = async (newSchool: SchoolRecord) => {
+  const handleRegisterSchool = async (
+    newSchool: SchoolRecord
+  ): Promise<{ ok: boolean; error?: string }> => {
     const check = canPerformActionUnderSettings(systemSettings, 'new_school_registration');
     if (!check.allowed) {
-      showToast(b(check.reasonBn ?? 'নতুন বিদ্যালয় নিবন্ধন বন্ধ রয়েছে।', check.reasonEn ?? 'School registration is paused.', lang));
-      return;
+      const msg = b(
+        check.reasonBn ?? 'নতুন বিদ্যালয় নিবন্ধন বন্ধ রয়েছে।',
+        check.reasonEn ?? 'School registration is paused.',
+        lang
+      );
+      showToast(msg);
+      return { ok: false, error: msg };
     }
     const newSchoolReq: ApprovalRequest = {
       id: `REQ-SCH-${newSchool.id}`,
@@ -4400,7 +4375,52 @@ export default function App() {
           : `School Type: ${newSchool.schoolType}. Documents: ${newSchool.documents.join(', ')}`,
     };
 
-    setSchools((prev) => [newSchool, ...prev]);
+    let assignedOwnerUid = newSchool.ownerUid;
+    if (
+      newSchool.email &&
+      newSchool.loginPassword &&
+      !isSaltedPortalSecretHash(newSchool.loginPassword)
+    ) {
+      const atomicRes = await registerPortalAccountAtomic({
+        email: newSchool.email,
+        password: newSchool.loginPassword,
+        displayName: newSchool.headTeacher || newSchool.nameEn || newSchool.nameBn,
+        phone: newSchool.mobile,
+        username: newSchool.adminUsername,
+        uniqueIdCode: newSchool.code,
+        requestedRole: 'school_admin',
+        schoolId: newSchool.id,
+        entityCollection: 'schools',
+        entityDocId: newSchool.id,
+        entityPayload: buildFirestoreSchoolPayload(
+          { ...newSchool, status: 'pending' },
+          'pending'
+        ) as unknown as Record<string, unknown>,
+        applicationId: newSchoolReq.id,
+        applicationPayload: {
+          applicationType: 'school',
+          schoolId: newSchool.id,
+          applicantName: newSchool.headTeacher || newSchool.nameEn || newSchool.nameBn,
+          targetEntityId: newSchool.id,
+          details: `${newSchool.nameBn} (${newSchool.code})`,
+        },
+      });
+      if (!atomicRes.ok) {
+        const errMsg = mapFirebaseAuthErrorMessage(
+          { code: atomicRes.errorCode, message: atomicRes.errorMessage },
+          lang
+        );
+        showToast(errMsg);
+        return { ok: false, error: errMsg };
+      }
+      assignedOwnerUid = atomicRes.uid;
+    }
+
+    const schoolWithUid: SchoolRecord = assignedOwnerUid
+      ? { ...newSchool, ownerUid: assignedOwnerUid }
+      : newSchool;
+
+    setSchools((prev) => [schoolWithUid, ...prev]);
     setRequests((prev) => [newSchoolReq, ...prev]);
     setRtdbSyncStatus('syncing');
     setRtdbSyncTick((v) => v + 1);
@@ -4409,7 +4429,7 @@ export default function App() {
       const resp = await authorizedApiFetch(resolveApiUrl('/api/portal/register'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ entityType: 'school', payload: newSchool }),
+        body: JSON.stringify({ entityType: 'school', payload: schoolWithUid }),
       });
       const data = (await resp.json().catch(() => ({}))) as {
         ok?: boolean;
@@ -4418,22 +4438,21 @@ export default function App() {
         errorEn?: string;
       };
       if (!resp.ok || !data.ok) {
-        setSchools((prev) => prev.filter((s) => s.id !== newSchool.id));
+        setSchools((prev) => prev.filter((s) => s.id !== schoolWithUid.id));
         setRequests((prev) => prev.filter((r) => r.id !== newSchoolReq.id));
         setRtdbSyncStatus('error');
         setRtdbSyncTick((v) => v + 1);
-        showToast(
-          b(
-            data.errorBn ?? 'বিদ্যালয় নিবন্ধন সার্ভারে সংরক্ষণ করা যায়নি।',
-            data.errorEn ?? 'School registration failed on server.',
-            lang
-          )
+        const errMsg = b(
+          data.errorBn ?? 'বিদ্যালয় নিবন্ধন সার্ভারে সংরক্ষণ করা যায়নি।',
+          data.errorEn ?? 'School registration failed on server.',
+          lang
         );
-        return;
+        showToast(errMsg);
+        return { ok: false, error: errMsg };
       }
 
-      const savedSchool = data.entity ? { ...newSchool, ...data.entity } : newSchool;
-      setSchools((prev) => prev.map((s) => (s.id === newSchool.id ? savedSchool : s)));
+      const savedSchool = data.entity ? { ...schoolWithUid, ...data.entity } : schoolWithUid;
+      setSchools((prev) => prev.map((s) => (s.id === schoolWithUid.id ? savedSchool : s)));
       if (auth.currentUser?.emailVerified) {
         await Promise.allSettled([
           syncSchoolToFirestore(savedSchool),
@@ -4463,18 +4482,19 @@ export default function App() {
           lang
         )
       );
+      return { ok: true };
     } catch {
-      setSchools((prev) => prev.filter((s) => s.id !== newSchool.id));
+      setSchools((prev) => prev.filter((s) => s.id !== schoolWithUid.id));
       setRequests((prev) => prev.filter((r) => r.id !== newSchoolReq.id));
       setRtdbSyncStatus('error');
       setRtdbSyncTick((v) => v + 1);
-      showToast(
-        b(
-          'ইন্টারনেট বা সার্ভার সংযোগ না থাকায় বিদ্যালয় নিবন্ধন সম্পন্ন হয়নি।',
-          'Unable to reach server to complete school registration.',
-          lang
-        )
+      const errMsg = b(
+        'ইন্টারনেট বা সার্ভার সংযোগ না থাকায় বিদ্যালয় নিবন্ধন সম্পন্ন হয়নি।',
+        'Unable to reach server to complete school registration.',
+        lang
       );
+      showToast(errMsg);
+      return { ok: false, error: errMsg };
     }
   };
 
@@ -4510,6 +4530,87 @@ export default function App() {
     });
   };
 
+  const handleUpdateParentStatus = (
+    parentId: string,
+    nextStatus: ParentAccountRecord['verificationStatus'],
+    reason: string
+  ) => {
+    const existing = registeredParents.find((p) => p.id === parentId);
+    if (!existing) return;
+    const updatedParent: ParentAccountRecord = {
+      ...existing,
+      verificationStatus: nextStatus,
+    };
+    const firstChild = students.find((s) => existing.linkedChildIds.includes(s.id));
+    const schoolScopeId = firstChild?.schoolId || 'global';
+    const matchingReq = requests.find(
+      (r) => r.id === `REQ-PAR-${parentId}` || (r.type === 'guardian' && r.targetEntityId === parentId)
+    );
+    const nextReqStatus: ApprovalRequest['status'] =
+      nextStatus === 'verified' ? 'verified' : nextStatus === 'suspended' ? 'suspended' : 'pending';
+
+    setRegisteredParents((prev) => prev.map((p) => (p.id === parentId ? updatedParent : p)));
+    if (matchingReq) {
+      const updatedReq: ApprovalRequest = {
+        ...matchingReq,
+        status: nextReqStatus,
+        verificationStatus: nextStatus === 'verified' ? 'verified' : 'pending',
+      };
+      setRequests((prev) => prev.map((r) => (r.id === matchingReq.id ? updatedReq : r)));
+      void persistMutation({
+        collection: 'requests',
+        action: 'upsert',
+        item: updatedReq as unknown as Record<string, unknown>,
+        schoolId: updatedReq.schoolId,
+      });
+    }
+
+    void persistMutation({
+      collection: 'parents',
+      action: 'upsert',
+      item: updatedParent as unknown as Record<string, unknown>,
+      schoolId: schoolScopeId,
+      firestoreSync: () => syncParentToFirestore(updatedParent),
+      successToast: b(
+        `${updatedParent.name}-এর Parent অ্যাকাউন্ট "${nextStatus}" করা হয়েছে।`,
+        `Parent account updated to ${nextStatus}.`,
+        lang
+      ),
+      onRollback: () => {
+        setRegisteredParents((prev) => prev.map((p) => (p.id === parentId ? existing : p)));
+        if (matchingReq) {
+          setRequests((prev) => prev.map((r) => (r.id === matchingReq.id ? matchingReq : r)));
+        }
+      },
+    });
+
+    if (nextStatus === 'verified' || nextStatus === 'suspended') {
+      void syncEntityUserStatusInFirestore({
+        collectionName: 'parents',
+        entityId: updatedParent.id,
+        ownerUid: updatedParent.ownerUid,
+        decision: nextStatus === 'verified' ? 'approve' : 'suspend',
+        role: 'guardian',
+        schoolId: firstChild?.schoolId,
+        note: reason,
+        actorRole: 'central_admin',
+        applicationId: matchingReq?.id ?? `REQ-PAR-${updatedParent.id}`,
+      });
+    }
+
+    appendAuditLog({
+      who: `${CENTRAL_ADMIN_CREDENTIALS.displayNameBn} (Central Admin)`,
+      role: 'central_admin',
+      what: `Parent অ্যাকাউন্ট স্ট্যাটাস পরিবর্তন (${nextStatus})`,
+      targetName: `${updatedParent.name} (${updatedParent.uniqueIdCode})`,
+      schoolId: firstChild?.schoolId,
+      requestId: matchingReq?.id ?? `PAR-${updatedParent.id}`,
+      oldValue: existing.verificationStatus,
+      newValue: nextStatus,
+      reason,
+    });
+  };
+
   const handleUpdateRequestStatus = (reqId: string, status: ApprovalRequest['status'], reason: string) => {
     const target = requests.find((r) => r.id === reqId);
     const updatedReq = target ? { ...target, status } : null;
@@ -4520,13 +4621,24 @@ export default function App() {
         action: 'upsert',
         item: updatedReq as unknown as Record<string, unknown>,
         schoolId: updatedReq.schoolId,
-        ...(!target || target.type !== 'school'
+        ...(!target || (target.type !== 'school' && target.type !== 'guardian')
           ? { successToast: b('কার্যক্রম সম্পন্ন ও ডাটাবেজে সংরক্ষিত হয়েছে।', 'Action saved to database.', lang) }
           : {}),
         onRollback: () => {
           if (target) setRequests((prev) => prev.map((r) => (r.id === reqId ? target : r)));
         },
       });
+    }
+    if (target && target.type === 'guardian') {
+      const targetParentId = target.targetEntityId || reqId.replace(/^REQ-PAR-/, '');
+      const mappedParentStatus: ParentAccountRecord['verificationStatus'] =
+        status === 'verified' || status === 'approved'
+          ? 'verified'
+          : status === 'suspended' || status === 'rejected'
+            ? 'suspended'
+            : 'pending';
+      handleUpdateParentStatus(targetParentId, mappedParentStatus, reason);
+      return;
     }
     if (target && target.type === 'school') {
       const mappedSchoolStatus: SchoolRecord['status'] =
@@ -4568,6 +4680,29 @@ export default function App() {
             setRequests((prev) => prev.map((r) => (r.id === reqId ? target : r)));
           }
         );
+        if (
+          mappedSchoolStatus === 'active' ||
+          mappedSchoolStatus === 'approved' ||
+          mappedSchoolStatus === 'rejected' ||
+          mappedSchoolStatus === 'suspended'
+        ) {
+          void syncEntityUserStatusInFirestore({
+            collectionName: 'schools',
+            entityId: nextSchool.id,
+            ownerUid: nextSchool.ownerUid,
+            decision:
+              mappedSchoolStatus === 'active' || mappedSchoolStatus === 'approved'
+                ? 'approve'
+                : mappedSchoolStatus === 'rejected'
+                  ? 'reject'
+                  : 'suspend',
+            role: 'school_admin',
+            schoolId: nextSchool.id,
+            note: reason,
+            actorRole: 'central_admin',
+            applicationId: reqId,
+          });
+        }
       }
       dispatchNotification({
         roleTarget: 'school_admin',
@@ -4631,6 +4766,33 @@ export default function App() {
         b(`বিদ্যালয়ের অবস্থা "${status}" হয়েছে।`, `School status updated to ${status}.`, lang),
         () => setSchools((prev) => prev.map((s) => (s.id === schoolId ? target : s)))
       );
+      if (
+        status === 'active' ||
+        status === 'approved' ||
+        status === 'verified' ||
+        status === 'suspended' ||
+        status === 'rejected' ||
+        status === 'deactivated'
+      ) {
+        void syncEntityUserStatusInFirestore({
+          collectionName: 'schools',
+          entityId: updatedSchool.id,
+          ownerUid: updatedSchool.ownerUid,
+          decision:
+            status === 'active' || status === 'approved' || status === 'verified'
+              ? 'approve'
+              : status === 'suspended'
+                ? 'suspend'
+                : status === 'rejected'
+                  ? 'reject'
+                  : 'deactivate',
+          role: 'school_admin',
+          schoolId: updatedSchool.id,
+          note: reason,
+          actorRole: 'central_admin',
+          applicationId: `REQ-SCH-${updatedSchool.id}`,
+        });
+      }
     }
     if (target) {
       appendAuditLog({
@@ -6166,11 +6328,19 @@ export default function App() {
     setNotifications((prev) => [...newItems, ...prev]);
   };
 
-  const handleRegisterTeacher = async (newTeacher: TeacherRecord) => {
+  const handleRegisterTeacher = async (
+    newTeacher: TeacherRecord,
+    rawPassword?: string
+  ): Promise<{ ok: boolean; error?: string }> => {
     const check = canPerformActionUnderSettings(systemSettings, 'new_teacher_registration');
     if (!check.allowed) {
-      showToast(b(check.reasonBn ?? 'নতুন শিক্ষক নিবন্ধন বন্ধ রয়েছে।', check.reasonEn ?? 'Teacher registration is paused.', lang));
-      return;
+      const msg = b(
+        check.reasonBn ?? 'নতুন শিক্ষক নিবন্ধন বন্ধ রয়েছে।',
+        check.reasonEn ?? 'Teacher registration is paused.',
+        lang
+      );
+      showToast(msg);
+      return { ok: false, error: msg };
     }
     const reqId = `TREQ-${Date.now().toString().slice(-4)}`;
     const newTeacherReq: TeacherChangeRequest = {
@@ -6191,7 +6361,49 @@ export default function App() {
       status: 'pending',
     };
 
-    setTeachers((prev) => [newTeacher, ...prev]);
+    let assignedOwnerUid = newTeacher.ownerUid;
+    if (newTeacher.email && rawPassword && rawPassword.length >= 6) {
+      const atomicRes = await registerPortalAccountAtomic({
+        email: newTeacher.email,
+        password: rawPassword,
+        displayName: newTeacher.nameEn || newTeacher.nameBn,
+        phone: newTeacher.mobile,
+        username: newTeacher.username || newTeacher.teacherCode,
+        uniqueIdCode: newTeacher.teacherCode,
+        requestedRole: 'teacher',
+        schoolId: newTeacher.schoolId || 'GLOBAL',
+        teacherId: newTeacher.id,
+        entityCollection: 'teachers',
+        entityDocId: newTeacher.id,
+        entityPayload: buildFirestoreTeacherPayload(
+          { ...newTeacher, status: 'pending' },
+          'pending'
+        ) as unknown as Record<string, unknown>,
+        applicationId: reqId,
+        applicationPayload: {
+          applicationType: 'teacher',
+          schoolId: newTeacher.schoolId || 'GLOBAL',
+          applicantName: newTeacher.nameBn || newTeacher.nameEn,
+          targetEntityId: newTeacher.id,
+          details: `${newTeacher.nameBn} (${newTeacher.teacherCode})`,
+        },
+      });
+      if (!atomicRes.ok) {
+        const errMsg = mapFirebaseAuthErrorMessage(
+          { code: atomicRes.errorCode, message: atomicRes.errorMessage },
+          lang
+        );
+        showToast(errMsg);
+        return { ok: false, error: errMsg };
+      }
+      assignedOwnerUid = atomicRes.uid;
+    }
+
+    const teacherWithUid: TeacherRecord = assignedOwnerUid
+      ? { ...newTeacher, ownerUid: assignedOwnerUid }
+      : newTeacher;
+
+    setTeachers((prev) => [teacherWithUid, ...prev]);
     setTeacherRequests((prev) => [newTeacherReq, ...prev]);
     setRtdbSyncStatus('syncing');
     setRtdbSyncTick((v) => v + 1);
@@ -6200,7 +6412,10 @@ export default function App() {
       const resp = await authorizedApiFetch(resolveApiUrl('/api/portal/register'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ entityType: 'teacher', payload: newTeacher }),
+        body: JSON.stringify({
+          entityType: 'teacher',
+          payload: rawPassword ? { ...teacherWithUid, password: rawPassword } : teacherWithUid,
+        }),
       });
       const data = (await resp.json().catch(() => ({}))) as {
         ok?: boolean;
@@ -6209,22 +6424,21 @@ export default function App() {
         errorEn?: string;
       };
       if (!resp.ok || !data.ok) {
-        setTeachers((prev) => prev.filter((t) => t.id !== newTeacher.id));
+        setTeachers((prev) => prev.filter((t) => t.id !== teacherWithUid.id));
         setTeacherRequests((prev) => prev.filter((r) => r.id !== reqId));
         setRtdbSyncStatus('error');
         setRtdbSyncTick((v) => v + 1);
-        showToast(
-          b(
-            data.errorBn ?? 'শিক্ষক নিবন্ধন সার্ভারে সংরক্ষণ করা যায়নি।',
-            data.errorEn ?? 'Teacher registration failed on server.',
-            lang
-          )
+        const errMsg = b(
+          data.errorBn ?? 'শিক্ষক নিবন্ধন সার্ভারে সংরক্ষণ করা যায়নি।',
+          data.errorEn ?? 'Teacher registration failed on server.',
+          lang
         );
-        return;
+        showToast(errMsg);
+        return { ok: false, error: errMsg };
       }
 
-      const savedTeacher = data.entity ? { ...newTeacher, ...data.entity } : newTeacher;
-      setTeachers((prev) => prev.map((t) => (t.id === newTeacher.id ? savedTeacher : t)));
+      const savedTeacher = data.entity ? { ...teacherWithUid, ...data.entity } : teacherWithUid;
+      setTeachers((prev) => prev.map((t) => (t.id === teacherWithUid.id ? savedTeacher : t)));
 
       void persistMutation({
         collection: 'teacherRequests',
@@ -6283,18 +6497,19 @@ export default function App() {
           lang
         )
       );
+      return { ok: true };
     } catch {
-      setTeachers((prev) => prev.filter((t) => t.id !== newTeacher.id));
+      setTeachers((prev) => prev.filter((t) => t.id !== teacherWithUid.id));
       setTeacherRequests((prev) => prev.filter((r) => r.id !== reqId));
       setRtdbSyncStatus('error');
       setRtdbSyncTick((v) => v + 1);
-      showToast(
-        b(
-          'ইন্টারনেট বা সার্ভার সংযোগ না থাকায় শিক্ষক নিবন্ধন সম্পন্ন হয়নি।',
-          'Unable to reach server to complete teacher registration.',
-          lang
-        )
+      const errMsg = b(
+        'ইন্টারনেট বা সার্ভার সংযোগ না থাকায় শিক্ষক নিবন্ধন সম্পন্ন হয়নি।',
+        'Unable to reach server to complete teacher registration.',
+        lang
       );
+      showToast(errMsg);
+      return { ok: false, error: errMsg };
     }
   };
 
@@ -6560,6 +6775,30 @@ export default function App() {
       successToast: b(`${updated.nameBn}-এর অবস্থা ${status} করা হয়েছে।`, `Teacher status updated to ${status}.`, lang),
       onRollback: () => setTeachers((prev) => prev.map((t) => (t.id === teacherId ? existing : t))),
     });
+    if (
+      status === 'active' ||
+      status === 'suspended' ||
+      status === 'rejected' ||
+      status === 'deactivated'
+    ) {
+      void syncEntityUserStatusInFirestore({
+        collectionName: 'teachers',
+        entityId: updated.id,
+        ownerUid: updated.ownerUid,
+        decision:
+          status === 'active'
+            ? 'approve'
+            : status === 'suspended'
+              ? 'suspend'
+              : status === 'rejected'
+                ? 'reject'
+                : 'deactivate',
+        role: 'teacher',
+        schoolId: updated.schoolId,
+        note: reason,
+        actorRole,
+      });
+    }
     appendAuditLog({
       who: actor,
       role: actorRole,
@@ -10709,6 +10948,8 @@ export default function App() {
               onReturnForRevision={handleReturnForRevision}
               onAssignSchoolCodes={handleAssignSchoolCodes}
               onRegisterTeacher={handleRegisterTeacher}
+              registeredParents={registeredParents}
+              onUpdateParentStatus={handleUpdateParentStatus}
               onEditTeacherInfo={handleEditTeacherInfo}
               onTeacherWorkflowAction={handleTeacherWorkflowAction}
               onUpdateTeacherStatus={(teacherId, status, reason) =>
@@ -11497,7 +11738,7 @@ export default function App() {
           open={addAdminOpen}
           lang={lang}
           onClose={() => setAddAdminOpen(false)}
-          onAddAdmin={(adm) => {
+          onAddAdmin={async (adm, password) => {
             const res = createSubordinateAdmin(adminAccounts, activeCentralAdmin, {
               name: adm.name,
               username: adm.username,
@@ -11507,28 +11748,55 @@ export default function App() {
               permissions: adm.permissions ?? ['schools', 'verification'],
             });
             if (!res.ok || !res.created) {
-              showToast(b(res.errorBn ?? 'অ্যাডমিন যোগ করা যায়নি।', res.errorEn ?? 'Could not add admin.', lang));
-              return;
+              const errMsg = b(res.errorBn ?? 'অ্যাডমিন যোগ করা যায়নি।', res.errorEn ?? 'Could not add admin.', lang);
+              showToast(errMsg);
+              return { ok: false, error: errMsg };
             }
-            const createdAdmin = res.created;
+            let provisionedUid: string | undefined;
+            if (password) {
+              const prov = await provisionSubAdminInFirebaseAndFirestore({
+                email: adm.email,
+                password,
+                displayName: adm.name,
+                phone: adm.mobile,
+                username: adm.username,
+                accessLevel: adm.accessLevel,
+              });
+              if (!prov.ok) {
+                const errMsg = mapFirebaseAuthErrorMessage(
+                  { code: prov.errorCode, message: prov.errorMessage },
+                  lang
+                );
+                showToast(errMsg);
+                return { ok: false, error: errMsg };
+              }
+              provisionedUid = prov.uid;
+            }
+            const createdAdmin: AdminAccount = provisionedUid
+              ? { ...res.created, id: provisionedUid }
+              : res.created;
             const prevAdmins = adminAccounts;
-            setAdminAccounts(res.accounts);
+            const nextAccounts = res.accounts.map((a) =>
+              a.id === res.created!.id ? createdAdmin : a
+            );
+            setAdminAccounts(nextAccounts);
             void persistMutation({
               collection: 'adminAccounts',
               action: 'upsert',
               item: createdAdmin as unknown as Record<string, unknown>,
-              successToast: b('নতুন Sub-Admin আমন্ত্রণ পাঠানো ও ডাটাবেজে সংরক্ষিত হয়েছে।', 'New Subordinate Admin added.', lang),
+              successToast: b('নতুন Sub-Admin আমন্ত্রণ পাঠানো ও ডাটাবেজে সংরক্ষিত হয়েছে।', 'New Subordinate Admin added and provisioned in Firebase.', lang),
               onRollback: () => setAdminAccounts(prevAdmins),
             });
             appendAuditLog({
               who: `${CENTRAL_ADMIN_CREDENTIALS.displayNameBn} (Central Admin)`,
               role: 'central_admin',
               what: 'নতুন Sub-Admin যুক্ত',
-              targetName: `${res.created.name} (${res.created.username})`,
-              requestId: res.created.id,
+              targetName: `${createdAdmin.name} (${createdAdmin.username})`,
+              requestId: createdAdmin.id,
               oldValue: 'Uninvited',
-              newValue: res.created.accessLevel,
+              newValue: createdAdmin.accessLevel,
             });
+            return { ok: true };
           }}
         />
       )}
@@ -11608,9 +11876,7 @@ export default function App() {
         existingTeachers={teachers}
         lang={lang}
         onClose={() => setPublicTeacherRegOpen(false)}
-        onRegister={(newTeacher) => {
-          void handleRegisterTeacher(newTeacher);
-        }}
+        onRegister={(newTeacher, password) => handleRegisterTeacher(newTeacher, password)}
       />
 
       <LoginModal
@@ -11705,18 +11971,66 @@ export default function App() {
         admins={adminAccounts}
         students={students}
         existingParents={registeredParents}
-        onRegistered={async (parent, updatedStudents, autoLogin) => {
+        onRegistered={async (parent, updatedStudents, _autoLogin, rawPassword) => {
           const prevParents = registeredParents;
           const prevStudents = students;
-          setRegisteredParents((prev) => [parent, ...prev]);
+          const firstLinked = updatedStudents.find((s) => parent.linkedChildIds.includes(s.id));
+          const reqId = `REQ-PAR-${parent.id}`;
+          let assignedOwnerUid = parent.ownerUid;
+
+          if (parent.email && rawPassword && rawPassword.length >= 6) {
+            const atomicRes = await registerPortalAccountAtomic({
+              email: parent.email,
+              password: rawPassword,
+              displayName: parent.name,
+              phone: parent.mobile,
+              username: parent.username,
+              uniqueIdCode: parent.uniqueIdCode,
+              requestedRole: 'guardian',
+              schoolId: firstLinked?.schoolId || 'global',
+              parentId: parent.id,
+              entityCollection: 'parents',
+              entityDocId: parent.id,
+              entityPayload: buildFirestoreParentPayload(
+                { ...parent, verificationStatus: 'pending' },
+                'pending',
+                firstLinked?.schoolId
+              ) as unknown as Record<string, unknown>,
+              applicationId: reqId,
+              applicationPayload: {
+                applicationType: 'guardian',
+                schoolId: firstLinked?.schoolId || 'global',
+                applicantName: parent.name,
+                targetEntityId: parent.id,
+                details: `${parent.name} (${parent.mobile} • ${parent.email})`,
+              },
+            });
+            if (!atomicRes.ok) {
+              const errMsg = mapFirebaseAuthErrorMessage(
+                { code: atomicRes.errorCode, message: atomicRes.errorMessage },
+                lang
+              );
+              showToast(errMsg);
+              return { ok: false, error: errMsg };
+            }
+            assignedOwnerUid = atomicRes.uid;
+          }
+
+          const pendingParent: ParentAccountRecord = {
+            ...parent,
+            verificationStatus: 'pending',
+            ...(assignedOwnerUid ? { ownerUid: assignedOwnerUid } : {}),
+          };
+
+          setRegisteredParents((prev) => [pendingParent, ...prev]);
           setStudents(updatedStudents);
           setRtdbSyncStatus('syncing');
           setRtdbSyncTick((v) => v + 1);
           try {
-            const resp = await fetch(resolveApiUrl('/api/portal/register'), {
+            const resp = await authorizedApiFetch(resolveApiUrl('/api/portal/register'), {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ entityType: 'guardian', payload: parent }),
+              body: JSON.stringify({ entityType: 'guardian', payload: pendingParent }),
             });
             const data = (await resp.json().catch(() => ({}))) as {
               ok?: boolean;
@@ -11730,19 +12044,35 @@ export default function App() {
               setStudents(prevStudents);
               setRtdbSyncStatus('error');
               setRtdbSyncTick((v) => v + 1);
-              showToast(
-                b(
-                  data.errorBn ?? 'অভিভাবক নিবন্ধন সার্ভারে সংরক্ষণ করা যায়নি।',
-                  data.errorEn ?? 'Parent registration failed on server.',
-                  lang
-                )
+              const errMsg = b(
+                data.errorBn ?? 'অভিভাবক নিবন্ধন সার্ভারে সংরক্ষণ করা যায়নি।',
+                data.errorEn ?? 'Parent registration failed on server.',
+                lang
               );
-              return;
+              showToast(errMsg);
+              return { ok: false, error: errMsg };
             }
-            const savedParent = data.entity ? { ...parent, ...data.entity } : parent;
+            const savedParent = data.entity ? { ...pendingParent, ...data.entity } : pendingParent;
             setRegisteredParents((prev) => prev.map((p) => (p.id === parent.id ? savedParent : p)));
-            if (data.portalToken) {
-              savePortalApiToken(data.portalToken);
+            if (savedParent.verificationStatus !== 'verified') {
+              const parentReq: ApprovalRequest = {
+                id: reqId,
+                type: 'guardian',
+                typeLabelBn: 'নতুন অভিভাবক (Parent) অনুমোদন',
+                typeLabelEn: 'New Parent Registration',
+                applicantName: savedParent.name,
+                schoolName: firstLinked?.schoolNameBn ?? 'অভিভাবক নিবন্ধন',
+                schoolId: firstLinked?.schoolId ?? 'global',
+                targetEntityId: savedParent.id,
+                submittedAt: savedParent.createdAt || new Date().toISOString().slice(0, 10),
+                verificationStatus: 'pending',
+                status: 'pending',
+                priority: 'normal',
+                details: `${savedParent.name} (${savedParent.mobile}${savedParent.email ? ` • ${savedParent.email}` : ''})`,
+              };
+              setRequests((prev) =>
+                prev.some((r) => r.id === parentReq.id) ? prev : [parentReq, ...prev]
+              );
             }
             persistArrayDelta({
               collection: 'students',
@@ -11755,29 +12085,26 @@ export default function App() {
             }
             setRtdbSyncStatus('synced');
             setRtdbSyncTick((v) => v + 1);
-            showToast(b('Parent অ্যাকাউন্ট সফলভাবে নিবন্ধিত ও সংরক্ষিত হয়েছে!', 'Parent account registered and saved!', lang));
-            if (autoLogin) {
-              completePortalLoginSession({
-                role: 'guardian',
-                displayName: savedParent.name,
-                parentId: savedParent.id,
-                guardianMobile: savedParent.mobile,
-                studentId: savedParent.linkedChildIds[0],
-                linkedStudentIds: savedParent.linkedChildIds,
-              });
-            }
+            showToast(
+              b(
+                'Parent অ্যাকাউন্ট নিবন্ধন ডাটাবেজে সংরক্ষিত হয়েছে। ইমেইল যাচাই ও অ্যাডমিন অনুমোদনের পর লগইন করা যাবে।',
+                'Parent account saved. Verify your email and await Admin approval before signing in.',
+                lang
+              )
+            );
+            return { ok: true };
           } catch {
             setRegisteredParents(prevParents);
             setStudents(prevStudents);
             setRtdbSyncStatus('error');
             setRtdbSyncTick((v) => v + 1);
-            showToast(
-              b(
-                'ইন্টারনেট বা সার্ভার সংযোগ না থাকায় নিবন্ধন সম্পন্ন হয়নি।',
-                'Unable to reach server to complete registration.',
-                lang
-              )
+            const errMsg = b(
+              'ইন্টারনেট বা সার্ভার সংযোগ না থাকায় নিবন্ধন সম্পন্ন হয়নি।',
+              'Unable to reach server to complete registration.',
+              lang
             );
+            showToast(errMsg);
+            return { ok: false, error: errMsg };
           }
         }}
       />

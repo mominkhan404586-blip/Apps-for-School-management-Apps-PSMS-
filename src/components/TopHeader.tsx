@@ -38,7 +38,7 @@ import type {
   TeacherRecord,
   Theme,
 } from '../types';
-import { AVATARS, CENTRAL_ADMIN_CREDENTIALS } from '../data/mockData';
+import { AVATARS, CENTRAL_ADMIN_CREDENTIALS } from '../config/systemDefaults';
 import { b, tr } from '../i18n/translations';
 import {
   NOTIFICATION_CATEGORY_META,

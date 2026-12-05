@@ -42,7 +42,7 @@ import {
 } from 'lucide-react';
 import type { Language, Role, SchoolRecord, StudentRecord, TeacherRecord } from '../types';
 import type { DeviceViewMode } from '../utils/devicePreviewEngine';
-import { AVATARS } from '../data/mockData';
+import { AVATARS } from '../config/systemDefaults';
 import { b, tr } from '../i18n/translations';
 
 export interface NavItem {

@@ -42,7 +42,7 @@ import type {
   TeacherSubjectAssignment,
 } from '../types';
 import { b } from '../i18n/translations';
-import { ALL_CLASSES } from '../data/mockData';
+import { ALL_CLASSES } from '../config/systemDefaults';
 import { getActiveSubjectsForDropdown } from '../utils/centralSubjectAndStructureEngine';
 import {
   buildStudentPublishedRoutineView,

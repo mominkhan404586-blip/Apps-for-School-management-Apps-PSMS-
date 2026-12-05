@@ -13,7 +13,7 @@ import type {
   StudentRecord,
 } from '../types';
 import { b } from '../i18n/translations';
-import { INITIAL_BD_LOCATIONS } from '../data/bdLocations';
+import { INITIAL_BD_LOCATIONS } from '../config/bdLocations';
 import {
   admitStudent6Part,
   checkDuplicateStudent,

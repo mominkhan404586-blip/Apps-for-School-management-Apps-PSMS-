@@ -32,7 +32,7 @@ import type {
   TeacherRecord,
 } from '../types';
 import { b } from '../i18n/translations';
-import { ALL_CLASSES } from '../data/mockData';
+import { ALL_CLASSES } from '../config/systemDefaults';
 import {
   filterNoticesForRecipient,
   generateNoticeImageId,

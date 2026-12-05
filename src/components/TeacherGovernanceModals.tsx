@@ -16,7 +16,7 @@ import type {
   TeacherApprovalCategory,
   TeacherRecord,
 } from '../types';
-import { ALL_CLASSES } from '../data/mockData';
+import { ALL_CLASSES } from '../config/systemDefaults';
 import { b } from '../i18n/translations';
 import {
   getTeacherCategoryMeta,
@@ -719,7 +719,10 @@ export const NewTeacherRegistrationModal: React.FC<{
   existingTeachers?: TeacherRecord[];
   lang: Language;
   onClose: () => void;
-  onRegister: (teacher: TeacherRecord) => void;
+  onRegister: (
+    teacher: TeacherRecord,
+    password?: string
+  ) => Promise<{ ok: boolean; error?: string } | void> | { ok: boolean; error?: string } | void;
 }> = ({ open, existingTeachers = [], lang, onClose, onRegister }) => {
   const [nameBn, setNameBn] = useState('');
   const [nameEn, setNameEn] = useState('');
@@ -729,12 +732,14 @@ export const NewTeacherRegistrationModal: React.FC<{
   const [nidNumber, setNidNumber] = useState('');
   const [mobile, setMobile] = useState('');
   const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [presentAddress, setPresentAddress] = useState('');
   const [permanentAddress, setPermanentAddress] = useState('');
   const [docNid, setDocNid] = useState(true);
   const [docCert, setDocCert] = useState(true);
   const [docPhoto, setDocPhoto] = useState(true);
   const [error, setError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
   const [createdTeacher, setCreatedTeacher] = useState<TeacherRecord | null>(null);
 
   if (!open) return null;
@@ -746,14 +751,38 @@ export const NewTeacherRegistrationModal: React.FC<{
     setNidNumber('');
     setMobile('');
     setEmail('');
+    setPassword('');
     setPresentAddress('');
     setPermanentAddress('');
     setError('');
+    setSubmitting(false);
     onClose();
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setError('');
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      setError(
+        b(
+          'অ্যাকাউন্ট ভেরিফিকেশন ও লগইনের জন্য সঠিক ইমেইল ঠিকানা দেওয়া আবশ্যক।',
+          'A valid email address is required for Firebase Auth verification.',
+          lang
+        )
+      );
+      return;
+    }
+    if (!password.trim() || password.trim().length < 6) {
+      setError(
+        b(
+          'লগইনের জন্য কমপক্ষে ৬ অক্ষরের পাসওয়ার্ড দিন।',
+          'Please set a password of at least 6 characters.',
+          lang
+        )
+      );
+      return;
+    }
     const docs: string[] = [];
     if (docNid) docs.push('জাতীয়_পরিচয়পত্র_(NID).pdf');
     if (docCert) docs.push('শিক্ষাগত_সনদপত্র.pdf');
@@ -767,7 +796,7 @@ export const NewTeacherRegistrationModal: React.FC<{
       nationality,
       nidNumber,
       mobile,
-      email,
+      email: cleanEmail,
       presentAddress,
       permanentAddress,
       documents: docs,
@@ -778,9 +807,25 @@ export const NewTeacherRegistrationModal: React.FC<{
       return;
     }
 
-    onRegister(result.teacher);
-    setCreatedTeacher(result.teacher);
-    setError('');
+    setSubmitting(true);
+    try {
+      const outcome = await onRegister(result.teacher, password.trim());
+      if (outcome && outcome.ok === false) {
+        setError(
+          outcome.error ||
+            b(
+              'শিক্ষক নিবন্ধন ডাটাবেজে সংরক্ষণ করা যায়নি।',
+              'Failed to save teacher registration to database.',
+              lang
+            )
+        );
+        return;
+      }
+      setCreatedTeacher(result.teacher);
+      setError('');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -822,8 +867,8 @@ export const NewTeacherRegistrationModal: React.FC<{
               </div>
               <p className="text-slate-600 dark:text-slate-300">
                 {b(
-                  'এখন লগইন করে Settings থেকে অংশ-খ (শিক্ষাগত যোগ্যতা ও অভিজ্ঞতা) পূরণ করুন এবং "বিদ্যালয়ে যোগদান" মেনু থেকে যেকোনো সক্রিয় বিদ্যালয়ে আবেদন করুন।',
-                  'Next: Log in to complete Part B Professional Profile in Settings, then apply to join any active school.',
+                  'আপনার ইমেইলে ভেরিফিকেশন লিংক পাঠানো হয়েছে। ইমেইল যাচাই এবং অ্যাডমিনের অনুমোদনের পর আপনার গ্লোবাল টিচার আইডি বা ইমেইল দিয়ে লগইন করতে পারবেন।',
+                  'A verification email has been sent. Once your email is verified and Central Admin approves your application, you can sign in to complete Part B and apply to join schools.',
                   lang
                 )}
               </p>
@@ -839,7 +884,7 @@ export const NewTeacherRegistrationModal: React.FC<{
             </div>
           </div>
         ) : (
-          <form onSubmit={handleSubmit} className="flex flex-col flex-1 min-h-0">
+          <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col flex-1 min-h-0">
             <div className="flex-1 overflow-y-auto px-6 py-4 space-y-3 text-xs">
               {error && (
                 <div className="p-2.5 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300">
@@ -920,11 +965,27 @@ export const NewTeacherRegistrationModal: React.FC<{
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold mb-1">{b('ইমেইল', 'Email', lang)}</label>
+                  <label className="block font-semibold mb-1">{b('ইমেইল (ভেরিফিকেশনের জন্য আবশ্যক) *', 'Email *', lang)}</label>
                   <input
                     type="email"
+                    required
+                    data-testid="teacher-reg-email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
+                    placeholder="teacher@example.com"
+                    className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">{b('পাসওয়ার্ড (কমপক্ষে ৬ অক্ষর) *', 'Password (min 6 chars) *', lang)}</label>
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    data-testid="teacher-reg-password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="••••••••"
                     className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
                   />
                 </div>
@@ -969,11 +1030,23 @@ export const NewTeacherRegistrationModal: React.FC<{
               </div>
             </div>
             <div className="shrink-0 flex justify-end gap-2 px-6 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/40">
-              <button type="button" onClick={resetAndClose} className="px-4 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer">
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={resetAndClose}
+                className="px-4 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer disabled:opacity-50"
+              >
                 {b('বাতিল', 'Cancel', lang)}
               </button>
-              <button type="submit" className="px-4 py-2 text-xs font-semibold rounded-lg bg-blue-700 hover:bg-blue-800 text-white cursor-pointer">
-                {b('নিবন্ধন জমা ও ID তৈরি করুন', 'Submit Part A & Generate Teacher ID', lang)}
+              <button
+                type="submit"
+                disabled={submitting}
+                data-testid="teacher-reg-submit-btn"
+                className="px-4 py-2 text-xs font-semibold rounded-lg bg-blue-700 hover:bg-blue-800 text-white cursor-pointer disabled:opacity-60"
+              >
+                {submitting
+                  ? b('সংরক্ষণ হচ্ছে...', 'Saving...', lang)
+                  : b('নিবন্ধন জমা ও ID তৈরি করুন', 'Submit Part A & Generate Teacher ID', lang)}
               </button>
             </div>
           </form>
