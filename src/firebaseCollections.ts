@@ -200,16 +200,26 @@ async function upsertFirestoreDocStrict(
       ? (existingSnap.data() as Record<string, unknown>)
       : null;
 
+    const cleanPayload = stripUndefinedDeep(payload);
     const preservedIdentity: Record<string, unknown> = {};
     if (existingData) {
       for (const key of IMMUTABLE_IDENTITY_KEYS) {
         if (typeof existingData[key] === 'string' && existingData[key]) {
-          preservedIdentity[key] = existingData[key];
+          const existingVal = String(existingData[key]);
+          const incomingVal =
+            typeof cleanPayload[key] === 'string' ? String(cleanPayload[key]) : '';
+          const allowOwnerBackfill =
+            key === 'ownerUid' &&
+            existingVal === user.uid &&
+            incomingVal.length > 0 &&
+            incomingVal !== user.uid;
+          if (!allowOwnerBackfill) {
+            preservedIdentity[key] = existingVal;
+          }
         }
       }
     }
 
-    const cleanPayload = stripUndefinedDeep(payload);
     await setDoc(
       docRef,
       {
@@ -854,6 +864,10 @@ export async function reviewApplicationAndUserInFirestore(input: {
   decision: ApprovalDecision;
   role: Role | 'pending';
   schoolId?: string;
+  teacherId?: string;
+  parentId?: string;
+  email?: string;
+  displayName?: string;
   note?: string;
   actorRole: Role;
 }): Promise<{ ok: boolean; usedCloudFunction: boolean; message: string }> {
@@ -890,45 +904,86 @@ export async function reviewApplicationAndUserInFirestore(input: {
   });
 
   const cleanTargetUid = sanitizeFirestoreId(input.targetUid, 'uid');
+  if (cleanTargetUid === user.uid && isVerifiedBootAdmin() && transition.assignedRole !== 'central_admin') {
+    return {
+      ok: false,
+      usedCloudFunction: false,
+      message: 'Refused to overwrite Super Central Admin profile with non-admin portal role.',
+    };
+  }
+
   const userSnap = await getDoc(doc(db, 'users', cleanTargetUid)).catch(() => null);
   const prevData = userSnap?.exists() ? (userSnap.data() as Record<string, unknown>) : null;
+  if (prevData?.role === 'central_admin' && transition.assignedRole !== 'central_admin') {
+    return {
+      ok: false,
+      usedCloudFunction: false,
+      message: 'Target account belongs to Central Admin and cannot be downgraded via entity approval.',
+    };
+  }
 
-  await setDoc(
-    doc(db, 'users', cleanTargetUid),
-    {
-      uid: cleanTargetUid,
-      email: String(prevData?.email ?? 'user@psms.gov.bd'),
-      displayName: String(prevData?.displayName ?? 'Portal User'),
-      role: transition.assignedRole,
-      status: transition.nextUserStatus,
-      isActive: transition.nextIsActive,
-      ...(transition.assignedSchoolId ? { schoolId: transition.assignedSchoolId } : {}),
-      createdAt: prevData?.createdAt ?? serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    },
-    { merge: true }
-  );
+  const resolvedEmail =
+    (typeof prevData?.email === 'string' && prevData.email.trim()) ||
+    (input.email?.trim().toLowerCase()) ||
+    'user@psms.gov.bd';
+  const resolvedDisplayName =
+    (typeof prevData?.displayName === 'string' && prevData.displayName.trim()) ||
+    (input.displayName?.trim().slice(0, 120)) ||
+    'Portal User';
+  const resolvedTeacherId = input.teacherId?.trim()
+    ? sanitizeFirestoreId(input.teacherId, 'TCH').slice(0, 64)
+    : undefined;
+  const resolvedParentId = input.parentId?.trim()
+    ? sanitizeFirestoreId(input.parentId, 'PAR').slice(0, 64)
+    : undefined;
 
-  await rtdbUpdate(rtdbRef(rtdb, `users/${cleanTargetUid}`), {
+  const isSchoolAdminUpdatingTeacher =
+    input.actorRole === 'school_admin' &&
+    !isVerifiedBootAdmin() &&
+    transition.assignedRole === 'teacher';
+
+  const userDocPatch: Record<string, unknown> = {
     uid: cleanTargetUid,
-    email: String(prevData?.email ?? 'user@psms.gov.bd'),
-    displayName: String(prevData?.displayName ?? 'Portal User'),
+    email: resolvedEmail,
+    displayName: resolvedDisplayName,
     role: transition.assignedRole,
     status: transition.nextUserStatus,
     isActive: transition.nextIsActive,
     ...(transition.assignedSchoolId ? { schoolId: transition.assignedSchoolId } : {}),
+    ...(resolvedTeacherId ? { teacherId: resolvedTeacherId } : {}),
+    ...(!isSchoolAdminUpdatingTeacher && resolvedParentId ? { parentId: resolvedParentId } : {}),
+    createdAt: prevData?.createdAt ?? serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  await setDoc(doc(db, 'users', cleanTargetUid), userDocPatch, { merge: true });
+
+  await rtdbUpdate(rtdbRef(rtdb, `users/${cleanTargetUid}`), {
+    uid: cleanTargetUid,
+    email: resolvedEmail,
+    displayName: resolvedDisplayName,
+    role: transition.assignedRole,
+    status: transition.nextUserStatus,
+    isActive: transition.nextIsActive,
+    ...(transition.assignedSchoolId ? { schoolId: transition.assignedSchoolId } : {}),
+    ...(resolvedTeacherId ? { teacherId: resolvedTeacherId } : {}),
+    ...(resolvedParentId ? { parentId: resolvedParentId } : {}),
     updatedByUid: user.uid,
     updatedAt: rtdbServerTimestamp(),
   }).catch(() => {});
 
   if (input.applicationId) {
     const cleanAppId = sanitizeFirestoreId(input.applicationId, 'APP');
-    await updateDoc(doc(db, 'applications', cleanAppId), {
-      status: transition.nextApplicationStatus,
-      reviewedByUid: user.uid,
-      reviewNote: (input.note || input.decision).slice(0, 300),
-      updatedAt: serverTimestamp(),
-    }).catch(() => {});
+    const appRef = doc(db, 'applications', cleanAppId);
+    const appSnap = await getDoc(appRef).catch(() => null);
+    if (appSnap?.exists()) {
+      await updateDoc(appRef, {
+        status: transition.nextApplicationStatus,
+        reviewedByUid: user.uid,
+        reviewNote: (input.note || input.decision).slice(0, 300),
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+    }
   }
 
   await recordActivityLogInFirestore({
@@ -951,41 +1006,130 @@ export async function syncEntityUserStatusInFirestore(input: {
   collectionName: 'schools' | 'teachers' | 'parents';
   entityId: string;
   ownerUid?: string;
+  email?: string;
+  displayName?: string;
   decision: ApprovalDecision;
   role: Role;
   schoolId?: string;
   note?: string;
   actorRole: Role;
   applicationId?: string;
-}): Promise<{ ok: boolean; syncedUser: boolean; message: string }> {
+}): Promise<{ ok: boolean; syncedUser: boolean; targetUid?: string; message: string }> {
   const user = auth.currentUser;
   if (!user || !user.emailVerified) {
     return { ok: false, syncedUser: false, message: 'Verified Firebase Admin session required.' };
   }
   const cleanId = sanitizeFirestoreId(input.entityId, 'ENT');
-  let targetUid = input.ownerUid?.trim();
+  const isCandidateUidValid = (candidate: unknown): candidate is string =>
+    typeof candidate === 'string' && candidate.trim().length > 0 && candidate.trim() !== user.uid;
+
+  let targetUid = isCandidateUidValid(input.ownerUid) ? input.ownerUid.trim() : undefined;
+  let existingEntityOwnerUid: string | undefined;
+
+  const snap = await getDoc(doc(db, input.collectionName, cleanId)).catch(() => null);
+  const entityData = snap?.exists() ? (snap.data() as Record<string, unknown>) : null;
+  if (typeof entityData?.ownerUid === 'string') {
+    existingEntityOwnerUid = entityData.ownerUid.trim();
+  }
   if (!targetUid) {
-    const snap = await getDoc(doc(db, input.collectionName, cleanId)).catch(() => null);
-    const data = snap?.exists() ? (snap.data() as Record<string, unknown>) : null;
-    if (typeof data?.ownerUid === 'string' && data.ownerUid.trim()) {
-      targetUid = data.ownerUid.trim();
-    } else if (typeof data?.createdByUid === 'string' && data.createdByUid.trim()) {
-      targetUid = data.createdByUid.trim();
+    if (isCandidateUidValid(entityData?.ownerUid)) {
+      targetUid = entityData.ownerUid.trim();
+    } else if (isCandidateUidValid(entityData?.createdByUid)) {
+      targetUid = entityData.createdByUid.trim();
     }
   }
-  if (!targetUid) {
-    return { ok: true, syncedUser: false, message: 'No ownerUid linked to entity.' };
+
+  const canLookupAnyUser = isVerifiedBootAdmin() || input.actorRole === 'central_admin';
+  const cleanSchoolIdForLookup = input.schoolId?.trim()
+    ? sanitizeFirestoreId(input.schoolId, 'SCH').slice(0, 64)
+    : '';
+  const canLookupSchoolTeacher =
+    input.actorRole === 'school_admin' &&
+    input.collectionName === 'teachers' &&
+    cleanSchoolIdForLookup.length > 0;
+
+  if (!targetUid && (canLookupAnyUser || canLookupSchoolTeacher)) {
+    const entityField =
+      input.collectionName === 'schools'
+        ? 'schoolId'
+        : input.collectionName === 'teachers'
+          ? 'teacherId'
+          : 'parentId';
+    const qConstraints = canLookupAnyUser
+      ? [where(entityField, '==', cleanId), limit(5)]
+      : [where(entityField, '==', cleanId), where('schoolId', '==', cleanSchoolIdForLookup), limit(5)];
+    const byEntitySnap = await getDocs(
+      query(collection(db, 'users'), ...qConstraints)
+    ).catch(() => null);
+    const entityMatch = byEntitySnap?.docs.find((d) => {
+      const dData = d.data() as Record<string, unknown>;
+      return d.id !== user.uid && dData.role !== 'central_admin';
+    });
+    if (entityMatch) {
+      targetUid = entityMatch.id;
+    }
   }
-  const outcome = await reviewApplicationAndUserInFirestore({
-    targetUid,
-    applicationId: input.applicationId,
-    decision: input.decision,
-    role: input.role,
-    schoolId: input.schoolId,
-    note: input.note,
-    actorRole: input.actorRole,
-  });
-  return { ok: outcome.ok, syncedUser: true, message: outcome.message };
+
+  if (!targetUid && input.email?.trim() && (canLookupAnyUser || canLookupSchoolTeacher)) {
+    const cleanEmail = input.email.trim().toLowerCase();
+    const qEmailConstraints = canLookupAnyUser
+      ? [where('email', '==', cleanEmail), limit(5)]
+      : [where('email', '==', cleanEmail), where('schoolId', '==', cleanSchoolIdForLookup), limit(5)];
+    const byEmailSnap = await getDocs(
+      query(collection(db, 'users'), ...qEmailConstraints)
+    ).catch(() => null);
+    const emailMatch = byEmailSnap?.docs.find((d) => {
+      const dData = d.data() as Record<string, unknown>;
+      return d.id !== user.uid && dData.role !== 'central_admin';
+    });
+    if (emailMatch) {
+      targetUid = emailMatch.id;
+    }
+  }
+
+  if (!targetUid && input.applicationId) {
+    const cleanAppId = sanitizeFirestoreId(input.applicationId, 'APP');
+    const appSnap = await getDoc(doc(db, 'applications', cleanAppId)).catch(() => null);
+    const appData = appSnap?.exists() ? (appSnap.data() as Record<string, unknown>) : null;
+    if (isCandidateUidValid(appData?.applicantUid)) {
+      targetUid = appData.applicantUid.trim();
+    }
+  }
+
+  if (!targetUid) {
+    return { ok: true, syncedUser: false, message: 'No ownerUid or matching user profile linked to entity.' };
+  }
+
+  try {
+    const outcome = await reviewApplicationAndUserInFirestore({
+      targetUid,
+      applicationId: input.applicationId,
+      decision: input.decision,
+      role: input.role,
+      schoolId: input.schoolId,
+      teacherId: input.collectionName === 'teachers' ? cleanId : undefined,
+      parentId: input.collectionName === 'parents' ? cleanId : undefined,
+      email: input.email,
+      displayName: input.displayName,
+      note: input.note,
+      actorRole: input.actorRole,
+    });
+    if (
+      outcome.ok &&
+      snap?.exists() &&
+      existingEntityOwnerUid !== targetUid &&
+      (canLookupAnyUser || (input.actorRole === 'school_admin' && input.collectionName === 'teachers'))
+    ) {
+      await updateDoc(doc(db, input.collectionName, cleanId), {
+        ownerUid: targetUid,
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+    }
+    return { ok: outcome.ok, syncedUser: outcome.ok, targetUid, message: outcome.message };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, syncedUser: false, targetUid, message: msg };
+  }
 }
 
 export async function removeRtdbEntityNode(path: string): Promise<void> {
@@ -1441,6 +1585,7 @@ const HYDRATED_COLLECTIONS = [
   ['teachers', 150],
   ['students', 250],
   ['parents', 120],
+  ['applications', 100],
   ['classes', 500],
   ['subjects', 500],
   ['academic_years', 100],

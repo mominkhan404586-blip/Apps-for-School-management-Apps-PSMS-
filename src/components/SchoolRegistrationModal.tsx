@@ -5,8 +5,10 @@ import {
   CheckCircle2,
   FileText,
   Info,
+  MailCheck,
   MapPin,
   PenLine,
+  RefreshCw,
   Search,
   ShieldCheck,
   X,
@@ -25,7 +27,16 @@ import {
 } from '../utils/schoolConfigAndAddress';
 import { generateStandardSchoolId } from '../utils/adminAndTeacherIdentityEngine';
 import { RECOMMENDED_SCHOOL_COVERS } from '../config/systemDefaults';
+import { resendVerificationWithCredentials } from '../firebase';
 import { b, tr } from '../i18n/translations';
+
+export interface PortalRegistrationOutcome {
+  ok: boolean;
+  error?: string;
+  verificationEmailSent?: boolean;
+  verificationErrorMessage?: string;
+  verificationEmail?: string;
+}
 
 interface SchoolRegistrationModalProps {
   open: boolean;
@@ -36,7 +47,7 @@ interface SchoolRegistrationModalProps {
   onClose: () => void;
   onRegisterSchool: (
     school: SchoolRecord
-  ) => Promise<{ ok: boolean; error?: string } | void> | { ok: boolean; error?: string } | void;
+  ) => Promise<PortalRegistrationOutcome | void> | PortalRegistrationOutcome | void;
 }
 
 export const SchoolRegistrationModal: React.FC<SchoolRegistrationModalProps> = ({
@@ -81,6 +92,16 @@ export const SchoolRegistrationModal: React.FC<SchoolRegistrationModalProps> = (
   const [fullAddress, setFullAddress] = useState('');
   const [docName, setDocName] = useState('বিদ্যালয়_নিবন্ধন_ও_EIIN_সনদ.pdf');
   const [error, setError] = useState('');
+  const [submittedReceipt, setSubmittedReceipt] = useState<{
+    nameBn: string;
+    code: string;
+    email: string;
+    password: string;
+    verificationSent: boolean;
+    verificationWarning?: string;
+  } | null>(null);
+  const [resendBusy, setResendBusy] = useState(false);
+  const [resendNotice, setResendNotice] = useState<string | null>(null);
 
   const activeDivisions = useMemo(
     () => locationDb.divisions.filter((d) => d.isActive),
@@ -104,6 +125,64 @@ export const SchoolRegistrationModal: React.FC<SchoolRegistrationModalProps> = (
   );
 
   if (!open) return null;
+
+  const resetAndClose = () => {
+    setSubmittedReceipt(null);
+    setResendBusy(false);
+    setResendNotice(null);
+    setNameBn('');
+    setNameEn('');
+    setCode('');
+    setEiin('');
+    setMobile('');
+    setEmail('');
+    setSchoolPassword('');
+    setHeadTeacher('');
+    setError('');
+    onClose();
+  };
+
+  const handleResendVerification = async () => {
+    if (!submittedReceipt) return;
+    setResendBusy(true);
+    setResendNotice(null);
+    try {
+      const res = await resendVerificationWithCredentials(
+        submittedReceipt.email,
+        submittedReceipt.password
+      );
+      if (res.alreadyVerified) {
+        setSubmittedReceipt((prev) => (prev ? { ...prev, verificationSent: true, verificationWarning: undefined } : prev));
+        setResendNotice(
+          b(
+            'এই ইমেইলটি ইতোমধ্যেই ভেরিফাইড! এখন অ্যাডমিন অনুমোদনের পর লগইন করতে পারবেন।',
+            'This Gmail is already verified! You can sign in once Central Admin approves your school.',
+            lang
+          )
+        );
+      } else if (res.sent) {
+        setSubmittedReceipt((prev) => (prev ? { ...prev, verificationSent: true, verificationWarning: undefined } : prev));
+        setResendNotice(
+          b(
+            `${submittedReceipt.email} ঠিকানায় নতুন ভেরিফিকেশন ইমেইল পাঠানো হয়েছে। অনুগ্রহ করে Inbox এবং Spam ফোল্ডার দেখুন।`,
+            `Verification email resent to ${submittedReceipt.email}. Please check Inbox & Spam.`,
+            lang
+          )
+        );
+      } else {
+        setResendNotice(
+          res.errorMessage ||
+            b(
+              'ভেরিফিকেশন ইমেইল পাঠানো যায়নি। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।',
+              'Failed to send verification email. Please wait a moment and try again.',
+              lang
+            )
+        );
+      }
+    } finally {
+      setResendBusy(false);
+    }
+  };
 
   const effectiveType: SchoolTypeCode = manualSchoolTypeMode ? 'OTHER' : schoolType;
   const typePreview = getSchoolTypeConfig(effectiveType);
@@ -311,16 +390,16 @@ export const SchoolRegistrationModal: React.FC<SchoolRegistrationModalProps> = (
         );
         return;
       }
-      setNameBn('');
-      setNameEn('');
-      setCode('');
-      setEiin('');
-      setMobile('');
-      setEmail('');
-      setSchoolPassword('');
-      setHeadTeacher('');
+      setSubmittedReceipt({
+        nameBn: newSchool.nameBn,
+        code: newSchool.code,
+        email: cleanEmail,
+        password: schoolPassword.trim(),
+        verificationSent: outcome ? outcome.verificationEmailSent !== false : true,
+        verificationWarning: outcome?.verificationErrorMessage,
+      });
+      setResendNotice(null);
       setError('');
-      onClose();
     } finally {
       setSubmitting(false);
     }
@@ -365,7 +444,7 @@ export const SchoolRegistrationModal: React.FC<SchoolRegistrationModalProps> = (
             </div>
             <button
               type="button"
-              onClick={onClose}
+              onClick={resetAndClose}
               aria-label={tr('close', lang)}
               className="p-1.5 rounded-lg text-white/80 hover:text-white hover:bg-white/15 cursor-pointer"
             >
@@ -413,6 +492,78 @@ export const SchoolRegistrationModal: React.FC<SchoolRegistrationModalProps> = (
           </div>
         </div>
 
+        {submittedReceipt ? (
+          <div className="p-6 space-y-4 text-xs overflow-y-auto">
+            <div
+              data-testid="school-reg-receipt"
+              className={`p-4 rounded-xl border space-y-2.5 ${
+                submittedReceipt.verificationSent
+                  ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800'
+                  : 'bg-amber-50 dark:bg-amber-950/30 border-amber-300 dark:border-amber-800'
+              }`}
+            >
+              <div className="flex items-center gap-2 text-sm font-bold text-emerald-800 dark:text-emerald-300">
+                <CheckCircle2 className="w-5 h-5 shrink-0" />
+                <span>
+                  {b(
+                    'বিদ্যালয় নিবন্ধন Firebase-এ সংরক্ষিত হয়েছে!',
+                    'School Registration Saved to Firebase!',
+                    lang
+                  )}
+                </span>
+              </div>
+              <div className="font-mono font-bold text-slate-900 dark:text-white">
+                {submittedReceipt.nameBn} · Code: {submittedReceipt.code} · {submittedReceipt.email}
+              </div>
+              {submittedReceipt.verificationSent ? (
+                <p className="text-slate-700 dark:text-slate-300 leading-relaxed flex items-start gap-2">
+                  <MailCheck className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                  <span>
+                    {b(
+                      `${submittedReceipt.email} ঠিকানায় Gmail ভেরিফিকেশন লিংক পাঠানো হয়েছে। ইনবক্স/স্প্যাম ফোল্ডার থেকে লিংক ভেরিফাই করুন; তারপর Central Admin অনুমোদন করলেই স্কুল অ্যাডমিন ড্যাশবোর্ডে লগইন করতে পারবেন।`,
+                      `A Gmail verification link was sent to ${submittedReceipt.email}. Verify the link in Inbox/Spam, and once Central Admin approves the school, you can sign in to the School Admin dashboard.`,
+                      lang
+                    )}
+                  </span>
+                </p>
+              ) : (
+                <p className="text-amber-800 dark:text-amber-200 leading-relaxed">
+                  {submittedReceipt.verificationWarning ||
+                    b(
+                      'অ্যাকাউন্ট তৈরি হয়েছে কিন্তু ভেরিফিকেশন ইমেইল তাৎক্ষণিক পাঠানো যায়নি। নিচের "পুনরায় ভেরিফিকেশন ইমেইল পাঠান" বাটনে ক্লিক করুন।',
+                      'Account saved, but the verification email could not be dispatched automatically. Click "Resend Verification Email" below.',
+                      lang
+                    )}
+                </p>
+              )}
+              {resendNotice && (
+                <p className="text-xs font-semibold text-blue-700 dark:text-blue-300 bg-white/70 dark:bg-slate-900/60 p-2 rounded-lg">
+                  {resendNotice}
+                </p>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+              <button
+                type="button"
+                disabled={resendBusy}
+                data-testid="school-reg-resend-btn"
+                onClick={() => void handleResendVerification()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-blue-300 dark:border-blue-700 text-blue-700 dark:text-blue-300 font-semibold hover:bg-blue-50 dark:hover:bg-blue-950/30 cursor-pointer disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${resendBusy ? 'animate-spin' : ''}`} />
+                <span>{b('পুনরায় ভেরিফিকেশন ইমেইল পাঠান', 'Resend Verification Email', lang)}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="school-reg-done-btn"
+                onClick={resetAndClose}
+                className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold cursor-pointer"
+              >
+                {b('ঠিক আছে', 'Done', lang)}
+              </button>
+            </div>
+          </div>
+        ) : (
         <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col flex-1 min-h-0 text-xs">
           <div className="overflow-y-auto flex-1 px-6 py-4 space-y-5">
             {/* Blue Strip Title + Info Bar */}
@@ -810,7 +961,7 @@ export const SchoolRegistrationModal: React.FC<SchoolRegistrationModalProps> = (
             <button
               type="button"
               disabled={submitting}
-              onClick={onClose}
+              onClick={resetAndClose}
               className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 font-semibold cursor-pointer disabled:opacity-50"
             >
               {tr('cancel', lang)}
@@ -830,6 +981,7 @@ export const SchoolRegistrationModal: React.FC<SchoolRegistrationModalProps> = (
             </button>
           </div>
         </form>
+        )}
       </div>
     </div>
   );

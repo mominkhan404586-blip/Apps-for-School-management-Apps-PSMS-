@@ -16,6 +16,7 @@ import {
   registerWithFirebaseEmail,
   reloadCurrentFirebaseUser,
   resendFirebaseVerificationEmail,
+  resendVerificationWithCredentials,
   resolveAndSyncFirebaseUser,
   sendFirebasePasswordReset,
   signInWithFirebaseEmail,
@@ -79,12 +80,13 @@ export const FirebaseEmailAuthModal: React.FC<FirebaseEmailAuthModalProps> = ({
     setLoading(true);
     try {
       const user = await signInWithFirebaseEmail(email, password);
+      await user.reload().catch(() => {});
       if (!user.emailVerified) {
         setAwaitingVerificationEmail(user.email ?? email.trim());
         setSuccessMsg(
           b(
-            'আপনার ইমেইল এখনো ভেরিফাই করা হয়নি। ইনবক্স/স্প্যাম ফোল্ডার থেকে ভেরিফিকেশন লিংকে ক্লিক করুন বা নতুন লিংক পাঠান।',
-            'Your email is not verified yet. Please click the verification link in your inbox or resend it below.',
+            'আপনার ইমেইল এখনো ভেরিফাই করা হয়নি। ইনবক্স/স্প্যাম ফোল্ডার থেকে ভেরিফিকেশন লিংকে ক্লিক করুন বা নিচের "পুনরায় পাঠান" বাটনে ক্লিক করুন।',
+            'Your Gmail is not verified yet. Click the verification link in your inbox or press "Resend" below.',
             lang
           )
         );
@@ -94,13 +96,26 @@ export const FirebaseEmailAuthModal: React.FC<FirebaseEmailAuthModalProps> = ({
       const resolved = await resolveAndSyncFirebaseUser(user);
       if (resolved.blockedReasonBn || resolved.blockedReasonEn) {
         await signOutFirebase().catch(() => {});
-        setError(b(resolved.blockedReasonBn ?? 'অ্যাকাউন্ট ব্লক করা হয়েছে।', resolved.blockedReasonEn ?? 'Account is blocked.', lang));
+        if (resolved.pendingApproval) {
+          setSuccessMsg(
+            b(
+              resolved.blockedReasonBn ?? 'আপনার ইমেইল যাচাই হয়েছে — এখন অ্যাডমিন অনুমোদনের অপেক্ষায় রয়েছে।',
+              resolved.blockedReasonEn ?? 'Email verified — your account is pending Admin approval.',
+              lang
+            )
+          );
+          onPendingApprovalNotice?.(user.email ?? email.trim());
+        } else {
+          setError(b(resolved.blockedReasonBn ?? 'অ্যাকাউন্ট ব্লক করা হয়েছে।', resolved.blockedReasonEn ?? 'Account is blocked.', lang));
+        }
         return;
       }
       if (resolved.session) {
+        setAwaitingVerificationEmail(null);
         onAuthSuccess(resolved.session);
         onClose();
-      } else if (resolved.pendingRoleSelection) {
+      } else if (resolved.pendingRoleSelection || resolved.pendingApproval) {
+        await signOutFirebase().catch(() => {});
         onPendingApprovalNotice?.(user.email ?? email.trim());
         onClose();
       }
@@ -138,7 +153,7 @@ export const FirebaseEmailAuthModal: React.FC<FirebaseEmailAuthModalProps> = ({
       setAwaitingVerificationEmail(user.email ?? email.trim());
       setSuccessMsg(
         b(
-          `${user.email ?? email.trim()} ঠিকানায় একটি ইমেইল ভেরিফিকেশন লিংক পাঠানো হয়েছে। লিংকে ক্লিক করার পর নিচের "ভেরিফিকেশন সম্পন্ন হয়েছে" বাটনে ক্লিক করুন।`,
+          `${user.email ?? email.trim()} ঠিকানায় একটি ইমেইল ভেরিফিকেশন লিংক পাঠানো হয়েছে। লিংকে ক্লিক করার পর নিচের "ভেরিফিকেশন যাচাই করুন" বাটনে ক্লিক করুন।`,
           `Verification email sent to ${user.email ?? email.trim()}. Click the link in your inbox, then press "Check Verification" below.`,
           lang
         )
@@ -154,7 +169,28 @@ export const FirebaseEmailAuthModal: React.FC<FirebaseEmailAuthModalProps> = ({
     setError(null);
     setLoading(true);
     try {
-      await resendFirebaseVerificationEmail();
+      try {
+        await resendFirebaseVerificationEmail();
+      } catch (primaryErr) {
+        if (email.trim() && password) {
+          const fallbackRes = await resendVerificationWithCredentials(email, password);
+          if (fallbackRes.alreadyVerified) {
+            setSuccessMsg(
+              b(
+                'আপনার ইমেইলটি ইতোমধ্যেই ভেরিফাইড হয়েছে! এখন "ভেরিফিকেশন যাচাই করুন" বাটনে ক্লিক করুন।',
+                'Your email is already verified! Press "Check Verification" now.',
+                lang
+              )
+            );
+            return;
+          }
+          if (!fallbackRes.sent) {
+            throw new Error(fallbackRes.errorMessage || 'Failed to resend verification email.');
+          }
+        } else {
+          throw primaryErr;
+        }
+      }
       setSuccessMsg(
         b(
           'নতুন ভেরিফিকেশন ইমেইল পাঠানো হয়েছে। অনুগ্রহ করে ইনবক্স ও স্প্যাম ফোল্ডার দেখুন।',
@@ -173,15 +209,19 @@ export const FirebaseEmailAuthModal: React.FC<FirebaseEmailAuthModalProps> = ({
     setError(null);
     setLoading(true);
     try {
-      const refreshed = await reloadCurrentFirebaseUser();
+      let refreshed = await reloadCurrentFirebaseUser();
+      if (!refreshed && email.trim() && password) {
+        refreshed = await signInWithFirebaseEmail(email, password);
+        await refreshed.reload().catch(() => {});
+      }
       if (!refreshed) {
-        setError(b('পুনরায় লগইন করে চেষ্টা করুন।', 'Please sign in again to recheck verification.', lang));
+        setError(b('পুনরায় ইমেইল ও পাসওয়ার্ড দিয়ে লগইন করে চেষ্টা করুন।', 'Please enter your email and password and sign in to recheck verification.', lang));
         return;
       }
       if (!refreshed.emailVerified) {
         setError(
           b(
-            'ইমেইল এখনো ভেরিফাইড দেখাচ্ছে না। ইমেইলের লিংকে ক্লিক করে কয়েক সেকেন্ড পর আবার চেষ্টা করুন।',
+            'ইমেইল এখনো ভেরিফাইড দেখাচ্ছে না। ইনবক্স/স্প্যাম থেকে ভেরিফিকেশন লিংকে ক্লিক করে কয়েক সেকেন্ড পর আবার চেষ্টা করুন।',
             'Email still shows unverified. Please click the verification link in your inbox first.',
             lang
           )
@@ -191,16 +231,22 @@ export const FirebaseEmailAuthModal: React.FC<FirebaseEmailAuthModalProps> = ({
       const resolved = await resolveAndSyncFirebaseUser(refreshed);
       if (resolved.blockedReasonBn || resolved.blockedReasonEn) {
         await signOutFirebase().catch(() => {});
-        setError(
-          b(
-            resolved.blockedReasonBn ?? 'আপনার অ্যাকাউন্ট এখনো অনুমোদনের অপেক্ষায় বা স্থগিত রয়েছে।',
-            resolved.blockedReasonEn ?? 'Your account is pending approval or blocked.',
-            lang
-          )
-        );
+        if (resolved.pendingApproval) {
+          onPendingApprovalNotice?.(refreshed.email ?? '');
+          onClose();
+        } else {
+          setError(
+            b(
+              resolved.blockedReasonBn ?? 'আপনার অ্যাকাউন্ট এখনো অনুমোদনের অপেক্ষায় বা স্থগিত রয়েছে।',
+              resolved.blockedReasonEn ?? 'Your account is pending approval or blocked.',
+              lang
+            )
+          );
+        }
         return;
       }
       if (resolved.session) {
+        setAwaitingVerificationEmail(null);
         onAuthSuccess(resolved.session);
         onClose();
       } else {

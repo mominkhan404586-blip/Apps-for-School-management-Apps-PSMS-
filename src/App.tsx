@@ -198,7 +198,10 @@ import { CentralAdminViews } from './components/CentralAdminViews';
 import { SchoolAdminViews } from './components/SchoolAdminViews';
 import { GuardianViews } from './components/GuardianViews';
 import { TeacherAcademicWorkspace } from './components/TeacherAcademicWorkspace';
-import { SchoolRegistrationModal } from './components/SchoolRegistrationModal';
+import {
+  SchoolRegistrationModal,
+  type PortalRegistrationOutcome,
+} from './components/SchoolRegistrationModal';
 import { PortalLandingHub } from './components/PortalLandingHub';
 import { ApplicationStatusTrackerModal } from './components/PortalIllustrations';
 import { NewTeacherRegistrationModal } from './components/TeacherGovernanceModals';
@@ -219,6 +222,7 @@ import {
   type FirebaseEmailAuthTab,
 } from './components/FirebaseEmailAuthModal';
 import {
+  activateLegacyPortalAccount,
   applyRealtimeUserToSession,
   auth,
   changeFirebaseUserPassword,
@@ -253,6 +257,7 @@ import {
   removeRtdbEntityNode,
   submitApplicationToFirestore,
   subscribeFirestoreAcademicYears,
+  subscribeFirestoreApplications,
   subscribeFirestoreAttendance,
   subscribeFirestoreClasses,
   subscribeFirestoreExamRoutines,
@@ -308,7 +313,11 @@ import {
   buildFirestoreParentPayload,
   buildFirestoreSchoolPayload,
   buildFirestoreTeacherPayload,
+  mapFirestoreSchoolToRecord,
+  mapFirestoreStudentToRecord,
+  mapFirestoreTeacherToRecord,
   mergeDomainArraysById,
+  shouldBypassLocalBlockForEmailLogin,
 } from './utils/firebaseDataSync';
 import {
   buildPasswordOverrideKey,
@@ -2034,7 +2043,9 @@ export default function App() {
               setSchools((prev) =>
                 mergeDomainArraysById(
                   prev,
-                  col.schools.map((r) => ({ ...r, id: String(r.id || r.schoolId || r._docId) }) as unknown as SchoolRecord)
+                  col.schools
+                    .map((r) => mapFirestoreSchoolToRecord(r as Record<string, unknown>))
+                    .filter((s): s is SchoolRecord => Boolean(s))
                 )
               );
             }
@@ -2042,7 +2053,9 @@ export default function App() {
               setTeachers((prev) =>
                 mergeDomainArraysById(
                   prev,
-                  col.teachers.map((r) => ({ ...r, id: String(r.id || r.teacherId || r._docId) }) as unknown as TeacherRecord),
+                  col.teachers
+                    .map((r) => mapFirestoreTeacherToRecord(r as Record<string, unknown>))
+                    .filter((t): t is TeacherRecord => Boolean(t)),
                   deletedTeacherIdsRef.current
                 )
               );
@@ -2051,7 +2064,9 @@ export default function App() {
               setStudents((prev) =>
                 mergeDomainArraysById(
                   prev,
-                  col.students.map((r) => ({ ...r, id: String(r.id || r.studentId || r._docId) }) as unknown as StudentRecord),
+                  col.students
+                    .map((r) => mapFirestoreStudentToRecord(r as Record<string, unknown>))
+                    .filter((st): st is StudentRecord => Boolean(st)),
                   deletedStudentIdsRef.current
                 )
               );
@@ -2198,6 +2213,65 @@ export default function App() {
                 )
               );
             }
+            if (Array.isArray(col.applications) && col.applications.length > 0) {
+              const mappedApprovalReqs: ApprovalRequest[] = [];
+              const mappedTeacherReqs: TeacherChangeRequest[] = [];
+              col.applications.forEach((raw) => {
+                const appId = String(raw.applicationId || raw._docId || '');
+                if (!appId) return;
+                const appType = String(raw.applicationType || 'school');
+                const appStatus = (raw.status as ApprovalRequest['status']) || 'pending';
+                if (appType === 'teacher') {
+                  mappedTeacherReqs.push({
+                    id: appId,
+                    teacherId: String(raw.targetEntityId || ''),
+                    teacherCode: String(raw.targetEntityId || ''),
+                    teacherNameBn: String(raw.applicantName || 'Teacher'),
+                    schoolId: String(raw.schoolId || 'GLOBAL'),
+                    schoolNameBn: String(raw.schoolId || 'School'),
+                    category: 'new_registration',
+                    titleBn: 'নতুন শিক্ষক নিবন্ধন / অনুমোদন',
+                    titleEn: 'New Teacher Registration / Approval',
+                    requestedBy: String(raw.applicantName || 'Teacher Applicant'),
+                    currentValue: 'New Applicant',
+                    proposedValue: String(raw.details || 'Teacher'),
+                    reason: String(raw.reviewNote || raw.details || 'Teacher approval request'),
+                    submittedAt: 'Firestore Sync',
+                    status:
+                      appStatus === 'approved' || appStatus === 'rejected' || appStatus === 'under_review'
+                        ? appStatus
+                        : 'pending',
+                  });
+                } else if (appType === 'school' || appType === 'guardian') {
+                  mappedApprovalReqs.push({
+                    id: appId,
+                    type: appType === 'guardian' ? 'guardian' : 'school',
+                    typeLabelBn:
+                      appType === 'guardian'
+                        ? 'নতুন অভিভাবক (Parent) অনুমোদন'
+                        : 'নতুন বিদ্যালয় নিবন্ধন',
+                    typeLabelEn:
+                      appType === 'guardian'
+                        ? 'New Parent Registration'
+                        : 'New School Registration',
+                    applicantName: String(raw.applicantName || 'Applicant'),
+                    schoolName: String(raw.schoolId || ''),
+                    schoolId: String(raw.schoolId || 'global'),
+                    targetEntityId: String(raw.targetEntityId || appId),
+                    submittedAt: 'Firestore Sync',
+                    status: appStatus,
+                    priority: 'normal',
+                    details: String(raw.details || ''),
+                  });
+                }
+              });
+              if (mappedApprovalReqs.length > 0) {
+                setRequests((prev) => mergeDomainArraysById(prev, mappedApprovalReqs));
+              }
+              if (mappedTeacherReqs.length > 0) {
+                setTeacherRequests((prev) => mergeDomainArraysById(prev, mappedTeacherReqs));
+              }
+            }
             if (Array.isArray(col.school_configs) && col.school_configs.length > 0) {
               const setupPatch: Record<string, SchoolSetupConfig> = {};
               const permPatch: Record<string, TeacherSubjectPermissionConfig> = {};
@@ -2312,48 +2386,15 @@ export default function App() {
           const next = [...prev];
           remoteSchools.forEach((rs) => {
             const idx = next.findIndex((s) => s.id === rs.schoolId);
+            const mapped = mapFirestoreSchoolToRecord(
+              rs as unknown as Record<string, unknown>,
+              idx >= 0 ? next[idx] : undefined
+            );
+            if (!mapped) return;
             if (idx >= 0) {
-              next[idx] = {
-                ...next[idx],
-                ownerUid:
-                  typeof rs.ownerUid === 'string' && rs.ownerUid ? rs.ownerUid : next[idx].ownerUid,
-                nameBn: String(rs.nameBn || next[idx].nameBn),
-                nameEn: String(rs.nameEn || next[idx].nameEn),
-                eiin: String(rs.eiin || next[idx].eiin),
-                status: (rs.status as SchoolRecord['status']) || next[idx].status,
-              };
+              next[idx] = mapped;
             } else {
-              next.unshift({
-                id: String(rs.schoolId),
-                ownerUid: typeof rs.ownerUid === 'string' && rs.ownerUid ? rs.ownerUid : undefined,
-                code: String(rs.schoolId),
-                eiin: String(rs.eiin || ''),
-                nameBn: String(rs.nameBn || ''),
-                nameEn: String(rs.nameEn || ''),
-                schoolType: 'PRIMARY',
-                mobile: '',
-                email: '',
-                cluster: '',
-                division: '',
-                district: '',
-                upazila: '',
-                union: '',
-                village: '',
-                fullAddress: '',
-                addressSource: 'AUTOMATIC',
-                headTeacher: '',
-                adminUsername: String(rs.schoolId),
-                studentCount: 0,
-                teacherCount: 0,
-                classRange: 'Class 1 - Class 5',
-                approvedClasses: ['Class 1', 'Class 2', 'Class 3', 'Class 4', 'Class 5'],
-                academicYear: '২০২৬',
-                status: (rs.status as SchoolRecord['status']) || 'pending',
-                registrationMethod: 'ONLINE',
-                documents: [],
-                verifiedDate: '',
-                attendanceRate: 0,
-              });
+              next.unshift(mapped);
             }
           });
           return next;
@@ -2413,38 +2454,15 @@ export default function App() {
             const tId = String(rt.teacherId || '');
             if (!tId || deletedTeacherIdsRef.current.has(tId)) return;
             const idx = next.findIndex((t) => t.id === tId);
+            const mapped = mapFirestoreTeacherToRecord(
+              rt as unknown as Record<string, unknown>,
+              idx >= 0 ? next[idx] : undefined
+            );
+            if (!mapped) return;
             if (idx >= 0) {
-              next[idx] = {
-                ...next[idx],
-                ownerUid:
-                  typeof rt.ownerUid === 'string' && rt.ownerUid ? rt.ownerUid : next[idx].ownerUid,
-                schoolId: String(rt.schoolId || next[idx].schoolId),
-                nameBn: String(rt.nameBn || next[idx].nameBn),
-                nameEn: String(rt.nameEn || next[idx].nameEn),
-                designation: String(rt.designation || next[idx].designation),
-                email: String(rt.email || next[idx].email),
-                mobile: String(rt.mobile || next[idx].mobile),
-                status: (rt.status as TeacherRecord['status']) || next[idx].status,
-              };
+              next[idx] = mapped;
             } else {
-              next.unshift({
-                id: tId,
-                ownerUid: typeof rt.ownerUid === 'string' && rt.ownerUid ? rt.ownerUid : undefined,
-                teacherCode: tId,
-                schoolId: String(rt.schoolId || ''),
-                schoolNameBn: String(rt.schoolId || ''),
-                nameBn: String(rt.nameBn || ''),
-                nameEn: String(rt.nameEn || ''),
-                designation: String(rt.designation || ''),
-                qualification: '',
-                joiningDate: new Date().toISOString().slice(0, 10),
-                subjects: [],
-                assignedClasses: [],
-                email: String(rt.email || ''),
-                mobile: String(rt.mobile || ''),
-                status: (rt.status as TeacherRecord['status']) || 'pending',
-                performanceScore: 0,
-              });
+              next.unshift(mapped);
             }
           });
           return next;
@@ -2463,45 +2481,15 @@ export default function App() {
             const stId = String(rs.studentId || '');
             if (!stId || deletedStudentIdsRef.current.has(stId)) return;
             const idx = next.findIndex((st) => st.id === stId);
+            const mapped = mapFirestoreStudentToRecord(
+              rs as unknown as Record<string, unknown>,
+              idx >= 0 ? next[idx] : undefined
+            );
+            if (!mapped) return;
             if (idx >= 0) {
-              next[idx] = {
-                ...next[idx],
-                schoolId: String(rs.schoolId || next[idx].schoolId),
-                nameBn: String(rs.nameBn || next[idx].nameBn),
-                nameEn: String(rs.nameEn || next[idx].nameEn),
-                className: String(rs.className || next[idx].className),
-                section: String(rs.section || next[idx].section),
-                roll: typeof rs.roll === 'number' ? rs.roll : next[idx].roll,
-                guardianMobile: String(rs.guardianMobile || next[idx].guardianMobile),
-                status: (rs.status as StudentRecord['status']) || next[idx].status,
-              };
+              next[idx] = mapped;
             } else {
-              next.unshift({
-                id: stId,
-                permanentId: stId,
-                activationCode: '',
-                guardianLinkCode: '',
-                schoolId: String(rs.schoolId || ''),
-                schoolNameBn: String(rs.schoolId || ''),
-                nameBn: String(rs.nameBn || ''),
-                nameEn: String(rs.nameEn || ''),
-                dob: '',
-                birthRegNo: '',
-                gender: 'Male',
-                fatherName: '',
-                motherName: '',
-                bloodGroup: '',
-                className: String(rs.className || ''),
-                section: String(rs.section || ''),
-                roll: typeof rs.roll === 'number' ? rs.roll : 1,
-                guardianMobile: String(rs.guardianMobile || ''),
-                status: (rs.status as StudentRecord['status']) || 'active',
-                attendancePct: 0,
-                heightCm: 0,
-                weightKg: 0,
-                stipendStatus: 'not_applied',
-                admissionHistory: [],
-              });
+              next.unshift(mapped);
             }
           });
           return next;
@@ -2863,6 +2851,68 @@ export default function App() {
       fsScope
     );
 
+    const unsubApplications = subscribeFirestoreApplications(
+      (remoteApps) => {
+        if (!remoteApps || remoteApps.length === 0) return;
+        const mappedApprovalReqs: ApprovalRequest[] = [];
+        const mappedTeacherReqs: TeacherChangeRequest[] = [];
+        remoteApps.forEach((raw) => {
+          if (!raw.applicationId) return;
+          if (raw.applicationType === 'teacher') {
+            mappedTeacherReqs.push({
+              id: raw.applicationId,
+              teacherId: raw.targetEntityId,
+              teacherCode: raw.targetEntityId,
+              teacherNameBn: raw.applicantName,
+              schoolId: raw.schoolId || 'GLOBAL',
+              schoolNameBn: raw.schoolId || 'School',
+              category: 'new_registration',
+              titleBn: 'নতুন শিক্ষক নিবন্ধন / অনুমোদন',
+              titleEn: 'New Teacher Registration / Approval',
+              requestedBy: raw.applicantName,
+              currentValue: 'New Applicant',
+              proposedValue: raw.details,
+              reason: raw.reviewNote || raw.details,
+              submittedAt: raw.updatedAtLabel || 'Live Sync',
+              status:
+                raw.status === 'approved' || raw.status === 'rejected' || raw.status === 'under_review'
+                  ? raw.status
+                  : 'pending',
+            });
+          } else if (raw.applicationType === 'school' || raw.applicationType === 'guardian') {
+            mappedApprovalReqs.push({
+              id: raw.applicationId,
+              type: raw.applicationType === 'guardian' ? 'guardian' : 'school',
+              typeLabelBn:
+                raw.applicationType === 'guardian'
+                  ? 'নতুন অভিভাবক (Parent) অনুমোদন'
+                  : 'নতুন বিদ্যালয় নিবন্ধন',
+              typeLabelEn:
+                raw.applicationType === 'guardian'
+                  ? 'New Parent Registration'
+                  : 'New School Registration',
+              applicantName: raw.applicantName,
+              schoolName: raw.schoolId,
+              schoolId: raw.schoolId || 'global',
+              targetEntityId: raw.targetEntityId,
+              submittedAt: raw.updatedAtLabel || 'Live Sync',
+              status: raw.status,
+              priority: 'normal',
+              details: raw.details,
+            });
+          }
+        });
+        if (mappedApprovalReqs.length > 0) {
+          setRequests((prev) => mergeDomainArraysById(prev, mappedApprovalReqs));
+        }
+        if (mappedTeacherReqs.length > 0) {
+          setTeacherRequests((prev) => mergeDomainArraysById(prev, mappedTeacherReqs));
+        }
+      },
+      undefined,
+      fsScope
+    );
+
     return () => {
       unsubSchools();
       unsubNotices();
@@ -2883,6 +2933,7 @@ export default function App() {
       unsubResultSubmissions();
       unsubFees();
       unsubSchoolConfigs();
+      unsubApplications();
     };
   }, [
     authStatus,
@@ -3173,7 +3224,7 @@ export default function App() {
   const handleUnifiedLoginSubmit = async (
     identifier: string,
     passwordInput: string
-  ): Promise<{ ok: boolean; message?: string }> => {
+  ): Promise<{ ok: boolean; message?: string; needsLegacyActivation?: boolean }> => {
     setAuthError(null);
     setAuthNotice(null);
 
@@ -3189,14 +3240,19 @@ export default function App() {
       };
     }
 
-    const completeFirebaseEmailSignIn = async (email: string) => {
+    const completeFirebaseEmailSignIn = async (
+      email: string
+    ): Promise<{ ok: boolean; message?: string; needsLegacyActivation?: boolean }> => {
       try {
         const user = await signInWithFirebaseEmail(email, passwordInput);
+        await user.reload().catch(() => {});
         if (!user.emailVerified) {
+          let resent = false;
           try {
             await resendFirebaseVerificationEmail();
+            resent = true;
           } catch {
-            // ignore duplicate recent send
+            // ignore rate-limit / duplicate recent send
           }
           setEmailAuthPrefill(user.email ?? email);
           setEmailAuthInitialTab('signin');
@@ -3204,8 +3260,12 @@ export default function App() {
           return {
             ok: false,
             message: b(
-              'আপনার ইমেইল এখনো যাচাইকৃত নয়। ইনবক্স থেকে ভেরিফিকেশন লিংকে ক্লিক করুন অথবা অ্যাকাউন্ট পপ-আপ থেকে যাচাই করুন।',
-              'Your email is not verified yet. Check your inbox or verify from the prompt.',
+              resent
+                ? 'আপনার Gmail এখনো যাচাইকৃত নয়। ইনবক্স/Spam-এ ভেরিফিকেশন লিংক পাঠানো হয়েছে — লিংকে ক্লিক করে পপ-আপ থেকে "যাচাই পরীক্ষা করুন" চাপুন।'
+                : 'আপনার Gmail এখনো যাচাইকৃত নয়। ইনবক্স/Spam থেকে ভেরিফিকেশন লিংকে ক্লিক করুন অথবা অ্যাকাউন্ট পপ-আপ থেকে পুনরায় পাঠান।',
+              resent
+                ? 'Your Gmail is not verified yet. A fresh verification link was sent — click it in your Inbox/Spam, then verify in the prompt.'
+                : 'Your Gmail is not verified yet. Click the verification link in your Inbox/Spam or resend from the prompt.',
               lang
             ),
           };
@@ -3225,11 +3285,13 @@ export default function App() {
           };
         }
         if (!resolved.session) {
+          await signOutFirebase();
+          clearStoredPortalSession();
           return {
             ok: false,
             message: b(
-              'এই অ্যাকাউন্টের জন্য এখনো পোর্টাল রোল সক্রিয় হয়নি।',
-              'No portal role assigned yet for this account.',
+              'এই অ্যাকাউন্টের জন্য এখনো পোর্টাল রোল বা অ্যাডমিন অনুমোদন সক্রিয় হয়নি।',
+              'No portal role or Admin approval is active yet for this account.',
               lang
             ),
           };
@@ -3246,6 +3308,33 @@ export default function App() {
         showToast(b('সফলভাবে লগইন সম্পন্ন হয়েছে।', 'Signed in successfully.', lang));
         return { ok: true };
       } catch (err) {
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: string }).code ?? '')
+            : '';
+        const cleanEmail = email.trim().toLowerCase();
+        const hasUnlinkedLegacyEntity =
+          (code === 'auth/user-not-found' || code === 'auth/invalid-credential') &&
+          (schools.some(
+            (s) => (s.email || '').trim().toLowerCase() === cleanEmail && !s.ownerUid
+          ) ||
+            teachers.some(
+              (t) => (t.email || '').trim().toLowerCase() === cleanEmail && !t.ownerUid
+            ) ||
+            registeredParents.some(
+              (p) => (p.email || '').trim().toLowerCase() === cleanEmail && !p.ownerUid
+            ));
+        if (hasUnlinkedLegacyEntity) {
+          return {
+            ok: false,
+            needsLegacyActivation: true,
+            message: b(
+              'এই অনুমোদিত অ্যাকাউন্টটির Firebase Auth প্রোফাইল এখনো অ্যাক্টিভেট হয়নি অথবা পাসওয়ার্ড সিঙ্ক প্রয়োজন। নিচের "Activate Account" থেকে অ্যাক্টিভেট করুন।',
+              'This record does not have an activated Firebase Auth account yet. Use "Activate Account" below to link your Gmail & password.',
+              lang
+            ),
+          };
+        }
         recordFailedLoginAttempt(identifier);
         return { ok: false, message: mapFirebaseAuthErrorMessage(err, lang) };
       }
@@ -3280,7 +3369,10 @@ export default function App() {
       };
 
       if (!resp.ok || !data.ok) {
-        if (resp.status === 403 || data.errorCode === 'STUDENT_LOGIN_DISABLED') {
+        if (shouldBypassLocalBlockForEmailLogin(identifier, data.errorCode, data.errorEn ?? data.errorBn)) {
+          return completeFirebaseEmailSignIn(identifier.trim().toLowerCase());
+        }
+        if (resp.status === 403 || data.errorCode === 'STUDENT_LOGIN_DISABLED' || data.errorCode === 'ACCOUNT_BLOCKED') {
           return {
             ok: false,
             message: b(
@@ -3290,24 +3382,29 @@ export default function App() {
             ),
           };
         }
-        const nextThrottle = recordFailedLoginAttempt(identifier);
-        return {
-          ok: false,
-          message: !nextThrottle.allowed
-            ? b(nextThrottle.errorBn ?? data.errorBn ?? '', nextThrottle.errorEn ?? data.errorEn ?? '', lang)
-            : b(
-                data.errorBn ?? 'লগইন তথ্য বা পাসওয়ার্ড সঠিক নয়।',
-                data.errorEn ?? 'Invalid credentials or password.',
-                lang
-              ),
-        };
+        const shouldFallbackToClientOrFirebase =
+          resp.status === 404 ||
+          data.errorCode === 'NOT_FOUND_LOCALLY';
+        if (!shouldFallbackToClientOrFirebase) {
+          const nextThrottle = recordFailedLoginAttempt(identifier);
+          return {
+            ok: false,
+            message: !nextThrottle.allowed
+              ? b(nextThrottle.errorBn ?? data.errorBn ?? '', nextThrottle.errorEn ?? data.errorEn ?? '', lang)
+              : b(
+                  data.errorBn ?? 'লগইন তথ্য বা পাসওয়ার্ড সঠিক নয়।',
+                  data.errorEn ?? 'Invalid credentials or password.',
+                  lang
+                ),
+          };
+        }
       }
 
-      if (data.kind === 'firebase_email' && data.email) {
+      if (resp.ok && data.ok && data.kind === 'firebase_email' && data.email) {
         return completeFirebaseEmailSignIn(data.email);
       }
 
-      if (data.kind === 'portal_authenticated' && data.session && data.portalToken) {
+      if (resp.ok && data.ok && data.kind === 'portal_authenticated' && data.session && data.portalToken) {
         clearLoginThrottle(identifier);
         savePortalApiToken(data.portalToken);
         completePortalLoginSession({
@@ -3335,7 +3432,7 @@ export default function App() {
         return { ok: true };
       }
     } catch {
-      // Network unreachable / offline: fall back gracefully to local cache check below
+      // Network unreachable / offline: fall back gracefully to local / Firebase Auth check below
     }
 
     const outcome = resolveUnifiedPortalLogin({
@@ -3378,12 +3475,26 @@ export default function App() {
       return completeFirebaseEmailSignIn(outcome.email);
     }
 
+    if (shouldBypassLocalBlockForEmailLogin(identifier, undefined, outcome.errorEn)) {
+      return completeFirebaseEmailSignIn(identifier.trim().toLowerCase());
+    }
+
+    const isUnmatchedNonEmail =
+      !identifier.includes('@') && /not found|পাওয়া যায়নি|matched/i.test(`${outcome.errorEn} ${outcome.errorBn}`);
     const nextThrottle = recordFailedLoginAttempt(identifier);
+    const baseMsg = !nextThrottle.allowed
+      ? b(nextThrottle.errorBn ?? outcome.errorBn, nextThrottle.errorEn ?? outcome.errorEn, lang)
+      : b(outcome.errorBn, outcome.errorEn, lang);
     return {
       ok: false,
-      message: !nextThrottle.allowed
-        ? b(nextThrottle.errorBn ?? outcome.errorBn, nextThrottle.errorEn ?? outcome.errorEn, lang)
-        : b(outcome.errorBn, outcome.errorEn, lang),
+      message:
+        isUnmatchedNonEmail && nextThrottle.allowed
+          ? `${baseMsg} ${b(
+              'নতুন ব্রাউজার বা মোবাইল APK থেকে সরাসরি আপনার নিবন্ধিত Gmail (@) ও পাসওয়ার্ড দিয়ে লগইন করুন।',
+              'On a new browser or mobile APK, sign in directly with your registered Gmail (@) and password.',
+              lang
+            )}`
+          : baseMsg,
     };
   };
 
@@ -4338,7 +4449,7 @@ export default function App() {
   // Central Admin Handlers
   const handleRegisterSchool = async (
     newSchool: SchoolRecord
-  ): Promise<{ ok: boolean; error?: string }> => {
+  ): Promise<PortalRegistrationOutcome> => {
     const check = canPerformActionUnderSettings(systemSettings, 'new_school_registration');
     if (!check.allowed) {
       const msg = b(
@@ -4349,6 +4460,24 @@ export default function App() {
       showToast(msg);
       return { ok: false, error: msg };
     }
+
+    const cleanEmail = (newSchool.email || '').trim().toLowerCase();
+    const cleanAdminUser = (newSchool.adminUsername || '').trim().toLowerCase();
+    const duplicateLocalSchool = schools.find(
+      (s) =>
+        (cleanEmail && (s.email || '').trim().toLowerCase() === cleanEmail) ||
+        (cleanAdminUser && (s.adminUsername || '').trim().toLowerCase() === cleanAdminUser)
+    );
+    if (duplicateLocalSchool) {
+      const errMsg = b(
+        'এই ইমেইল বা অ্যাডমিন ইউজারনেম দিয়ে ইতিমধ্যেই একটি বিদ্যালয় নিবন্ধিত আছে।',
+        'A school with this email or admin username is already registered.',
+        lang
+      );
+      showToast(errMsg);
+      return { ok: false, error: errMsg };
+    }
+
     const newSchoolReq: ApprovalRequest = {
       id: `REQ-SCH-${newSchool.id}`,
       type: 'school',
@@ -4376,6 +4505,10 @@ export default function App() {
     };
 
     let assignedOwnerUid = newSchool.ownerUid;
+    let verificationEmailSent: boolean | undefined;
+    let verificationErrorMessage: string | undefined;
+    let firebaseSaved = false;
+
     if (
       newSchool.email &&
       newSchool.loginPassword &&
@@ -4414,6 +4547,9 @@ export default function App() {
         return { ok: false, error: errMsg };
       }
       assignedOwnerUid = atomicRes.uid;
+      verificationEmailSent = atomicRes.verificationEmailSent;
+      verificationErrorMessage = atomicRes.verificationErrorMessage;
+      firebaseSaved = true;
     }
 
     const schoolWithUid: SchoolRecord = assignedOwnerUid
@@ -4438,6 +4574,23 @@ export default function App() {
         errorEn?: string;
       };
       if (!resp.ok || !data.ok) {
+        if (firebaseSaved && resp.status !== 409) {
+          setRtdbSyncStatus('synced');
+          setRtdbSyncTick((v) => v + 1);
+          showToast(
+            b(
+              `${schoolWithUid.nameBn} Firebase-এ নিবন্ধিত হয়েছে।`,
+              `${schoolWithUid.nameEn} saved to Firebase.`,
+              lang
+            )
+          );
+          return {
+            ok: true,
+            verificationEmailSent,
+            verificationErrorMessage,
+            verificationEmail: cleanEmail || undefined,
+          };
+        }
         setSchools((prev) => prev.filter((s) => s.id !== schoolWithUid.id));
         setRequests((prev) => prev.filter((r) => r.id !== newSchoolReq.id));
         setRtdbSyncStatus('error');
@@ -4482,8 +4635,30 @@ export default function App() {
           lang
         )
       );
-      return { ok: true };
+      return {
+        ok: true,
+        verificationEmailSent,
+        verificationErrorMessage,
+        verificationEmail: cleanEmail || undefined,
+      };
     } catch {
+      if (firebaseSaved) {
+        setRtdbSyncStatus('synced');
+        setRtdbSyncTick((v) => v + 1);
+        showToast(
+          b(
+            `${schoolWithUid.nameBn} সরাসরি Firebase Auth ও Firestore-এ নিবন্ধিত হয়েছে।`,
+            `${schoolWithUid.nameEn} registered directly in Firebase Auth & Firestore.`,
+            lang
+          )
+        );
+        return {
+          ok: true,
+          verificationEmailSent,
+          verificationErrorMessage,
+          verificationEmail: cleanEmail || undefined,
+        };
+      }
       setSchools((prev) => prev.filter((s) => s.id !== schoolWithUid.id));
       setRequests((prev) => prev.filter((r) => r.id !== newSchoolReq.id));
       setRtdbSyncStatus('error');
@@ -4589,12 +4764,36 @@ export default function App() {
         collectionName: 'parents',
         entityId: updatedParent.id,
         ownerUid: updatedParent.ownerUid,
+        email: updatedParent.email,
+        displayName: updatedParent.name,
         decision: nextStatus === 'verified' ? 'approve' : 'suspend',
         role: 'guardian',
         schoolId: firstChild?.schoolId,
         note: reason,
         actorRole: 'central_admin',
         applicationId: matchingReq?.id ?? `REQ-PAR-${updatedParent.id}`,
+      }).then((syncRes) => {
+        if (!syncRes.ok) {
+          showToast(
+            b(
+              `Parent Firebase প্রোফাইল সিঙ্ক হয়নি: ${syncRes.message}`,
+              `Parent Firebase user sync warning: ${syncRes.message}`,
+              lang
+            )
+          );
+        } else if (syncRes.targetUid && updatedParent.ownerUid !== syncRes.targetUid) {
+          const linkedParent: ParentAccountRecord = { ...updatedParent, ownerUid: syncRes.targetUid };
+          setRegisteredParents((prev) =>
+            prev.map((p) => (p.id === updatedParent.id ? linkedParent : p))
+          );
+          void persistMutation({
+            collection: 'parents',
+            action: 'upsert',
+            item: linkedParent as unknown as Record<string, unknown>,
+            schoolId: schoolScopeId,
+            firestoreSync: () => syncParentToFirestore(linkedParent, firstChild?.schoolId),
+          });
+        }
       });
     }
 
@@ -4642,9 +4841,9 @@ export default function App() {
     }
     if (target && target.type === 'school') {
       const mappedSchoolStatus: SchoolRecord['status'] =
-        status === 'verified' ? 'active' : status;
+        status === 'verified' || status === 'approved' ? 'active' : status;
       const mappedApprovalStatus =
-        mappedSchoolStatus === 'active' || mappedSchoolStatus === 'approved'
+        mappedSchoolStatus === 'active'
           ? 'approved'
           : mappedSchoolStatus === 'rejected'
             ? 'rejected'
@@ -4682,7 +4881,6 @@ export default function App() {
         );
         if (
           mappedSchoolStatus === 'active' ||
-          mappedSchoolStatus === 'approved' ||
           mappedSchoolStatus === 'rejected' ||
           mappedSchoolStatus === 'suspended'
         ) {
@@ -4690,8 +4888,10 @@ export default function App() {
             collectionName: 'schools',
             entityId: nextSchool.id,
             ownerUid: nextSchool.ownerUid,
+            email: nextSchool.email,
+            displayName: nextSchool.headTeacher || nextSchool.nameEn || nextSchool.nameBn,
             decision:
-              mappedSchoolStatus === 'active' || mappedSchoolStatus === 'approved'
+              mappedSchoolStatus === 'active'
                 ? 'approve'
                 : mappedSchoolStatus === 'rejected'
                   ? 'reject'
@@ -4701,6 +4901,22 @@ export default function App() {
             note: reason,
             actorRole: 'central_admin',
             applicationId: reqId,
+          }).then((syncRes) => {
+            if (!syncRes.ok) {
+              showToast(
+                b(
+                  `School Admin Firebase প্রোফাইল সিঙ্ক হয়নি: ${syncRes.message}`,
+                  `School Admin Firebase user sync warning: ${syncRes.message}`,
+                  lang
+                )
+              );
+            } else if (syncRes.targetUid && nextSchool.ownerUid !== syncRes.targetUid) {
+              const linkedSchool: SchoolRecord = { ...nextSchool, ownerUid: syncRes.targetUid };
+              setSchools((prev) =>
+                prev.map((s) => (s.id === nextSchool.id ? linkedSchool : s))
+              );
+              syncSchoolAndNotifyFailure(linkedSchool);
+            }
           });
         }
       }
@@ -4730,31 +4946,33 @@ export default function App() {
   };
 
   const handleUpdateSchoolStatus = (schoolId: string, status: SchoolRecord['status'], reason: string) => {
+    const normalizedStatus: SchoolRecord['status'] =
+      status === 'approved' || status === 'verified' ? 'active' : status;
     const target = schools.find((s) => s.id === schoolId);
     const nextAppStatus =
-      status === 'active' || status === 'approved' || status === 'verified'
+      normalizedStatus === 'active'
         ? 'approved'
-        : status === 'rejected'
+        : normalizedStatus === 'rejected'
           ? 'rejected'
-          : status === 'under_review'
+          : normalizedStatus === 'under_review'
             ? 'under_review'
-            : status === 'revision_requested'
+            : normalizedStatus === 'revision_requested'
               ? 'revision_requested'
               : target?.approvalStatus;
     if (target) {
       const updatedSchool: SchoolRecord = {
         ...target,
-        status,
+        status: normalizedStatus,
         approvalStatus: nextAppStatus,
-        verifiedDate: status === 'active' || status === 'approved' ? todayIso : target.verifiedDate,
+        verifiedDate: normalizedStatus === 'active' ? todayIso : target.verifiedDate,
         approvalHistory: [
           {
             id: `APH-${Date.now().toString().slice(-5)}`,
             date: todayIso,
             actor: `${CENTRAL_ADMIN_CREDENTIALS.displayNameBn} (Central Admin)`,
-            action: `Status Changed to ${status}`,
+            action: `Status Changed to ${normalizedStatus}`,
             fromStatus: target.status,
-            toStatus: status,
+            toStatus: normalizedStatus,
             note: reason || undefined,
           },
           ...(target.approvalHistory ?? []),
@@ -4763,27 +4981,27 @@ export default function App() {
       setSchools((prev) => prev.map((s) => (s.id === schoolId ? updatedSchool : s)));
       syncSchoolAndNotifyFailure(
         updatedSchool,
-        b(`বিদ্যালয়ের অবস্থা "${status}" হয়েছে।`, `School status updated to ${status}.`, lang),
+        b(`বিদ্যালয়ের অবস্থা "${normalizedStatus}" হয়েছে।`, `School status updated to ${normalizedStatus}.`, lang),
         () => setSchools((prev) => prev.map((s) => (s.id === schoolId ? target : s)))
       );
       if (
-        status === 'active' ||
-        status === 'approved' ||
-        status === 'verified' ||
-        status === 'suspended' ||
-        status === 'rejected' ||
-        status === 'deactivated'
+        normalizedStatus === 'active' ||
+        normalizedStatus === 'suspended' ||
+        normalizedStatus === 'rejected' ||
+        normalizedStatus === 'deactivated'
       ) {
         void syncEntityUserStatusInFirestore({
           collectionName: 'schools',
           entityId: updatedSchool.id,
           ownerUid: updatedSchool.ownerUid,
+          email: updatedSchool.email,
+          displayName: updatedSchool.headTeacher || updatedSchool.nameEn || updatedSchool.nameBn,
           decision:
-            status === 'active' || status === 'approved' || status === 'verified'
+            normalizedStatus === 'active'
               ? 'approve'
-              : status === 'suspended'
+              : normalizedStatus === 'suspended'
                 ? 'suspend'
-                : status === 'rejected'
+                : normalizedStatus === 'rejected'
                   ? 'reject'
                   : 'deactivate',
           role: 'school_admin',
@@ -4791,6 +5009,22 @@ export default function App() {
           note: reason,
           actorRole: 'central_admin',
           applicationId: `REQ-SCH-${updatedSchool.id}`,
+        }).then((syncRes) => {
+          if (!syncRes.ok) {
+            showToast(
+              b(
+                `School Admin Firebase প্রোফাইল সিঙ্ক হয়নি: ${syncRes.message}`,
+                `School Admin Firebase user sync warning: ${syncRes.message}`,
+                lang
+              )
+            );
+          } else if (syncRes.targetUid && updatedSchool.ownerUid !== syncRes.targetUid) {
+            const linkedSchool: SchoolRecord = { ...updatedSchool, ownerUid: syncRes.targetUid };
+            setSchools((prev) =>
+              prev.map((s) => (s.id === schoolId ? linkedSchool : s))
+            );
+            syncSchoolAndNotifyFailure(linkedSchool);
+          }
         });
       }
     }
@@ -6331,7 +6565,7 @@ export default function App() {
   const handleRegisterTeacher = async (
     newTeacher: TeacherRecord,
     rawPassword?: string
-  ): Promise<{ ok: boolean; error?: string }> => {
+  ): Promise<PortalRegistrationOutcome> => {
     const check = canPerformActionUnderSettings(systemSettings, 'new_teacher_registration');
     if (!check.allowed) {
       const msg = b(
@@ -6342,6 +6576,24 @@ export default function App() {
       showToast(msg);
       return { ok: false, error: msg };
     }
+
+    const cleanEmail = (newTeacher.email || '').trim().toLowerCase();
+    const cleanUsername = (newTeacher.username || '').trim().toLowerCase();
+    const duplicateLocalTeacher = teachers.find(
+      (t) =>
+        (cleanEmail && (t.email || '').trim().toLowerCase() === cleanEmail) ||
+        (cleanUsername && (t.username || '').trim().toLowerCase() === cleanUsername)
+    );
+    if (duplicateLocalTeacher) {
+      const errMsg = b(
+        'এই ইমেইল বা ইউজারনেম দিয়ে ইতিমধ্যেই একজন শিক্ষক নিবন্ধিত আছেন।',
+        'A teacher with this email or username is already registered.',
+        lang
+      );
+      showToast(errMsg);
+      return { ok: false, error: errMsg };
+    }
+
     const reqId = `TREQ-${Date.now().toString().slice(-4)}`;
     const newTeacherReq: TeacherChangeRequest = {
       id: reqId,
@@ -6362,6 +6614,10 @@ export default function App() {
     };
 
     let assignedOwnerUid = newTeacher.ownerUid;
+    let verificationEmailSent: boolean | undefined;
+    let verificationErrorMessage: string | undefined;
+    let firebaseSaved = false;
+
     if (newTeacher.email && rawPassword && rawPassword.length >= 6) {
       const atomicRes = await registerPortalAccountAtomic({
         email: newTeacher.email,
@@ -6397,6 +6653,9 @@ export default function App() {
         return { ok: false, error: errMsg };
       }
       assignedOwnerUid = atomicRes.uid;
+      verificationEmailSent = atomicRes.verificationEmailSent;
+      verificationErrorMessage = atomicRes.verificationErrorMessage;
+      firebaseSaved = true;
     }
 
     const teacherWithUid: TeacherRecord = assignedOwnerUid
@@ -6424,6 +6683,23 @@ export default function App() {
         errorEn?: string;
       };
       if (!resp.ok || !data.ok) {
+        if (firebaseSaved && resp.status !== 409) {
+          setRtdbSyncStatus('synced');
+          setRtdbSyncTick((v) => v + 1);
+          showToast(
+            b(
+              `নতুন শিক্ষক ${teacherWithUid.nameBn} Firebase-এ নিবন্ধিত হয়েছেন।`,
+              `Teacher ${teacherWithUid.nameEn} saved to Firebase.`,
+              lang
+            )
+          );
+          return {
+            ok: true,
+            verificationEmailSent,
+            verificationErrorMessage,
+            verificationEmail: cleanEmail || undefined,
+          };
+        }
         setTeachers((prev) => prev.filter((t) => t.id !== teacherWithUid.id));
         setTeacherRequests((prev) => prev.filter((r) => r.id !== reqId));
         setRtdbSyncStatus('error');
@@ -6497,8 +6773,30 @@ export default function App() {
           lang
         )
       );
-      return { ok: true };
+      return {
+        ok: true,
+        verificationEmailSent,
+        verificationErrorMessage,
+        verificationEmail: cleanEmail || undefined,
+      };
     } catch {
+      if (firebaseSaved) {
+        setRtdbSyncStatus('synced');
+        setRtdbSyncTick((v) => v + 1);
+        showToast(
+          b(
+            `নতুন শিক্ষক ${teacherWithUid.nameBn} সরাসরি Firebase Auth ও Firestore-এ নিবন্ধিত হয়েছেন।`,
+            `Teacher ${teacherWithUid.nameEn} registered in Firebase Auth & Firestore.`,
+            lang
+          )
+        );
+        return {
+          ok: true,
+          verificationEmailSent,
+          verificationErrorMessage,
+          verificationEmail: cleanEmail || undefined,
+        };
+      }
       setTeachers((prev) => prev.filter((t) => t.id !== teacherWithUid.id));
       setTeacherRequests((prev) => prev.filter((r) => r.id !== reqId));
       setRtdbSyncStatus('error');
@@ -6781,10 +7079,15 @@ export default function App() {
       status === 'rejected' ||
       status === 'deactivated'
     ) {
+      const matchingTReq = teacherRequests.find(
+        (r) => r.teacherId === updated.id && (r.category === 'new_registration' || r.category === 'appointment_approval')
+      );
       void syncEntityUserStatusInFirestore({
         collectionName: 'teachers',
         entityId: updated.id,
         ownerUid: updated.ownerUid,
+        email: updated.email,
+        displayName: updated.nameEn || updated.nameBn,
         decision:
           status === 'active'
             ? 'approve'
@@ -6797,6 +7100,29 @@ export default function App() {
         schoolId: updated.schoolId,
         note: reason,
         actorRole,
+        applicationId: matchingTReq?.id,
+      }).then((syncRes) => {
+        if (!syncRes.ok) {
+          showToast(
+            b(
+              `Teacher Firebase প্রোফাইল সিঙ্ক হয়নি: ${syncRes.message}`,
+              `Teacher Firebase user sync warning: ${syncRes.message}`,
+              lang
+            )
+          );
+        } else if (syncRes.targetUid && updated.ownerUid !== syncRes.targetUid) {
+          const linkedTeacher: TeacherRecord = { ...updated, ownerUid: syncRes.targetUid };
+          setTeachers((prev) =>
+            prev.map((t) => (t.id === updated.id ? linkedTeacher : t))
+          );
+          void persistMutation({
+            collection: 'teachers',
+            action: 'upsert',
+            item: linkedTeacher as unknown as Record<string, unknown>,
+            schoolId: linkedTeacher.schoolId,
+            firestoreSync: () => syncTeacherToFirestore(linkedTeacher),
+          });
+        }
       });
     }
     appendAuditLog({
@@ -7078,6 +7404,56 @@ export default function App() {
         setTeacherRequests((prev) => prev.map((r) => (r.id === reqId ? req : r)));
       },
     });
+
+    if (
+      updatedTeacher.status === 'active' ||
+      updatedTeacher.status === 'rejected' ||
+      updatedTeacher.status === 'suspended' ||
+      updatedTeacher.status === 'deactivated'
+    ) {
+      void syncEntityUserStatusInFirestore({
+        collectionName: 'teachers',
+        entityId: updatedTeacher.id,
+        ownerUid: updatedTeacher.ownerUid,
+        email: updatedTeacher.email,
+        displayName: updatedTeacher.nameEn || updatedTeacher.nameBn,
+        decision:
+          updatedTeacher.status === 'active'
+            ? 'approve'
+            : updatedTeacher.status === 'suspended'
+              ? 'suspend'
+              : updatedTeacher.status === 'rejected'
+                ? 'reject'
+                : 'deactivate',
+        role: 'teacher',
+        schoolId: updatedTeacher.schoolId,
+        note: note || req.reason,
+        actorRole: 'central_admin',
+        applicationId: req.id,
+      }).then((syncRes) => {
+        if (!syncRes.ok) {
+          showToast(
+            b(
+              `Teacher Firebase প্রোফাইল সিঙ্ক হয়নি: ${syncRes.message}`,
+              `Teacher Firebase user sync warning: ${syncRes.message}`,
+              lang
+            )
+          );
+        } else if (syncRes.targetUid && updatedTeacher.ownerUid !== syncRes.targetUid) {
+          const linkedTeacher: TeacherRecord = { ...updatedTeacher, ownerUid: syncRes.targetUid };
+          setTeachers((prev) =>
+            prev.map((t) => (t.id === updatedTeacher.id ? linkedTeacher : t))
+          );
+          void persistMutation({
+            collection: 'teachers',
+            action: 'upsert',
+            item: linkedTeacher as unknown as Record<string, unknown>,
+            schoolId: linkedTeacher.schoolId,
+            firestoreSync: () => syncTeacherToFirestore(linkedTeacher),
+          });
+        }
+      });
+    }
 
     appendAuditLog({
       who: actor,
@@ -11589,6 +11965,202 @@ export default function App() {
           onUnifiedLoginSubmit={handleUnifiedLoginSubmit}
           onChangePasswordSubmit={handleChangePasswordSubmit}
           onForgotPasswordSubmit={handleForgotPasswordSubmit}
+          onActivateLegacyAccount={async ({ identifier, email, password }) => {
+            const cleanId = identifier.trim().toLowerCase();
+            const cleanEmail = email.trim().toLowerCase();
+            if (!cleanEmail || !cleanEmail.includes('@') || password.length < 6) {
+              return {
+                ok: false,
+                message: b(
+                  'বৈধ Gmail এবং অন্তত ৬ অক্ষরের পাসওয়ার্ড দিন।',
+                  'Enter a valid Gmail and a password of at least 6 characters.',
+                  lang
+                ),
+              };
+            }
+
+            const matchedSchool = schools.find(
+              (s) =>
+                (cleanId &&
+                  (s.code.toLowerCase() === cleanId ||
+                    s.id.toLowerCase() === cleanId ||
+                    s.adminUsername.toLowerCase() === cleanId ||
+                    (s.email || '').trim().toLowerCase() === cleanId)) ||
+                (s.email || '').trim().toLowerCase() === cleanEmail
+            );
+            const matchedTeacher = teachers.find(
+              (t) =>
+                (cleanId &&
+                  (t.teacherCode.toLowerCase() === cleanId ||
+                    t.id.toLowerCase() === cleanId ||
+                    (t.username || '').trim().toLowerCase() === cleanId ||
+                    (t.email || '').trim().toLowerCase() === cleanId)) ||
+                (t.email || '').trim().toLowerCase() === cleanEmail
+            );
+            const matchedParent = registeredParents.find(
+              (p) =>
+                (cleanId &&
+                  (p.uniqueIdCode.toLowerCase() === cleanId ||
+                    p.id.toLowerCase() === cleanId ||
+                    p.username.toLowerCase() === cleanId ||
+                    p.mobile.toLowerCase() === cleanId ||
+                    (p.email || '').trim().toLowerCase() === cleanId)) ||
+                (p.email || '').trim().toLowerCase() === cleanEmail
+            );
+
+            const targetMeta = matchedSchool
+              ? {
+                  requestedRole: 'school_admin' as const,
+                  displayName: matchedSchool.headTeacher || matchedSchool.nameEn || matchedSchool.nameBn,
+                  phone: matchedSchool.mobile,
+                  username: matchedSchool.adminUsername,
+                  uniqueIdCode: matchedSchool.code,
+                  schoolId: matchedSchool.id,
+                  approved: matchedSchool.status === 'active' || matchedSchool.status === 'approved',
+                }
+              : matchedTeacher
+                ? {
+                    requestedRole: 'teacher' as const,
+                    displayName: matchedTeacher.nameEn || matchedTeacher.nameBn,
+                    phone: matchedTeacher.mobile,
+                    username: matchedTeacher.username || matchedTeacher.teacherCode,
+                    uniqueIdCode: matchedTeacher.teacherCode,
+                    schoolId: matchedTeacher.schoolId,
+                    teacherId: matchedTeacher.id,
+                    approved: matchedTeacher.status === 'active',
+                  }
+                : matchedParent
+                  ? {
+                      requestedRole: 'guardian' as const,
+                      displayName: matchedParent.name,
+                      phone: matchedParent.mobile,
+                      username: matchedParent.username,
+                      uniqueIdCode: matchedParent.uniqueIdCode,
+                      parentId: matchedParent.id,
+                      approved: matchedParent.verificationStatus === 'verified',
+                    }
+                  : null;
+
+            const effectiveMeta = targetMeta ?? {
+              requestedRole: 'teacher' as const,
+              displayName: cleanEmail.split('@')[0] || 'Portal User',
+              phone: undefined,
+              username: cleanId || undefined,
+              uniqueIdCode: undefined,
+              schoolId: undefined,
+              teacherId: undefined,
+              parentId: undefined,
+              approved: false,
+            };
+
+            const actRes = await activateLegacyPortalAccount({
+              email: cleanEmail,
+              password,
+              displayName: effectiveMeta.displayName,
+              requestedRole: effectiveMeta.requestedRole,
+              phone: effectiveMeta.phone,
+              username: effectiveMeta.username,
+              uniqueIdCode: effectiveMeta.uniqueIdCode,
+              schoolId: effectiveMeta.schoolId,
+              teacherId: effectiveMeta.teacherId,
+              parentId: effectiveMeta.parentId,
+              entityApprovedAlready: effectiveMeta.approved,
+            });
+            if (!actRes.ok || !actRes.uid) {
+              return {
+                ok: false,
+                message: mapFirebaseAuthErrorMessage(
+                  { code: actRes.errorCode, message: actRes.errorMessage },
+                  lang
+                ),
+              };
+            }
+
+            if (actRes.idToken) {
+              await fetch(resolveApiUrl('/api/portal/activate-legacy'), {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Authorization: `Bearer ${actRes.idToken}`,
+                },
+                body: JSON.stringify({ identifier: identifier.trim(), email: cleanEmail }),
+              }).catch(() => null);
+            }
+
+            if (matchedSchool) {
+              const linkedSchool: SchoolRecord = {
+                ...matchedSchool,
+                ownerUid: actRes.uid,
+                email: matchedSchool.email || cleanEmail,
+              };
+              setSchools((prev) =>
+                prev.map((s) => (s.id === matchedSchool.id ? linkedSchool : s))
+              );
+              syncSchoolAndNotifyFailure(linkedSchool);
+            } else if (matchedTeacher) {
+              const linkedTeacher: TeacherRecord = {
+                ...matchedTeacher,
+                ownerUid: actRes.uid,
+                email: matchedTeacher.email || cleanEmail,
+              };
+              setTeachers((prev) =>
+                prev.map((t) => (t.id === matchedTeacher.id ? linkedTeacher : t))
+              );
+              void persistMutation({
+                collection: 'teachers',
+                action: 'upsert',
+                item: linkedTeacher as unknown as Record<string, unknown>,
+                schoolId: linkedTeacher.schoolId,
+                firestoreSync: () => syncTeacherToFirestore(linkedTeacher),
+              });
+            } else if (matchedParent) {
+              const linkedParent: ParentAccountRecord = {
+                ...matchedParent,
+                ownerUid: actRes.uid,
+                email: matchedParent.email || cleanEmail,
+              };
+              const linkedChild = students.find((st) => linkedParent.linkedChildIds.includes(st.id));
+              setRegisteredParents((prev) =>
+                prev.map((p) => (p.id === matchedParent.id ? linkedParent : p))
+              );
+              void persistMutation({
+                collection: 'parents',
+                action: 'upsert',
+                item: linkedParent as unknown as Record<string, unknown>,
+                schoolId: linkedChild?.schoolId || 'global',
+                firestoreSync: () => syncParentToFirestore(linkedParent, linkedChild?.schoolId),
+              });
+            }
+
+            if (actRes.alreadyVerified) {
+              return {
+                ok: true,
+                message: b(
+                  `অ্যাকাউন্ট Firebase Auth-এ যুক্ত হয়েছে (UID: ${actRes.uid.slice(0, 8)}…) এবং Gmail যাচাইকৃত। অ্যাডমিন অনুমোদনের পর সরাসরি Gmail ও পাসওয়ার্ড দিয়ে লগইন করতে পারবেন।`,
+                  `Account linked to Firebase Auth (UID: ${actRes.uid.slice(0, 8)}…) with verified Gmail. Once Admin approves, sign in with your Gmail & password.`,
+                  lang
+                ),
+              };
+            }
+            if (actRes.verificationEmailSent) {
+              return {
+                ok: true,
+                message: b(
+                  `Firebase Auth তৈরি হয়েছে এবং ${cleanEmail}-এ Gmail ভেরিফিকেশন লিংক পাঠানো হয়েছে। ইনবক্স/Spam থেকে লিংকে ক্লিক করে যাচাই করুন।`,
+                  `Firebase Auth account linked and verification link sent to ${cleanEmail}. Check your Inbox/Spam folder.`,
+                  lang
+                ),
+              };
+            }
+            return {
+              ok: true,
+              message: b(
+                `Firebase Auth তৈরি হয়েছে, তবে ইমেইল পাঠাতে সমস্যা হয়েছে (${actRes.verificationErrorMessage || 'Auth config'})। "Verify" ট্যাব থেকে পুনরায় চেষ্টা করুন।`,
+                `Firebase Auth linked, but sending verification email failed (${actRes.verificationErrorMessage || 'Auth config'}). Retry from Verify tab.`,
+                lang
+              ),
+            };
+          }}
           onOpenSchoolRegistration={() => setSchoolRegModal({ open: true, mode: 'ONLINE' })}
           onOpenTeacherRegistration={() => setPublicTeacherRegOpen(true)}
           onOpenParentRegistration={() => setParentRegModalOpen(true)}
@@ -11971,12 +12543,16 @@ export default function App() {
         admins={adminAccounts}
         students={students}
         existingParents={registeredParents}
-        onRegistered={async (parent, updatedStudents, _autoLogin, rawPassword) => {
+        onRegistered={async (parent, updatedStudents, _autoLogin, rawPassword): Promise<PortalRegistrationOutcome> => {
           const prevParents = registeredParents;
           const prevStudents = students;
           const firstLinked = updatedStudents.find((s) => parent.linkedChildIds.includes(s.id));
           const reqId = `REQ-PAR-${parent.id}`;
+          const cleanEmail = (parent.email || '').trim().toLowerCase();
           let assignedOwnerUid = parent.ownerUid;
+          let verificationEmailSent: boolean | undefined;
+          let verificationErrorMessage: string | undefined;
+          let firebaseSaved = false;
 
           if (parent.email && rawPassword && rawPassword.length >= 6) {
             const atomicRes = await registerPortalAccountAtomic({
@@ -12014,6 +12590,9 @@ export default function App() {
               return { ok: false, error: errMsg };
             }
             assignedOwnerUid = atomicRes.uid;
+            verificationEmailSent = atomicRes.verificationEmailSent;
+            verificationErrorMessage = atomicRes.verificationErrorMessage;
+            firebaseSaved = true;
           }
 
           const pendingParent: ParentAccountRecord = {
@@ -12021,6 +12600,22 @@ export default function App() {
             verificationStatus: 'pending',
             ...(assignedOwnerUid ? { ownerUid: assignedOwnerUid } : {}),
           };
+
+          const buildParentApprovalReq = (saved: ParentAccountRecord): ApprovalRequest => ({
+            id: reqId,
+            type: 'guardian',
+            typeLabelBn: 'নতুন অভিভাবক (Parent) অনুমোদন',
+            typeLabelEn: 'New Parent Registration',
+            applicantName: saved.name,
+            schoolName: firstLinked?.schoolNameBn ?? 'অভিভাবক নিবন্ধন',
+            schoolId: firstLinked?.schoolId ?? 'global',
+            targetEntityId: saved.id,
+            submittedAt: saved.createdAt || new Date().toISOString().slice(0, 10),
+            verificationStatus: 'pending',
+            status: 'pending',
+            priority: 'normal',
+            details: `${saved.name} (${saved.mobile}${saved.email ? ` • ${saved.email}` : ''})`,
+          });
 
           setRegisteredParents((prev) => [pendingParent, ...prev]);
           setStudents(updatedStudents);
@@ -12040,6 +12635,27 @@ export default function App() {
               errorEn?: string;
             };
             if (!resp.ok || !data.ok) {
+              if (firebaseSaved && resp.status !== 409) {
+                const parentReq = buildParentApprovalReq(pendingParent);
+                setRequests((prev) =>
+                  prev.some((r) => r.id === parentReq.id) ? prev : [parentReq, ...prev]
+                );
+                setRtdbSyncStatus('synced');
+                setRtdbSyncTick((v) => v + 1);
+                showToast(
+                  b(
+                    'Parent অ্যাকাউন্ট সরাসরি Firebase-এ সংরক্ষিত হয়েছে। Gmail যাচাই ও অ্যাডমিন অনুমোদনের পর লগইন করা যাবে।',
+                    'Parent account saved to Firebase. Verify Gmail and await Admin approval before signing in.',
+                    lang
+                  )
+                );
+                return {
+                  ok: true,
+                  verificationEmailSent,
+                  verificationErrorMessage,
+                  verificationEmail: cleanEmail || undefined,
+                };
+              }
               setRegisteredParents(prevParents);
               setStudents(prevStudents);
               setRtdbSyncStatus('error');
@@ -12055,21 +12671,7 @@ export default function App() {
             const savedParent = data.entity ? { ...pendingParent, ...data.entity } : pendingParent;
             setRegisteredParents((prev) => prev.map((p) => (p.id === parent.id ? savedParent : p)));
             if (savedParent.verificationStatus !== 'verified') {
-              const parentReq: ApprovalRequest = {
-                id: reqId,
-                type: 'guardian',
-                typeLabelBn: 'নতুন অভিভাবক (Parent) অনুমোদন',
-                typeLabelEn: 'New Parent Registration',
-                applicantName: savedParent.name,
-                schoolName: firstLinked?.schoolNameBn ?? 'অভিভাবক নিবন্ধন',
-                schoolId: firstLinked?.schoolId ?? 'global',
-                targetEntityId: savedParent.id,
-                submittedAt: savedParent.createdAt || new Date().toISOString().slice(0, 10),
-                verificationStatus: 'pending',
-                status: 'pending',
-                priority: 'normal',
-                details: `${savedParent.name} (${savedParent.mobile}${savedParent.email ? ` • ${savedParent.email}` : ''})`,
-              };
+              const parentReq = buildParentApprovalReq(savedParent);
               setRequests((prev) =>
                 prev.some((r) => r.id === parentReq.id) ? prev : [parentReq, ...prev]
               );
@@ -12092,8 +12694,34 @@ export default function App() {
                 lang
               )
             );
-            return { ok: true };
+            return {
+              ok: true,
+              verificationEmailSent,
+              verificationErrorMessage,
+              verificationEmail: cleanEmail || undefined,
+            };
           } catch {
+            if (firebaseSaved) {
+              const parentReq = buildParentApprovalReq(pendingParent);
+              setRequests((prev) =>
+                prev.some((r) => r.id === parentReq.id) ? prev : [parentReq, ...prev]
+              );
+              setRtdbSyncStatus('synced');
+              setRtdbSyncTick((v) => v + 1);
+              showToast(
+                b(
+                  'Parent অ্যাকাউন্ট সরাসরি Firebase Auth ও Firestore-এ সংরক্ষিত হয়েছে।',
+                  'Parent account saved directly to Firebase Auth & Firestore.',
+                  lang
+                )
+              );
+              return {
+                ok: true,
+                verificationEmailSent,
+                verificationErrorMessage,
+                verificationEmail: cleanEmail || undefined,
+              };
+            }
             setRegisteredParents(prevParents);
             setStudents(prevStudents);
             setRtdbSyncStatus('error');

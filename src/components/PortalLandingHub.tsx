@@ -48,7 +48,7 @@ import {
 } from '../utils/unifiedLoginEngine';
 
 export type UnifiedLoginTab = 'login' | 'register' | 'verify';
-export type PasswordToolMode = 'none' | 'change' | 'forgot';
+export type PasswordToolMode = 'none' | 'change' | 'forgot' | 'activate';
 
 interface PortalLandingHubProps {
   open: boolean;
@@ -63,7 +63,7 @@ interface PortalLandingHubProps {
   onUnifiedLoginSubmit: (
     identifier: string,
     password: string
-  ) => Promise<{ ok: boolean; message?: string }>;
+  ) => Promise<{ ok: boolean; message?: string; needsLegacyActivation?: boolean }>;
   onChangePasswordSubmit: (
     identifier: string,
     currentPassword: string,
@@ -72,6 +72,11 @@ interface PortalLandingHubProps {
   onForgotPasswordSubmit: (
     identifier: string
   ) => Promise<{ ok: boolean; message: string }>;
+  onActivateLegacyAccount?: (input: {
+    identifier: string;
+    email: string;
+    password: string;
+  }) => Promise<{ ok: boolean; message: string }>;
   onOpenSchoolRegistration: () => void;
   onOpenTeacherRegistration: () => void;
   onOpenParentRegistration: () => void;
@@ -119,6 +124,7 @@ export const PortalLandingHub: React.FC<PortalLandingHubProps> = ({
   onUnifiedLoginSubmit,
   onChangePasswordSubmit,
   onForgotPasswordSubmit,
+  onActivateLegacyAccount,
   onOpenSchoolRegistration,
   onOpenTeacherRegistration,
   onOpenParentRegistration,
@@ -148,13 +154,16 @@ export const PortalLandingHub: React.FC<PortalLandingHubProps> = ({
     [identifier]
   );
 
-  // Password Change / Forgot Password Inline Panel
+  // Password Change / Forgot Password / Legacy Activation Inline Panel
   const [passwordTool, setPasswordTool] = useState<PasswordToolMode>('none');
   const [pwIdentifier, setPwIdentifier] = useState('');
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [forgotIdentifier, setForgotIdentifier] = useState('');
+  const [activateIdentifier, setActivateIdentifier] = useState('');
+  const [activateEmail, setActivateEmail] = useState('');
+  const [activatePassword, setActivatePassword] = useState('');
   const [pwToolBusy, setPwToolBusy] = useState(false);
 
   // Approval Status Check Tab State
@@ -209,6 +218,10 @@ export const PortalLandingHub: React.FC<PortalLandingHubProps> = ({
           res.message ||
             b('লগইন তথ্য সঠিক নয়। অনুগ্রহ করে পুনরায় যাচাই করুন।', 'Invalid credentials.', lang)
         );
+        if (res.needsLegacyActivation && onActivateLegacyAccount) {
+          setActivateIdentifier(identifier.trim());
+          setPasswordTool('activate');
+        }
       }
     } finally {
       setLoginBusy(false);
@@ -275,6 +288,42 @@ export const PortalLandingHub: React.FC<PortalLandingHubProps> = ({
     }
   };
 
+  const handleLegacyActivationSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onActivateLegacyAccount) return;
+    setFormError(null);
+    setFormSuccess(null);
+    const idClean = (activateIdentifier || identifier).trim();
+    const emailClean = activateEmail.trim().toLowerCase();
+    if (!idClean || !emailClean.includes('@') || activatePassword.trim().length < 6) {
+      setFormError(
+        b(
+          'বিদ্যমান কোড/আইডি, সঠিক Gmail ঠিকানা এবং কমপক্ষে ৬ অক্ষরের পাসওয়ার্ড দিন।',
+          'Please enter your existing ID/code, valid Gmail address, and password (min 6 chars).',
+          lang
+        )
+      );
+      return;
+    }
+    setPwToolBusy(true);
+    try {
+      const res = await onActivateLegacyAccount({
+        identifier: idClean,
+        email: emailClean,
+        password: activatePassword.trim(),
+      });
+      if (res.ok) {
+        setFormSuccess(res.message);
+        setActivatePassword('');
+        setPasswordTool('none');
+      } else {
+        setFormError(res.message);
+      }
+    } finally {
+      setPwToolBusy(false);
+    }
+  };
+
   const displayError = formError || authError;
   const displayNotice = formSuccess || authNotice;
 
@@ -302,10 +351,10 @@ export const PortalLandingHub: React.FC<PortalLandingHubProps> = ({
 
       <div className="relative min-h-screen flex flex-col justify-between max-w-5xl mx-auto px-4 sm:px-6 py-4 sm:py-6">
         {/* Minimal Single-Row Header */}
-        <header className="flex items-center justify-between gap-4">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <OfficialAppLogo sizeClass="w-9 h-9" roundedClass="rounded-lg" paddingClass="p-0.5" />
-            <span className="text-sm sm:text-base font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap">
+        <header className="flex items-center justify-between gap-2 sm:gap-4">
+          <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
+            <OfficialAppLogo sizeClass="w-8 h-8 sm:w-9 sm:h-9" roundedClass="rounded-lg" paddingClass="p-0.5" />
+            <span className="text-sm sm:text-base font-bold tracking-tight text-slate-900 dark:text-white truncate">
               <span className="sm:hidden">{b('শিক্ষা পোর্টাল', 'PSMS Portal', lang)}</span>
               <span className="hidden sm:inline">
                 {b('প্রাথমিক ও মাধ্যমিক শিক্ষা পোর্টাল', 'PSMS Bangladesh', lang)}
@@ -313,16 +362,17 @@ export const PortalLandingHub: React.FC<PortalLandingHubProps> = ({
             </span>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {onOpenAppDownloadAndShare && (
               <button
                 type="button"
                 data-testid="landing-download-live-link-btn"
                 onClick={onOpenAppDownloadAndShare}
-                className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-xs font-bold text-emerald-800 dark:text-emerald-200 whitespace-nowrap cursor-pointer transition-colors"
+                className="inline-flex items-center gap-1.5 h-9 px-2.5 sm:px-3 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-xs font-bold text-emerald-800 dark:text-emerald-200 whitespace-nowrap cursor-pointer transition-colors"
               >
-                <Share2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                <span>{b('লাইভ লিংক ও ডাউনলোড', 'Live Link & App', lang)}</span>
+                <Share2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span className="sm:hidden">{b('অ্যাপ', 'App', lang)}</span>
+                <span className="hidden sm:inline">{b('লাইভ লিংক ও ডাউনলোড', 'Live Link & App', lang)}</span>
               </button>
             )}
 
@@ -608,7 +658,7 @@ export const PortalLandingHub: React.FC<PortalLandingHubProps> = ({
                     </>
                   )}
 
-                  {/* Password Actions Row */}
+                  {/* Password & Verification Actions Row */}
                   <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
                     <button
                       type="button"
@@ -622,8 +672,37 @@ export const PortalLandingHub: React.FC<PortalLandingHubProps> = ({
                       className="inline-flex items-center gap-1.5 py-1.5 font-semibold text-slate-600 dark:text-slate-300 hover:text-emerald-700 dark:hover:text-emerald-400 cursor-pointer"
                     >
                       <KeyRound className="w-3.5 h-3.5" />
-                      <span>{b('পাসওয়ার্ড পরিবর্তন করুন', 'Change Password', lang)}</span>
+                      <span>{b('পাসওয়ার্ড পরিবর্তন', 'Change Password', lang)}</span>
                     </button>
+
+                    {onActivateLegacyAccount && (
+                      <button
+                        type="button"
+                        data-testid="unified-legacy-activate-toggle"
+                        onClick={() => {
+                          setFormError(null);
+                          setFormSuccess(null);
+                          setActivateIdentifier((prev) => prev || identifier);
+                          setPasswordTool((m) => (m === 'activate' ? 'none' : 'activate'));
+                        }}
+                        className="inline-flex items-center gap-1.5 py-1.5 font-semibold text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
+                      >
+                        <ShieldCheck className="w-3.5 h-3.5" />
+                        <span>{b('পুরাতন অ্যাকাউন্ট সক্রিয়', 'Activate Account', lang)}</span>
+                      </button>
+                    )}
+
+                    {onOpenEmailAuth && (
+                      <button
+                        type="button"
+                        data-testid="unified-open-email-verify-btn"
+                        onClick={() => onOpenEmailAuth('signin')}
+                        className="inline-flex items-center gap-1.5 py-1.5 font-semibold text-amber-700 dark:text-amber-400 hover:underline cursor-pointer"
+                      >
+                        <Mail className="w-3.5 h-3.5" />
+                        <span>{b('ইমেইল যাচাই', 'Verify Email', lang)}</span>
+                      </button>
+                    )}
 
                     <button
                       type="button"
@@ -743,6 +822,65 @@ export const PortalLandingHub: React.FC<PortalLandingHubProps> = ({
                         {pwToolBusy
                           ? b('প্রক্রিয়া চলছে...', 'Sending...', lang)
                           : b('রিসেট লিংক / নির্দেশনা পাঠান', 'Send Reset Link / Guidance', lang)}
+                      </button>
+                    </form>
+                  )}
+
+                  {/* Inline Legacy Account Firebase Auth Activation Form */}
+                  {passwordTool === 'activate' && onActivateLegacyAccount && (
+                    <form
+                      data-testid="inline-legacy-activate-form"
+                      onSubmit={(e) => void handleLegacyActivationSubmit(e)}
+                      className="rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/30 p-3.5 space-y-2.5 text-xs"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold text-slate-900 dark:text-white">
+                          {b('পুরাতন অ্যাকাউন্ট Gmail ও Firebase-এ সক্রিয় করুন', 'Activate Account with Gmail & Firebase Auth', lang)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setPasswordTool('none')}
+                          className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                        {b(
+                          'আপনার বিদ্যমান স্কুল কোড / শিক্ষক আইডি / অভিভাবক মোবাইল লিখুন এবং লগইনের জন্য Gmail ও পাসওয়ার্ড সেট করুন।',
+                          'Enter your existing School Code, Teacher ID, or Parent mobile/ID and link a verified Gmail + password.',
+                          lang
+                        )}
+                      </p>
+                      <input
+                        type="text"
+                        value={activateIdentifier}
+                        onChange={(e) => setActivateIdentifier(e.target.value)}
+                        placeholder={b('স্কুল কোড / Teacher ID / মোবাইল', 'School Code / Teacher ID / Mobile', lang)}
+                        className="w-full h-9 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 outline-none focus:border-blue-600"
+                      />
+                      <input
+                        type="email"
+                        value={activateEmail}
+                        onChange={(e) => setActivateEmail(e.target.value)}
+                        placeholder="user@gmail.com"
+                        className="w-full h-9 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 outline-none focus:border-blue-600"
+                      />
+                      <input
+                        type="password"
+                        value={activatePassword}
+                        onChange={(e) => setActivatePassword(e.target.value)}
+                        placeholder={b('পাসওয়ার্ড (কমপক্ষে ৬ অক্ষর)', 'Password (min 6 chars)', lang)}
+                        className="w-full h-9 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 outline-none focus:border-blue-600"
+                      />
+                      <button
+                        type="submit"
+                        disabled={pwToolBusy}
+                        className="w-full h-9 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold cursor-pointer disabled:opacity-60"
+                      >
+                        {pwToolBusy
+                          ? b('সক্রিয় করা হচ্ছে...', 'Activating...', lang)
+                          : b('সক্রিয় করুন ও ভেরিফিকেশন ইমেইল পাঠান', 'Activate & Send Verification Email', lang)}
                       </button>
                     </form>
                   )}

@@ -712,6 +712,8 @@ export const TeacherNoticeModal: React.FC<{
 
 // 4. New Teacher Registration Modal (Part A Personal Info & Documents Only -> Global Teacher ID)
 import { registerTeacherPartA } from '../utils/adminAndTeacherIdentityEngine';
+import { resendVerificationWithCredentials } from '../firebase';
+import type { PortalRegistrationOutcome } from './SchoolRegistrationModal';
 
 export const NewTeacherRegistrationModal: React.FC<{
   open: boolean;
@@ -722,7 +724,7 @@ export const NewTeacherRegistrationModal: React.FC<{
   onRegister: (
     teacher: TeacherRecord,
     password?: string
-  ) => Promise<{ ok: boolean; error?: string } | void> | { ok: boolean; error?: string } | void;
+  ) => Promise<PortalRegistrationOutcome | void> | PortalRegistrationOutcome | void;
 }> = ({ open, existingTeachers = [], lang, onClose, onRegister }) => {
   const [nameBn, setNameBn] = useState('');
   const [nameEn, setNameEn] = useState('');
@@ -741,11 +743,21 @@ export const NewTeacherRegistrationModal: React.FC<{
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [createdTeacher, setCreatedTeacher] = useState<TeacherRecord | null>(null);
+  const [savedPasswordForResend, setSavedPasswordForResend] = useState('');
+  const [verificationSent, setVerificationSent] = useState(true);
+  const [verificationWarning, setVerificationWarning] = useState<string | undefined>(undefined);
+  const [resendBusy, setResendBusy] = useState(false);
+  const [resendNotice, setResendNotice] = useState<string | null>(null);
 
   if (!open) return null;
 
   const resetAndClose = () => {
     setCreatedTeacher(null);
+    setSavedPasswordForResend('');
+    setVerificationSent(true);
+    setVerificationWarning(undefined);
+    setResendBusy(false);
+    setResendNotice(null);
     setNameBn('');
     setNameEn('');
     setNidNumber('');
@@ -757,6 +769,50 @@ export const NewTeacherRegistrationModal: React.FC<{
     setError('');
     setSubmitting(false);
     onClose();
+  };
+
+  const handleResendVerification = async () => {
+    if (!createdTeacher?.email || !savedPasswordForResend) return;
+    setResendBusy(true);
+    setResendNotice(null);
+    try {
+      const res = await resendVerificationWithCredentials(
+        createdTeacher.email,
+        savedPasswordForResend
+      );
+      if (res.alreadyVerified) {
+        setVerificationSent(true);
+        setVerificationWarning(undefined);
+        setResendNotice(
+          b(
+            'এই ইমেইলটি ইতোমধ্যেই ভেরিফাইড! অ্যাডমিন অনুমোদনের পর লগইন করতে পারবেন।',
+            'This Gmail is already verified! You can sign in once Admin approves your account.',
+            lang
+          )
+        );
+      } else if (res.sent) {
+        setVerificationSent(true);
+        setVerificationWarning(undefined);
+        setResendNotice(
+          b(
+            `${createdTeacher.email} ঠিকানায় পুনরায় ভেরিফিকেশন ইমেইল পাঠানো হয়েছে। ইনবক্স ও স্প্যাম দেখুন।`,
+            `Verification email resent to ${createdTeacher.email}. Check Inbox & Spam.`,
+            lang
+          )
+        );
+      } else {
+        setResendNotice(
+          res.errorMessage ||
+            b(
+              'ভেরিফিকেশন ইমেইল পাঠানো যায়নি। কিছুক্ষণ পর আবার চেষ্টা করুন।',
+              'Failed to send verification email. Please try again shortly.',
+              lang
+            )
+        );
+      }
+    } finally {
+      setResendBusy(false);
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -821,6 +877,10 @@ export const NewTeacherRegistrationModal: React.FC<{
         );
         return;
       }
+      setSavedPasswordForResend(password.trim());
+      setVerificationSent(outcome ? outcome.verificationEmailSent !== false : true);
+      setVerificationWarning(outcome?.verificationErrorMessage);
+      setResendNotice(null);
       setCreatedTeacher(result.teacher);
       setError('');
     } finally {
@@ -857,23 +917,58 @@ export const NewTeacherRegistrationModal: React.FC<{
         </div>
 
         {createdTeacher ? (
-          <div className="p-6 space-y-4 text-xs">
-            <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-2">
+          <div className="p-6 space-y-4 text-xs" data-testid="teacher-reg-receipt">
+            <div
+              className={`p-4 rounded-xl border space-y-2 ${
+                verificationSent
+                  ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800'
+                  : 'bg-amber-50 dark:bg-amber-950/30 border-amber-300 dark:border-amber-800'
+              }`}
+            >
               <div className="text-sm font-bold text-emerald-800 dark:text-emerald-300">
                 ✅ {b('অংশ-ক নিবন্ধন সম্পন্ন ও গ্লোবাল টিচার আইডি তৈরি হয়েছে!', 'Part A Registration Complete — Global Teacher ID Generated!', lang)}
               </div>
               <div className="text-base font-mono font-bold text-slate-900 dark:text-white">
-                Global Teacher ID: {createdTeacher.teacherCode}
+                Global Teacher ID: {createdTeacher.teacherCode} · {createdTeacher.email}
               </div>
-              <p className="text-slate-600 dark:text-slate-300">
-                {b(
-                  'আপনার ইমেইলে ভেরিফিকেশন লিংক পাঠানো হয়েছে। ইমেইল যাচাই এবং অ্যাডমিনের অনুমোদনের পর আপনার গ্লোবাল টিচার আইডি বা ইমেইল দিয়ে লগইন করতে পারবেন।',
-                  'A verification email has been sent. Once your email is verified and Central Admin approves your application, you can sign in to complete Part B and apply to join schools.',
-                  lang
-                )}
-              </p>
+              {verificationSent ? (
+                <p className="text-slate-600 dark:text-slate-300">
+                  {b(
+                    `${createdTeacher.email} ঠিকানায় ভেরিফিকেশন ইমেইল পাঠানো হয়েছে। ইমেইল যাচাই এবং অ্যাডমিনের অনুমোদনের পর আপনার গ্লোবাল টিচার আইডি বা ইমেইল দিয়ে লগইন করতে পারবেন।`,
+                    `A verification email has been sent to ${createdTeacher.email}. Once your email is verified and Central Admin approves your application, you can sign in to complete Part B and apply to join schools.`,
+                    lang
+                  )}
+                </p>
+              ) : (
+                <p className="text-amber-800 dark:text-amber-200">
+                  {verificationWarning ||
+                    b(
+                      'শিক্ষক অ্যাকাউন্ট তৈরি হয়েছে কিন্তু ভেরিফিকেশন ইমেইল তাৎক্ষণিক পাঠানো যায়নি। নিচের বাটন থেকে পুনরায় পাঠান।',
+                      'Teacher account saved, but the verification email could not be dispatched immediately. Use the Resend button below.',
+                      lang
+                    )}
+                </p>
+              )}
+              {resendNotice && (
+                <p className="text-xs font-semibold text-blue-700 dark:text-blue-300 bg-white/70 dark:bg-slate-900/60 p-2 rounded-lg">
+                  {resendNotice}
+                </p>
+              )}
             </div>
-            <div className="flex justify-end">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              {createdTeacher.email && savedPasswordForResend && (
+                <button
+                  type="button"
+                  disabled={resendBusy}
+                  data-testid="teacher-reg-resend-btn"
+                  onClick={() => void handleResendVerification()}
+                  className="px-3.5 py-2 rounded-lg border border-blue-300 dark:border-blue-700 text-blue-700 dark:text-blue-300 font-semibold hover:bg-blue-50 dark:hover:bg-blue-950/30 cursor-pointer disabled:opacity-60"
+                >
+                  {resendBusy
+                    ? b('পাঠানো হচ্ছে...', 'Sending...', lang)
+                    : b('পুনরায় ভেরিফিকেশন ইমেইল পাঠান', 'Resend Verification Email', lang)}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={resetAndClose}

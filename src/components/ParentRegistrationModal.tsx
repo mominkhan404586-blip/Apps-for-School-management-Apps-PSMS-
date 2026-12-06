@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { CheckCircle2, UserPlus, Users, X } from 'lucide-react';
+import { CheckCircle2, MailCheck, RefreshCw, UserPlus, Users, X } from 'lucide-react';
 import type {
   AdminAccount,
   Language,
@@ -11,6 +11,8 @@ import type {
 import { b } from '../i18n/translations';
 import { registerParentAccount } from '../utils/parentLinkingEngine';
 import { getSuggestedAvatarsByGender } from '../utils/userAccountProfileEngine';
+import { resendVerificationWithCredentials } from '../firebase';
+import type { PortalRegistrationOutcome } from './SchoolRegistrationModal';
 
 export interface ParentRegistrationModalProps {
   open: boolean;
@@ -26,7 +28,7 @@ export interface ParentRegistrationModalProps {
     updatedStudents: StudentRecord[],
     autoLogin?: boolean,
     rawPassword?: string
-  ) => Promise<{ ok: boolean; error?: string } | void> | { ok: boolean; error?: string } | void;
+  ) => Promise<PortalRegistrationOutcome | void> | PortalRegistrationOutcome | void;
 }
 
 export const ParentRegistrationModal: React.FC<ParentRegistrationModalProps> = ({
@@ -52,6 +54,11 @@ export const ParentRegistrationModal: React.FC<ParentRegistrationModalProps> = (
   const [errorMsg, setErrorMsg] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [registeredParent, setRegisteredParent] = useState<ParentAccountRecord | null>(null);
+  const [savedPasswordForResend, setSavedPasswordForResend] = useState('');
+  const [verificationSent, setVerificationSent] = useState(true);
+  const [verificationWarning, setVerificationWarning] = useState<string | undefined>(undefined);
+  const [resendBusy, setResendBusy] = useState(false);
+  const [resendNotice, setResendNotice] = useState<string | null>(null);
 
   const avatarPreview = useMemo(() => getSuggestedAvatarsByGender(gender)[0]?.dataUrl, [gender]);
 
@@ -59,6 +66,11 @@ export const ParentRegistrationModal: React.FC<ParentRegistrationModalProps> = (
 
   const resetAndClose = () => {
     setRegisteredParent(null);
+    setSavedPasswordForResend('');
+    setVerificationSent(true);
+    setVerificationWarning(undefined);
+    setResendBusy(false);
+    setResendNotice(null);
     setName('');
     setUsername('');
     setUniqueIdCode('');
@@ -70,6 +82,50 @@ export const ParentRegistrationModal: React.FC<ParentRegistrationModalProps> = (
     setErrorMsg('');
     setSubmitting(false);
     onClose();
+  };
+
+  const handleResendVerification = async () => {
+    if (!registeredParent?.email || !savedPasswordForResend) return;
+    setResendBusy(true);
+    setResendNotice(null);
+    try {
+      const res = await resendVerificationWithCredentials(
+        registeredParent.email,
+        savedPasswordForResend
+      );
+      if (res.alreadyVerified) {
+        setVerificationSent(true);
+        setVerificationWarning(undefined);
+        setResendNotice(
+          b(
+            'এই ইমেইলটি ইতোমধ্যেই ভেরিফাইড! অ্যাডমিন অনুমোদনের পর লগইন করতে পারবেন।',
+            'This Gmail is already verified! You can sign in once Admin approves your account.',
+            lang
+          )
+        );
+      } else if (res.sent) {
+        setVerificationSent(true);
+        setVerificationWarning(undefined);
+        setResendNotice(
+          b(
+            `${registeredParent.email} ঠিকানায় পুনরায় ভেরিফিকেশন ইমেইল পাঠানো হয়েছে। ইনবক্স ও স্প্যাম দেখুন।`,
+            `Verification email resent to ${registeredParent.email}. Check Inbox & Spam.`,
+            lang
+          )
+        );
+      } else {
+        setResendNotice(
+          res.errorMessage ||
+            b(
+              'ভেরিফিকেশন ইমেইল পাঠানো যায়নি। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।',
+              'Failed to send verification email. Please wait a moment and try again.',
+              lang
+            )
+        );
+      }
+    } finally {
+      setResendBusy(false);
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -123,6 +179,10 @@ export const ParentRegistrationModal: React.FC<ParentRegistrationModalProps> = (
         );
         return;
       }
+      setSavedPasswordForResend(password);
+      setVerificationSent(outcome ? outcome.verificationEmailSent !== false : true);
+      setVerificationWarning(outcome?.verificationErrorMessage);
+      setResendNotice(null);
       setRegisteredParent(res.parent);
     } finally {
       setSubmitting(false);
@@ -162,23 +222,60 @@ export const ParentRegistrationModal: React.FC<ParentRegistrationModalProps> = (
         </div>
 
         {registeredParent ? (
-          <div className="p-5 space-y-4 text-xs">
-            <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-2">
+          <div className="p-5 space-y-4 text-xs" data-testid="parent-reg-receipt">
+            <div
+              className={`p-4 rounded-xl border space-y-2 ${
+                verificationSent
+                  ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800'
+                  : 'bg-amber-50 dark:bg-amber-950/30 border-amber-300 dark:border-amber-800'
+              }`}
+            >
               <div className="text-sm font-bold text-emerald-800 dark:text-emerald-300">
                 {b('Parent অ্যাকাউন্ট নিবন্ধন জমা ও ডাটাবেজে সংরক্ষিত হয়েছে!', 'Parent Account Submitted & Saved!', lang)}
               </div>
               <div className="font-mono font-bold text-slate-900 dark:text-white">
                 {registeredParent.uniqueIdCode} · {registeredParent.email}
               </div>
-              <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
-                {b(
-                  'আপনার ইমেইলে ভেরিফিকেশন লিংক পাঠানো হয়েছে। ইমেইল যাচাই এবং অ্যাডমিনের অনুমোদনের পর আপনি লগইন করে সন্তানের ড্যাশবোর্ডে প্রবেশ করতে পারবেন।',
-                  'A verification email has been sent. Once your email is verified and an Admin approves your account, you can sign in to the Parent portal.',
-                  lang
-                )}
-              </p>
+              {verificationSent ? (
+                <p className="text-slate-600 dark:text-slate-300 leading-relaxed flex items-start gap-2">
+                  <MailCheck className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                  <span>
+                    {b(
+                      `${registeredParent.email} ঠিকানায় ভেরিফিকেশন ইমেইল পাঠানো হয়েছে। ইমেইল যাচাই এবং অ্যাডমিনের অনুমোদনের পর আপনি লগইন করে সন্তানের ড্যাশবোর্ডে প্রবেশ করতে পারবেন।`,
+                      `A verification email has been sent to ${registeredParent.email}. Once your email is verified and an Admin approves your account, you can sign in to the Parent portal.`,
+                      lang
+                    )}
+                  </span>
+                </p>
+              ) : (
+                <p className="text-amber-800 dark:text-amber-200 leading-relaxed">
+                  {verificationWarning ||
+                    b(
+                      'Parent অ্যাকাউন্ট সংরক্ষিত হয়েছে, তবে ভেরিফিকেশন ইমেইল তাৎক্ষণিক পাঠানো যায়নি। নিচের বাটন থেকে পুনরায় পাঠান।',
+                      'Parent account saved, but the verification email could not be sent automatically. Click Resend below.',
+                      lang
+                    )}
+                </p>
+              )}
+              {resendNotice && (
+                <p className="text-xs font-semibold text-blue-700 dark:text-blue-300 bg-white/70 dark:bg-slate-900/60 p-2 rounded-lg">
+                  {resendNotice}
+                </p>
+              )}
             </div>
-            <div className="flex justify-end">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              {registeredParent.email && savedPasswordForResend && (
+                <button
+                  type="button"
+                  disabled={resendBusy}
+                  data-testid="parent-reg-resend-btn"
+                  onClick={() => void handleResendVerification()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-200 font-semibold hover:bg-emerald-50 dark:hover:bg-emerald-950/30 cursor-pointer disabled:opacity-60"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${resendBusy ? 'animate-spin' : ''}`} />
+                  <span>{b('পুনরায় ভেরিফিকেশন ইমেইল পাঠান', 'Resend Verification Email', lang)}</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={resetAndClose}

@@ -793,9 +793,22 @@ async function startServer() {
 
     if (outcome.kind === 'error') {
       const isBlockedAccount = /pending|suspended|deactivated|rejected|approval/i.test(outcome.errorEn);
-      res.status(isBlockedAccount ? 403 : 401).json({
+      const isNotFound = /no matching/i.test(outcome.errorEn);
+      if (idLower.includes('@') && idLower.includes('.')) {
+        res.json({
+          ok: true,
+          kind: 'firebase_email',
+          email: identifier,
+        });
+        return;
+      }
+      res.status(isBlockedAccount ? 403 : isNotFound ? 404 : 401).json({
         ok: false,
-        errorCode: isBlockedAccount ? 'ACCOUNT_BLOCKED' : 'INVALID_CREDENTIALS',
+        errorCode: isBlockedAccount
+          ? 'ACCOUNT_BLOCKED'
+          : isNotFound
+            ? 'NOT_FOUND_LOCALLY'
+            : 'INVALID_CREDENTIALS',
         errorBn: outcome.errorBn,
         errorEn: outcome.errorEn,
       });
@@ -1253,6 +1266,139 @@ async function startServer() {
     saveDbFile(db);
 
     res.json({ ok: true, role: resolvedRole, accountId: resolvedAccountId });
+  });
+
+  app.post('/api/portal/activate-legacy', async (req, res) => {
+    const rate = authRateLimiter.check(req.ip || 'unknown');
+    if (!rate.allowed) {
+      res.setHeader('Retry-After', String(rate.retryAfterSeconds));
+      res.status(429).json({ ok: false, errorBn: 'অনেকবার চেষ্টা করা হয়েছে।', errorEn: 'Too many attempts.' });
+      return;
+    }
+
+    const token = extractBearerToken(req.headers.authorization, req.body?.idToken);
+    if (!token || !adminApp) {
+      res.status(401).json({ ok: false, errorBn: 'Firebase টোকেন প্রয়োজন।', errorEn: 'Firebase ID token required.' });
+      return;
+    }
+
+    let decodedUid = '';
+    let decodedEmail = '';
+    try {
+      const decoded = await getAdminAuth(adminApp).verifyIdToken(token);
+      decodedUid = decoded.uid;
+      decodedEmail = (decoded.email ?? '').trim().toLowerCase();
+    } catch {
+      res.status(401).json({ ok: false, errorBn: 'অবৈধ Firebase টোকেন।', errorEn: 'Invalid Firebase ID token.' });
+      return;
+    }
+
+    if (!decodedUid || !decodedEmail) {
+      res.status(400).json({ ok: false, errorBn: 'বৈধ ইমেইল পাওয়া যায়নি।', errorEn: 'Valid email claim missing.' });
+      return;
+    }
+
+    const body = (req.body ?? {}) as { identifier?: string };
+    const cleanId = String(body.identifier ?? '').trim().toLowerCase();
+    const db = ensureDbFile();
+
+    const matchedSchool = db.schools.find(
+      (s) =>
+        (s.email || '').trim().toLowerCase() === decodedEmail ||
+        (cleanId &&
+          (s.code.toLowerCase() === cleanId ||
+            s.id.toLowerCase() === cleanId ||
+            s.adminUsername.toLowerCase() === cleanId))
+    );
+    if (matchedSchool) {
+      if (matchedSchool.ownerUid && matchedSchool.ownerUid !== decodedUid) {
+        res.status(409).json({ ok: false, errorBn: 'এই বিদ্যালয়টি অন্য অ্যাকাউন্টের সাথে যুক্ত রয়েছে।', errorEn: 'School is already linked to another account.' });
+        return;
+      }
+      db.schools = db.schools.map((s) =>
+        s.id === matchedSchool.id
+          ? { ...s, ownerUid: decodedUid, email: s.email || decodedEmail }
+          : s
+      );
+      saveDbFile(db);
+      res.json({
+        ok: true,
+        role: 'school_admin',
+        entityId: matchedSchool.id,
+        schoolId: matchedSchool.id,
+        displayName: matchedSchool.headTeacher || matchedSchool.nameEn || matchedSchool.nameBn,
+        approved: matchedSchool.status === 'active' || matchedSchool.status === 'approved',
+      });
+      return;
+    }
+
+    const matchedTeacher = db.teachers.find(
+      (t) =>
+        (t.email || '').trim().toLowerCase() === decodedEmail ||
+        (cleanId &&
+          (t.teacherCode.toLowerCase() === cleanId ||
+            t.id.toLowerCase() === cleanId ||
+            (t.username || '').trim().toLowerCase() === cleanId))
+    );
+    if (matchedTeacher) {
+      if (matchedTeacher.ownerUid && matchedTeacher.ownerUid !== decodedUid) {
+        res.status(409).json({ ok: false, errorBn: 'এই শিক্ষক অ্যাকাউন্টটি অন্য ইউজারের সাথে যুক্ত রয়েছে।', errorEn: 'Teacher is already linked to another account.' });
+        return;
+      }
+      db.teachers = db.teachers.map((t) =>
+        t.id === matchedTeacher.id
+          ? { ...t, ownerUid: decodedUid, email: t.email || decodedEmail }
+          : t
+      );
+      saveDbFile(db);
+      res.json({
+        ok: true,
+        role: 'teacher',
+        entityId: matchedTeacher.id,
+        schoolId: matchedTeacher.schoolId,
+        teacherId: matchedTeacher.id,
+        displayName: matchedTeacher.nameEn || matchedTeacher.nameBn,
+        approved: matchedTeacher.status === 'active',
+      });
+      return;
+    }
+
+    const matchedParent = db.parents.find(
+      (p) =>
+        (p.email || '').trim().toLowerCase() === decodedEmail ||
+        (cleanId &&
+          (p.uniqueIdCode.toLowerCase() === cleanId ||
+            p.id.toLowerCase() === cleanId ||
+            p.username.toLowerCase() === cleanId ||
+            p.mobile.toLowerCase() === cleanId))
+    );
+    if (matchedParent) {
+      if (matchedParent.ownerUid && matchedParent.ownerUid !== decodedUid) {
+        res.status(409).json({ ok: false, errorBn: 'এই Parent অ্যাকাউন্টটি অন্য ইউজারের সাথে যুক্ত রয়েছে।', errorEn: 'Parent is already linked to another account.' });
+        return;
+      }
+      db.parents = db.parents.map((p) =>
+        p.id === matchedParent.id
+          ? { ...p, ownerUid: decodedUid, email: p.email || decodedEmail }
+          : p
+      );
+      saveDbFile(db);
+      res.json({
+        ok: true,
+        role: 'guardian',
+        entityId: matchedParent.id,
+        parentId: matchedParent.id,
+        displayName: matchedParent.name,
+        approved: matchedParent.verificationStatus === 'verified',
+      });
+      return;
+    }
+
+    res.status(404).json({
+      ok: false,
+      errorBn: 'প্রদত্ত তথ্য বা Gmail-এর সাথে মিল থাকা কোনো রেকর্ড পাওয়া যায়নি।',
+      errorEn: 'No matching entity record found for this account.',
+    });
   });
 
   // === Shared Role- & School-Scoped Database Bootstrap & Mutations ===

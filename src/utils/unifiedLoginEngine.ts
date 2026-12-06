@@ -153,6 +153,12 @@ export function resolveUnifiedPortalLogin(
           schoolId: matchedSchoolRecord.id,
         };
       }
+      if (idLower.includes('@') && matchedSchoolRecord.email?.includes('@')) {
+        return {
+          kind: 'firebase_email',
+          email: matchedSchoolRecord.email,
+        };
+      }
       return {
         kind: 'error',
         errorBn: 'বিদ্যালয় অ্যাকাউন্টের পাসওয়ার্ড সঠিক নয়।',
@@ -167,6 +173,15 @@ export function resolveUnifiedPortalLogin(
         role: 'school_admin',
         displayName: schoolAuth.school.headTeacher,
         schoolId: schoolAuth.school.id,
+      };
+    }
+    if (
+      matchedSchoolRecord.email?.includes('@') &&
+      (idLower.includes('@') || !matchedSchoolRecord.loginPassword)
+    ) {
+      return {
+        kind: 'firebase_email',
+        email: matchedSchoolRecord.email,
       };
     }
     return {
@@ -237,6 +252,12 @@ export function resolveUnifiedPortalLogin(
           teacherId: matchedTeacherRecord.id,
         };
       }
+      if (idLower.includes('@') && matchedTeacherRecord.email?.includes('@')) {
+        return {
+          kind: 'firebase_email',
+          email: matchedTeacherRecord.email,
+        };
+      }
       return {
         kind: 'error',
         errorBn: 'শিক্ষক অ্যাকাউন্টের পাসওয়ার্ড সঠিক নয়।',
@@ -252,6 +273,12 @@ export function resolveUnifiedPortalLogin(
         displayName: teacherAuth.teacher.nameEn,
         schoolId: teacherAuth.teacher.schoolId,
         teacherId: teacherAuth.teacher.id,
+      };
+    }
+    if (matchedTeacherRecord.email?.includes('@')) {
+      return {
+        kind: 'firebase_email',
+        email: matchedTeacherRecord.email,
       };
     }
     return {
@@ -329,6 +356,18 @@ export function resolveUnifiedPortalLogin(
           guardianMobile: parentAuth.parent.mobile,
           studentId: parentAuth.linkedStudentIds[0],
           linkedStudentIds: parentAuth.linkedStudentIds,
+        };
+      }
+      const parentOverride =
+        overrides[buildPasswordOverrideKey('guardian', parentMatched.id)] ||
+        overrides[buildPasswordOverrideKey('guardian', parentMatched.mobile)];
+      if (
+        parentMatched.email?.includes('@') &&
+        (idLower.includes('@') || (!parentOverride && !parentMatched.password))
+      ) {
+        return {
+          kind: 'firebase_email',
+          email: parentMatched.email,
         };
       }
       return {

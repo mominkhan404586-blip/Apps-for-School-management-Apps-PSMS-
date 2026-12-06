@@ -77,8 +77,8 @@ export function toFirestoreSlugId(raw: string, prefix = 'ID', maxLen = 64): stri
 }
 
 export function clampBoundedText(raw: unknown, maxLen: number, fallback = ''): string {
-  const text = typeof raw === 'string' ? raw.trim() : fallback;
-  return text.slice(0, maxLen);
+  const text = typeof raw === 'string' ? raw.trim() : '';
+  return (text || fallback).slice(0, maxLen);
 }
 
 export function clampSafeImageUrl(raw: unknown): string | undefined {
@@ -145,6 +145,249 @@ export function mergeDomainArraysById<T extends { id: string }>(
     );
   }
   return Array.from(map.values());
+}
+
+export function shouldBypassLocalBlockForEmailLogin(
+  identifier: string,
+  errorCode?: string,
+  errorMessage?: string
+): boolean {
+  if (errorCode === 'STUDENT_LOGIN_DISABLED') return false;
+  if (errorMessage && /separate student login|student/i.test(errorMessage) && errorMessage.includes('disabled')) {
+    return false;
+  }
+  const clean = identifier.trim();
+  return clean.includes('@') && clean.includes('.');
+}
+
+function pickStr(raw: unknown, fallback = ''): string {
+  return typeof raw === 'string' && raw.trim().length > 0 ? raw : fallback;
+}
+
+function pickStrArr(raw: unknown, fallback: string[] = []): string[] {
+  return Array.isArray(raw) ? raw.map((v) => String(v)) : fallback;
+}
+
+export function mapFirestoreSchoolToRecord(
+  rs: Record<string, unknown>,
+  existing?: SchoolRecord
+): SchoolRecord | null {
+  const id = pickStr(rs.schoolId, pickStr(rs.id, pickStr(rs._docId, existing?.id ?? '')));
+  if (!id) return null;
+  const mapped: SchoolRecord = {
+    id,
+    ownerUid: pickStr(rs.ownerUid, existing?.ownerUid ?? '') || undefined,
+    code: pickStr(rs.code, existing?.code ?? id),
+    ...(pickStr(rs.schoolPublicId, existing?.schoolPublicId ?? '')
+      ? { schoolPublicId: pickStr(rs.schoolPublicId, existing?.schoolPublicId ?? '') }
+      : {}),
+    ...(pickStr(rs.registrationId, existing?.registrationId ?? '')
+      ? { registrationId: pickStr(rs.registrationId, existing?.registrationId ?? '') }
+      : {}),
+    eiin: pickStr(rs.eiin, existing?.eiin ?? ''),
+    nameBn: pickStr(rs.nameBn, existing?.nameBn ?? ''),
+    nameEn: pickStr(rs.nameEn, existing?.nameEn ?? ''),
+    schoolType: (pickStr(rs.schoolType, existing?.schoolType ?? 'PRIMARY') as SchoolRecord['schoolType']),
+    mobile: pickStr(rs.mobile, existing?.mobile ?? ''),
+    email: pickStr(rs.email, existing?.email ?? ''),
+    cluster: pickStr(rs.cluster, existing?.cluster ?? ''),
+    division: pickStr(rs.division, existing?.division ?? ''),
+    district: pickStr(rs.district, existing?.district ?? ''),
+    upazila: pickStr(rs.upazila, existing?.upazila ?? ''),
+    union: pickStr(rs.union, existing?.union ?? ''),
+    village: pickStr(rs.village, existing?.village ?? ''),
+    fullAddress: pickStr(rs.fullAddress, existing?.fullAddress ?? ''),
+    addressSource: (pickStr(rs.addressSource, existing?.addressSource ?? 'AUTOMATIC') as SchoolRecord['addressSource']),
+    headTeacher: pickStr(rs.headTeacher, existing?.headTeacher ?? ''),
+    adminUsername: pickStr(rs.adminUsername, existing?.adminUsername ?? id),
+    studentCount:
+      typeof rs.studentCount === 'number' ? rs.studentCount : existing?.studentCount ?? 0,
+    teacherCount:
+      typeof rs.teacherCount === 'number' ? rs.teacherCount : existing?.teacherCount ?? 0,
+    classRange: pickStr(rs.classRange, existing?.classRange ?? 'Class 1 - Class 5'),
+    approvedClasses:
+      Array.isArray(rs.approvedClasses) && rs.approvedClasses.length > 0
+        ? pickStrArr(rs.approvedClasses)
+        : existing?.approvedClasses ?? ['Class 1', 'Class 2', 'Class 3', 'Class 4', 'Class 5'],
+    academicYear: pickStr(rs.academicYear, existing?.academicYear ?? '২০২৬'),
+    status: (pickStr(rs.status, existing?.status ?? 'pending') as SchoolRecord['status']),
+    registrationMethod: (pickStr(
+      rs.registrationMethod,
+      existing?.registrationMethod ?? 'ONLINE'
+    ) as SchoolRecord['registrationMethod']),
+    registrationDate: pickStr(rs.registrationDate, existing?.registrationDate ?? '') || undefined,
+    verifiedDate: pickStr(rs.verifiedDate, existing?.verifiedDate ?? ''),
+    verificationStatus: (pickStr(
+      rs.verificationStatus,
+      existing?.verificationStatus ?? ''
+    ) || undefined) as SchoolRecord['verificationStatus'],
+    approvalStatus: (pickStr(
+      rs.approvalStatus,
+      existing?.approvalStatus ?? ''
+    ) || undefined) as SchoolRecord['approvalStatus'],
+    resultPublishAllowed:
+      typeof rs.resultPublishAllowed === 'boolean'
+        ? rs.resultPublishAllowed
+        : existing?.resultPublishAllowed,
+    documents: Array.isArray(rs.documents) ? pickStrArr(rs.documents) : existing?.documents ?? [],
+    coverImageUrl: pickStr(rs.coverImageUrl, existing?.coverImageUrl ?? '') || undefined,
+    headTeacherPhotoUrl:
+      pickStr(rs.headTeacherPhotoUrl, existing?.headTeacherPhotoUrl ?? '') || undefined,
+    attendanceRate:
+      typeof rs.attendanceRate === 'number' ? rs.attendanceRate : existing?.attendanceRate ?? 0,
+  };
+  return existing
+    ? nonDestructiveMergeRecord(
+        existing as unknown as Record<string, unknown>,
+        mapped as unknown as Record<string, unknown>
+      ) as unknown as SchoolRecord
+    : mapped;
+}
+
+export function mapFirestoreTeacherToRecord(
+  rt: Record<string, unknown>,
+  existing?: TeacherRecord
+): TeacherRecord | null {
+  const id = pickStr(rt.teacherId, pickStr(rt.id, pickStr(rt._docId, existing?.id ?? '')));
+  if (!id) return null;
+  const mapped: TeacherRecord = {
+    id,
+    ownerUid: pickStr(rt.ownerUid, existing?.ownerUid ?? '') || undefined,
+    teacherCode: pickStr(rt.teacherCode, existing?.teacherCode ?? id),
+    schoolId: pickStr(rt.schoolId, existing?.schoolId ?? ''),
+    schoolNameBn: pickStr(rt.schoolNameBn, existing?.schoolNameBn ?? pickStr(rt.schoolId, '')),
+    nameBn: pickStr(rt.nameBn, existing?.nameBn ?? ''),
+    nameEn: pickStr(rt.nameEn, existing?.nameEn ?? ''),
+    designation: pickStr(rt.designation, existing?.designation ?? ''),
+    qualification: pickStr(rt.qualification, existing?.qualification ?? ''),
+    joiningDate: pickStr(rt.joiningDate, existing?.joiningDate ?? new Date().toISOString().slice(0, 10)),
+    subjects: Array.isArray(rt.subjects) ? pickStrArr(rt.subjects) : existing?.subjects ?? [],
+    assignedClasses: Array.isArray(rt.assignedClasses)
+      ? pickStrArr(rt.assignedClasses)
+      : existing?.assignedClasses ?? [],
+    email: pickStr(rt.email, existing?.email ?? ''),
+    mobile: pickStr(rt.mobile, existing?.mobile ?? ''),
+    nidNumber: pickStr(rt.nidNumber, existing?.nidNumber ?? '') || undefined,
+    dob: pickStr(rt.dob, existing?.dob ?? '') || undefined,
+    gender: (pickStr(rt.gender, existing?.gender ?? '') || undefined) as TeacherRecord['gender'],
+    nationality: pickStr(rt.nationality, existing?.nationality ?? '') || undefined,
+    presentAddress: pickStr(rt.presentAddress, existing?.presentAddress ?? '') || undefined,
+    permanentAddress: pickStr(rt.permanentAddress, existing?.permanentAddress ?? '') || undefined,
+    username: pickStr(rt.username, existing?.username ?? '') || undefined,
+    uniqueIdCode: pickStr(rt.uniqueIdCode, existing?.uniqueIdCode ?? '') || undefined,
+    verificationStatus: (pickStr(
+      rt.verificationStatus,
+      existing?.verificationStatus ?? ''
+    ) || undefined) as TeacherRecord['verificationStatus'],
+    approvalStatus: (pickStr(
+      rt.approvalStatus,
+      existing?.approvalStatus ?? ''
+    ) || undefined) as TeacherRecord['approvalStatus'],
+    globalVerificationStatus: (pickStr(
+      rt.globalVerificationStatus,
+      existing?.globalVerificationStatus ?? ''
+    ) || undefined) as TeacherRecord['globalVerificationStatus'],
+    partBCompleted:
+      typeof rt.partBCompleted === 'boolean' ? rt.partBCompleted : existing?.partBCompleted,
+    academicDegree: pickStr(rt.academicDegree, existing?.academicDegree ?? '') || undefined,
+    subjectMajor: pickStr(rt.subjectMajor, existing?.subjectMajor ?? '') || undefined,
+    training: pickStr(rt.training, existing?.training ?? '') || undefined,
+    experienceYears:
+      typeof rt.experienceYears === 'number' ? rt.experienceYears : existing?.experienceYears,
+    previousInstitution:
+      pickStr(rt.previousInstitution, existing?.previousInstitution ?? '') || undefined,
+    employmentStatus: (pickStr(
+      rt.employmentStatus,
+      existing?.employmentStatus ?? ''
+    ) || undefined) as TeacherRecord['employmentStatus'],
+    teacherType: (pickStr(
+      rt.teacherType,
+      existing?.teacherType ?? ''
+    ) || undefined) as TeacherRecord['teacherType'],
+    documents: Array.isArray(rt.documents) ? pickStrArr(rt.documents) : existing?.documents,
+    photoUrl: pickStr(rt.photoUrl, existing?.photoUrl ?? '') || undefined,
+    status: (pickStr(rt.status, existing?.status ?? 'pending') as TeacherRecord['status']),
+    performanceScore:
+      typeof rt.performanceScore === 'number'
+        ? rt.performanceScore
+        : existing?.performanceScore ?? 0,
+  };
+  return existing
+    ? nonDestructiveMergeRecord(
+        existing as unknown as Record<string, unknown>,
+        mapped as unknown as Record<string, unknown>
+      ) as unknown as TeacherRecord
+    : mapped;
+}
+
+export function mapFirestoreStudentToRecord(
+  rs: Record<string, unknown>,
+  existing?: StudentRecord
+): StudentRecord | null {
+  const id = pickStr(rs.studentId, pickStr(rs.id, pickStr(rs._docId, existing?.id ?? '')));
+  if (!id) return null;
+  const mapped: StudentRecord = {
+    id,
+    permanentId: pickStr(rs.permanentId, existing?.permanentId ?? id),
+    guardianUserId: pickStr(rs.guardianUid, existing?.guardianUserId ?? '') || undefined,
+    activationCode: pickStr(rs.activationCode, existing?.activationCode ?? ''),
+    activated: typeof rs.activated === 'boolean' ? rs.activated : existing?.activated,
+    guardianLinkCode: pickStr(rs.guardianLinkCode, existing?.guardianLinkCode ?? ''),
+    digitalIdSerial: pickStr(rs.digitalIdSerial, existing?.digitalIdSerial ?? '') || undefined,
+    qrPayload: pickStr(rs.qrPayload, existing?.qrPayload ?? '') || undefined,
+    username: pickStr(rs.username, existing?.username ?? '') || undefined,
+    schoolId: pickStr(rs.schoolId, existing?.schoolId ?? ''),
+    schoolNameBn: pickStr(rs.schoolNameBn, existing?.schoolNameBn ?? pickStr(rs.schoolId, '')),
+    nameBn: pickStr(rs.nameBn, existing?.nameBn ?? ''),
+    nameEn: pickStr(rs.nameEn, existing?.nameEn ?? ''),
+    dob: pickStr(rs.dob, existing?.dob ?? ''),
+    birthRegNo: pickStr(rs.birthRegNo, existing?.birthRegNo ?? ''),
+    gender: (pickStr(rs.gender, existing?.gender ?? 'Male') as StudentRecord['gender']),
+    fatherName: pickStr(rs.fatherName, existing?.fatherName ?? ''),
+    motherName: pickStr(rs.motherName, existing?.motherName ?? ''),
+    guardianRelation: pickStr(rs.guardianRelation, existing?.guardianRelation ?? '') || undefined,
+    emergencyContact: pickStr(rs.emergencyContact, existing?.emergencyContact ?? '') || undefined,
+    guardianNid: pickStr(rs.guardianNid, existing?.guardianNid ?? '') || undefined,
+    address: pickStr(rs.address, existing?.address ?? '') || undefined,
+    bloodGroup: pickStr(rs.bloodGroup, existing?.bloodGroup ?? ''),
+    className: pickStr(rs.className, existing?.className ?? ''),
+    section: pickStr(rs.section, existing?.section ?? ''),
+    roll: typeof rs.roll === 'number' ? rs.roll : existing?.roll ?? 1,
+    academicYear: pickStr(rs.academicYear, existing?.academicYear ?? '') || undefined,
+    admissionDate: pickStr(rs.admissionDate, existing?.admissionDate ?? '') || undefined,
+    guardianMobile: pickStr(rs.guardianMobile, existing?.guardianMobile ?? ''),
+    verificationStatus: (pickStr(
+      rs.verificationStatus,
+      existing?.verificationStatus ?? ''
+    ) || undefined) as StudentRecord['verificationStatus'],
+    approvalStatus: (pickStr(
+      rs.approvalStatus,
+      existing?.approvalStatus ?? ''
+    ) || undefined) as StudentRecord['approvalStatus'],
+    status: (pickStr(rs.status, existing?.status ?? 'active') as StudentRecord['status']),
+    attendancePct:
+      typeof rs.attendancePct === 'number' ? rs.attendancePct : existing?.attendancePct ?? 0,
+    heightCm: typeof rs.heightCm === 'number' ? rs.heightCm : existing?.heightCm ?? 0,
+    weightKg: typeof rs.weightKg === 'number' ? rs.weightKg : existing?.weightKg ?? 0,
+    stipendStatus: (pickStr(
+      rs.stipendStatus,
+      existing?.stipendStatus ?? 'not_applied'
+    ) as StudentRecord['stipendStatus']),
+    admittedByTeacherId:
+      pickStr(rs.admittedByTeacherId, existing?.admittedByTeacherId ?? '') || undefined,
+    admittedByTeacherName:
+      pickStr(rs.admittedByTeacherName, existing?.admittedByTeacherName ?? '') || undefined,
+    photoUrl: pickStr(rs.photoUrl, existing?.photoUrl ?? '') || undefined,
+    admissionHistory: Array.isArray(rs.admissionHistory)
+      ? pickStrArr(rs.admissionHistory)
+      : existing?.admissionHistory ?? [],
+  };
+  return existing
+    ? nonDestructiveMergeRecord(
+        existing as unknown as Record<string, unknown>,
+        mapped as unknown as Record<string, unknown>
+      ) as unknown as StudentRecord
+    : mapped;
 }
 
 export function isAccountLoginBlocked(profile: {
@@ -1323,7 +1566,7 @@ export function buildFirestoreApplicationPayload(
 
   return stripUndefinedDeep({
     applicationId,
-    applicantUid: sanitizeFirestoreId(applicantUid, 'uid'),
+    applicantUid: sanitizeFirestoreId(applicantUid, 'uid').slice(0, 128),
     requestedRole,
     applicationType: app.type,
     schoolId: sanitizeFirestoreId(app.schoolId || 'global', 'global').slice(0, 64),

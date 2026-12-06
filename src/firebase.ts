@@ -22,6 +22,7 @@ import {
   signOut,
   updatePassword,
   updateProfile,
+  type ActionCodeSettings,
   type User,
 } from 'firebase/auth';
 import {
@@ -287,12 +288,73 @@ export async function checkFirebaseRedirectResult(): Promise<User | null> {
   }
 }
 
+export function getVerificationActionCodeSettings(): ActionCodeSettings {
+  const canUseWindowOrigin =
+    typeof window !== 'undefined' &&
+    typeof window.location?.origin === 'string' &&
+    /^https?:\/\//i.test(window.location.origin);
+  const url = canUseWindowOrigin
+    ? `${window.location.origin}/`
+    : 'https://school-management-apk.web.app/';
+  return {
+    url,
+    handleCodeInApp: false,
+  };
+}
+
+export async function sendEmailVerificationSafely(user: User): Promise<{
+  sent: boolean;
+  errorCode?: string;
+  errorMessage?: string;
+}> {
+  try {
+    await sendEmailVerification(user, getVerificationActionCodeSettings());
+    return { sent: true };
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: string }).code ?? '')
+        : '';
+    if (
+      code === 'auth/invalid-continue-uri' ||
+      code === 'auth/unauthorized-continue-uri' ||
+      code === 'auth/missing-continue-uri'
+    ) {
+      try {
+        await sendEmailVerification(user);
+        return { sent: true };
+      } catch (fallbackErr) {
+        const fbCode =
+          typeof fallbackErr === 'object' && fallbackErr !== null && 'code' in fallbackErr
+            ? String((fallbackErr as { code?: string }).code ?? '')
+            : 'EMAIL_VERIFICATION_FAILED';
+        const fbMsg = fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr);
+        return { sent: false, errorCode: fbCode, errorMessage: fbMsg };
+      }
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      sent: false,
+      errorCode: code || 'EMAIL_VERIFICATION_FAILED',
+      errorMessage: msg,
+    };
+  }
+}
+
 export async function provisionFirebaseAuthAccount(
   email: string,
   password: string,
   displayName?: string
-): Promise<{ ok: boolean; uid?: string; errorCode?: string; errorMessage?: string }> {
-  const cleanEmail = email.trim();
+): Promise<{
+  ok: boolean;
+  uid?: string;
+  verificationEmailSent?: boolean;
+  verificationErrorCode?: string;
+  verificationErrorMessage?: string;
+  errorCode?: string;
+  errorMessage?: string;
+}> {
+  const cleanEmail = email.trim().toLowerCase();
   if (!cleanEmail || !password || password.length < 6) {
     return {
       ok: false,
@@ -305,16 +367,23 @@ export async function provisionFirebaseAuthAccount(
       getApps().find((candidate) => candidate.name === 'psms-provisioner') ||
       initializeApp(firebaseConfig, 'psms-provisioner');
     const secondaryAuth = getAuth(secondaryApp);
+    await setPersistence(secondaryAuth, inMemoryPersistence).catch(() => {});
     const cred = await createUserWithEmailAndPassword(secondaryAuth, cleanEmail, password);
     if (displayName?.trim()) {
       await updateProfile(cred.user, {
         displayName: displayName.trim().slice(0, 120),
       }).catch(() => {});
     }
-    await sendEmailVerification(cred.user).catch(() => {});
+    const verification = await sendEmailVerificationSafely(cred.user);
     const createdUid = cred.user.uid;
     await signOut(secondaryAuth).catch(() => {});
-    return { ok: true, uid: createdUid };
+    return {
+      ok: true,
+      uid: createdUid,
+      verificationEmailSent: verification.sent,
+      verificationErrorCode: verification.errorCode,
+      verificationErrorMessage: verification.errorMessage,
+    };
   } catch (err) {
     const code =
       typeof err === 'object' && err !== null && 'code' in err
@@ -350,7 +419,15 @@ export interface AtomicPortalRegistrationInput {
 
 export async function registerPortalAccountAtomic(
   input: AtomicPortalRegistrationInput
-): Promise<{ ok: boolean; uid?: string; errorCode?: string; errorMessage?: string }> {
+): Promise<{
+  ok: boolean;
+  uid?: string;
+  verificationEmailSent?: boolean;
+  verificationErrorCode?: string;
+  verificationErrorMessage?: string;
+  errorCode?: string;
+  errorMessage?: string;
+}> {
   const cleanEmail = input.email.trim().toLowerCase();
   const cleanName = input.displayName.trim().slice(0, 120) || 'Portal User';
   if (!cleanEmail || !cleanEmail.includes('@') || !input.password || input.password.length < 6) {
@@ -404,18 +481,18 @@ export async function registerPortalAccountAtomic(
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
-    if (input.phone?.trim()) userPayload.phone = input.phone.trim().slice(0, 32);
-    if (input.username?.trim()) userPayload.username = input.username.trim().slice(0, 64);
+    if (input.phone?.trim()) userPayload.phone = input.phone.trim().slice(0, 24);
+    if (input.username?.trim()) userPayload.username = input.username.trim().slice(0, 80);
     if (input.uniqueIdCode?.trim()) userPayload.uniqueIdCode = input.uniqueIdCode.trim().slice(0, 64);
-    if (input.schoolId?.trim()) userPayload.schoolId = input.schoolId.trim();
-    if (input.teacherId?.trim()) userPayload.teacherId = input.teacherId.trim();
-    if (input.parentId?.trim()) userPayload.parentId = input.parentId.trim();
+    if (input.schoolId?.trim()) userPayload.schoolId = sanitizeFirestoreId(input.schoolId, 'SCH').slice(0, 64);
+    if (input.teacherId?.trim()) userPayload.teacherId = sanitizeFirestoreId(input.teacherId, 'TCH').slice(0, 64);
+    if (input.parentId?.trim()) userPayload.parentId = sanitizeFirestoreId(input.parentId, 'PAR').slice(0, 64);
 
     await setDoc(userRef, userPayload);
     createdRefs.push(userRef);
 
     if (input.entityCollection && input.entityDocId && input.entityPayload) {
-      const cleanEntityId = sanitizeFirestoreId(input.entityDocId, 'ENT');
+      const cleanEntityId = sanitizeFirestoreId(input.entityDocId, 'ENT').slice(0, 64);
       const entityRef = doc(regDb, input.entityCollection, cleanEntityId);
       const forcedEntityPayload: Record<string, unknown> = {
         ...input.entityPayload,
@@ -440,13 +517,37 @@ export async function registerPortalAccountAtomic(
     }
 
     if (input.applicationId && input.applicationPayload) {
-      const cleanAppId = sanitizeFirestoreId(input.applicationId, 'APP');
+      const cleanAppId = sanitizeFirestoreId(input.applicationId, 'APP').slice(0, 64);
       const appRef = doc(regDb, 'applications', cleanAppId);
+      const rawApp = input.applicationPayload;
+      const safeApplicantName =
+        (typeof rawApp.applicantName === 'string' && rawApp.applicantName.trim().slice(0, 120)) ||
+        cleanName;
+      const safeDetails =
+        (typeof rawApp.details === 'string' && rawApp.details.trim().slice(0, 600)) ||
+        'Portal registration submitted';
+      const safeAppSchoolId = sanitizeFirestoreId(
+        typeof rawApp.schoolId === 'string' && rawApp.schoolId.trim()
+          ? rawApp.schoolId
+          : input.schoolId || 'global',
+        'global'
+      ).slice(0, 64);
+      const safeTargetEntityId = sanitizeFirestoreId(
+        typeof rawApp.targetEntityId === 'string' && rawApp.targetEntityId.trim()
+          ? rawApp.targetEntityId
+          : input.entityDocId || cleanAppId,
+        cleanAppId
+      ).slice(0, 64);
+
       await setDoc(appRef, {
-        ...input.applicationPayload,
+        ...rawApp,
         applicationId: cleanAppId,
         applicantUid: uid,
         requestedRole: input.requestedRole,
+        schoolId: safeAppSchoolId,
+        applicantName: safeApplicantName,
+        targetEntityId: safeTargetEntityId,
+        details: safeDetails,
         status: 'pending',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -454,9 +555,15 @@ export async function registerPortalAccountAtomic(
       createdRefs.push(appRef);
     }
 
-    await sendEmailVerification(createdUser).catch(() => {});
+    const verification = await sendEmailVerificationSafely(createdUser);
     await signOut(regAuth).catch(() => {});
-    return { ok: true, uid };
+    return {
+      ok: true,
+      uid,
+      verificationEmailSent: verification.sent,
+      verificationErrorCode: verification.errorCode,
+      verificationErrorMessage: verification.errorMessage,
+    };
   } catch (err) {
     for (const ref of [...createdRefs].reverse()) {
       await deleteDoc(ref).catch(() => {});
@@ -474,6 +581,198 @@ export async function registerPortalAccountAtomic(
   }
 }
 
+export async function resendVerificationWithCredentials(
+  email: string,
+  password: string
+): Promise<{
+  ok: boolean;
+  sent: boolean;
+  alreadyVerified?: boolean;
+  uid?: string;
+  errorCode?: string;
+  errorMessage?: string;
+}> {
+  const cleanEmail = email.trim().toLowerCase();
+  if (!cleanEmail || !cleanEmail.includes('@') || !password) {
+    return {
+      ok: false,
+      sent: false,
+      errorCode: 'INVALID_INPUT',
+      errorMessage: 'Valid email and password are required to resend verification.',
+    };
+  }
+  const regApp =
+    getApps().find((candidate) => candidate.name === 'psms-registrar') ||
+    initializeApp(firebaseConfig, 'psms-registrar');
+  const regAuth = getAuth(regApp);
+  await setPersistence(regAuth, inMemoryPersistence).catch(() => {});
+
+  try {
+    const cred = await signInWithEmailAndPassword(regAuth, cleanEmail, password);
+    await cred.user.reload().catch(() => {});
+    if (cred.user.emailVerified) {
+      const uid = cred.user.uid;
+      await signOut(regAuth).catch(() => {});
+      return { ok: true, sent: false, alreadyVerified: true, uid };
+    }
+    const verification = await sendEmailVerificationSafely(cred.user);
+    const uid = cred.user.uid;
+    await signOut(regAuth).catch(() => {});
+    return {
+      ok: verification.sent,
+      sent: verification.sent,
+      alreadyVerified: false,
+      uid,
+      errorCode: verification.errorCode,
+      errorMessage: verification.errorMessage,
+    };
+  } catch (err) {
+    await signOut(regAuth).catch(() => {});
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: string }).code ?? '')
+        : 'RESEND_FAILED';
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, sent: false, errorCode: code, errorMessage: msg };
+  }
+}
+
+export async function activateLegacyPortalAccount(input: {
+  email: string;
+  password: string;
+  displayName: string;
+  requestedRole: 'school_admin' | 'teacher' | 'guardian';
+  phone?: string;
+  username?: string;
+  uniqueIdCode?: string;
+  schoolId?: string;
+  teacherId?: string;
+  parentId?: string;
+  entityApprovedAlready?: boolean;
+}): Promise<{
+  ok: boolean;
+  uid?: string;
+  idToken?: string;
+  alreadyExisted?: boolean;
+  alreadyVerified?: boolean;
+  verificationEmailSent?: boolean;
+  verificationErrorCode?: string;
+  verificationErrorMessage?: string;
+  errorCode?: string;
+  errorMessage?: string;
+}> {
+  const cleanEmail = input.email.trim().toLowerCase();
+  const cleanName = input.displayName.trim().slice(0, 120) || 'Portal User';
+  if (!cleanEmail || !cleanEmail.includes('@') || !input.password || input.password.length < 6) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_INPUT',
+      errorMessage: 'Valid Gmail/Email and at least 6-character password are required.',
+    };
+  }
+  if ((input.requestedRole as string) === 'central_admin') {
+    return {
+      ok: false,
+      errorCode: 'ADMIN_SIGNUP_FORBIDDEN',
+      errorMessage: 'Admin accounts cannot be activated through public portal activation.',
+    };
+  }
+
+  const regApp =
+    getApps().find((candidate) => candidate.name === 'psms-registrar') ||
+    initializeApp(firebaseConfig, 'psms-registrar');
+  const regAuth = getAuth(regApp);
+  await setPersistence(regAuth, inMemoryPersistence).catch(() => {});
+  const regDb =
+    configuredDbId && configuredDbId !== '(default)'
+      ? getFirestore(regApp, configuredDbId)
+      : getFirestore(regApp);
+
+  let targetUser: User | null = null;
+  let alreadyExisted = false;
+
+  try {
+    try {
+      const cred = await createUserWithEmailAndPassword(regAuth, cleanEmail, input.password);
+      targetUser = cred.user;
+    } catch (createErr) {
+      const code =
+        typeof createErr === 'object' && createErr !== null && 'code' in createErr
+          ? String((createErr as { code?: string }).code ?? '')
+          : '';
+      if (code === 'auth/email-already-in-use') {
+        const signInCred = await signInWithEmailAndPassword(regAuth, cleanEmail, input.password);
+        targetUser = signInCred.user;
+        alreadyExisted = true;
+      } else {
+        throw createErr;
+      }
+    }
+
+    if (cleanName && !targetUser.displayName) {
+      await updateProfile(targetUser, { displayName: cleanName }).catch(() => {});
+    }
+
+    const uid = targetUser.uid;
+    const userRef = doc(regDb, 'users', uid);
+    const existingProfileSnap = await getDoc(userRef).catch(() => null);
+    if (!existingProfileSnap || !existingProfileSnap.exists()) {
+      const userPayload: Record<string, unknown> = {
+        uid,
+        email: cleanEmail,
+        displayName: cleanName,
+        role: 'pending',
+        requestedRole: input.requestedRole,
+        status: 'pending',
+        isActive: false,
+        registrationDate: new Date().toISOString().slice(0, 10),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      if (input.phone?.trim()) userPayload.phone = input.phone.trim().slice(0, 24);
+      if (input.username?.trim()) userPayload.username = input.username.trim().slice(0, 80);
+      if (input.uniqueIdCode?.trim()) userPayload.uniqueIdCode = input.uniqueIdCode.trim().slice(0, 64);
+      if (input.schoolId?.trim()) userPayload.schoolId = sanitizeFirestoreId(input.schoolId, 'SCH').slice(0, 64);
+      if (input.teacherId?.trim()) userPayload.teacherId = sanitizeFirestoreId(input.teacherId, 'TCH').slice(0, 64);
+      if (input.parentId?.trim()) userPayload.parentId = sanitizeFirestoreId(input.parentId, 'PAR').slice(0, 64);
+      await setDoc(userRef, userPayload);
+    }
+
+    await targetUser.reload().catch(() => {});
+    let verificationEmailSent = false;
+    let verificationErrorCode: string | undefined;
+    let verificationErrorMessage: string | undefined;
+    if (!targetUser.emailVerified) {
+      const res = await sendEmailVerificationSafely(targetUser);
+      verificationEmailSent = res.sent;
+      verificationErrorCode = res.errorCode;
+      verificationErrorMessage = res.errorMessage;
+    }
+
+    const alreadyVerified = Boolean(targetUser.emailVerified);
+    const idToken = await targetUser.getIdToken().catch(() => undefined);
+    await signOut(regAuth).catch(() => {});
+    return {
+      ok: true,
+      uid,
+      idToken,
+      alreadyExisted,
+      alreadyVerified,
+      verificationEmailSent,
+      verificationErrorCode,
+      verificationErrorMessage,
+    };
+  } catch (err) {
+    await signOut(regAuth).catch(() => {});
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: string }).code ?? '')
+        : 'LEGACY_ACTIVATION_FAILED';
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, errorCode: code, errorMessage: msg };
+  }
+}
+
 export async function provisionSubAdminInFirebaseAndFirestore(input: {
   email: string;
   password: string;
@@ -481,7 +780,15 @@ export async function provisionSubAdminInFirebaseAndFirestore(input: {
   phone?: string;
   username?: string;
   accessLevel: string;
-}): Promise<{ ok: boolean; uid?: string; errorCode?: string; errorMessage?: string }> {
+}): Promise<{
+  ok: boolean;
+  uid?: string;
+  verificationEmailSent?: boolean;
+  verificationErrorCode?: string;
+  verificationErrorMessage?: string;
+  errorCode?: string;
+  errorMessage?: string;
+}> {
   const actor = auth.currentUser;
   if (
     !actor ||
@@ -539,8 +846,8 @@ export async function provisionSubAdminInFirebaseAndFirestore(input: {
       uid: createdUid,
       email: cleanEmail,
       displayName: cleanName,
-      ...(input.phone?.trim() ? { phone: input.phone.trim().slice(0, 32) } : {}),
-      ...(input.username?.trim() ? { username: input.username.trim().slice(0, 64) } : {}),
+      ...(input.phone?.trim() ? { phone: input.phone.trim().slice(0, 24) } : {}),
+      ...(input.username?.trim() ? { username: input.username.trim().slice(0, 80) } : {}),
       role: 'central_admin',
       status: 'active',
       isActive: true,
@@ -550,9 +857,15 @@ export async function provisionSubAdminInFirebaseAndFirestore(input: {
     });
     createdAdminRefs.push(userRef);
 
-    await sendEmailVerification(createdUser).catch(() => {});
+    const verification = await sendEmailVerificationSafely(createdUser);
     await signOut(secondaryAuth).catch(() => {});
-    return { ok: true, uid: createdUid };
+    return {
+      ok: true,
+      uid: createdUid,
+      verificationEmailSent: verification.sent,
+      verificationErrorCode: verification.errorCode,
+      verificationErrorMessage: verification.errorMessage,
+    };
   } catch (err) {
     for (const ref of [...createdAdminRefs].reverse()) {
       await deleteDoc(ref).catch(() => {});
@@ -594,7 +907,7 @@ export async function registerWithFirebaseEmail(
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
-    await sendEmailVerification(result.user);
+    await sendEmailVerificationSafely(result.user);
     return result.user;
   } catch (err) {
     await deleteDoc(doc(db, 'users', result.user.uid)).catch(() => {});
@@ -608,7 +921,12 @@ export async function resendFirebaseVerificationEmail(): Promise<void> {
   if (!auth.currentUser) {
     throw new Error('No active Firebase user to verify.');
   }
-  await sendEmailVerification(auth.currentUser);
+  const outcome = await sendEmailVerificationSafely(auth.currentUser);
+  if (!outcome.sent) {
+    const err = new Error(outcome.errorMessage || 'Failed to send verification email.');
+    (err as Error & { code?: string }).code = outcome.errorCode;
+    throw err;
+  }
 }
 
 export async function reloadCurrentFirebaseUser(): Promise<User | null> {
@@ -652,6 +970,7 @@ export async function resolveAndSyncFirebaseUser(
 ): Promise<{
   session: AuthenticatedSession | null;
   pendingRoleSelection: boolean;
+  pendingApproval?: boolean;
   unverifiedEmail?: boolean;
   blockedReasonBn?: string;
   blockedReasonEn?: string;
@@ -696,6 +1015,8 @@ export async function resolveAndSyncFirebaseUser(
       return {
         session: null,
         pendingRoleSelection: false,
+        pendingApproval:
+          existingData.status === 'pending' || String(existingData.status) === 'under_review',
         blockedReasonBn: blockCheck.reasonBn,
         blockedReasonEn: blockCheck.reasonEn,
       };
@@ -855,7 +1176,15 @@ export async function resolveAndSyncFirebaseUser(
   }
 
   if (!resolvedRole || (existingData && existingData.status !== 'active' && !isAdminEmail)) {
-    return { session: null, pendingRoleSelection: true };
+    return {
+      session: null,
+      pendingRoleSelection: true,
+      pendingApproval: true,
+      blockedReasonBn:
+        'আপনার ইমেইল যাচাই হয়েছে। অ্যাকাউন্টটি অ্যাডমিনের অনুমোদনের অপেক্ষায় রয়েছে।',
+      blockedReasonEn:
+        'Your email is verified. Your account is pending Admin approval before dashboard access.',
+    };
   }
 
   const isGoogle = firebaseUser.providerData?.some((p) => p.providerId === 'google.com');
