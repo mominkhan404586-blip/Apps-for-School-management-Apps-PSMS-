@@ -376,7 +376,12 @@ import {
   type DeviceViewMode,
   type PlatformTarget,
 } from './utils/devicePreviewEngine';
-import { detectDeploymentEnvironment, resolveApiUrl } from './utils/deploymentConfig';
+import {
+  detectDeploymentEnvironment,
+  resolveAndroidApkDownloadUrl,
+  resolveApiUrl,
+  resolveLiveWebAppUrl,
+} from './utils/deploymentConfig';
 import {
   ActionConfirmModal,
   AddAdminModal,
@@ -1580,9 +1585,8 @@ export default function App() {
           }
           if (isCentralRole) {
             const fsRes = await syncAppSettingsToFirestore({
-              webAppUrl: 'https://ais-pre-4w57xuvknnfzbbvhv73pty-549117009752.asia-east1.run.app',
-              androidApkUrl:
-                'https://github.com/mominkhan404586/school-management-system/releases/latest/download/psms-bangladesh.apk',
+              webAppUrl: resolveLiveWebAppUrl(),
+              androidApkUrl: resolveAndroidApkDownloadUrl(),
               systemSettings: next as unknown as Record<string, unknown>,
             });
             fsOk = fsRes.ok;
