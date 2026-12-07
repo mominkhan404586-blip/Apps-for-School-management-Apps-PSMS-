@@ -93,6 +93,11 @@ import {
   resolveUnifiedPortalLogin,
 } from './src/utils/unifiedLoginEngine';
 import {
+  findRecoveryTargetByIdentifier,
+  maskEmailAddress,
+  reconcileApprovedPortalEntity,
+} from './src/utils/firebaseDataSync';
+import {
   maskPhoneNumber,
   normalizeBangladeshMobile,
   sanitizeSmsBody,
@@ -430,14 +435,19 @@ async function startServer() {
   const firebaseConfigPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
   let configuredFirebaseProjectId = '';
   let configuredFirestoreDatabaseId = '(default)';
+  let configuredFirebaseApiKey = (process.env.VITE_FIREBASE_API_KEY ?? '').trim();
   try {
     const cfgRaw = fs.readFileSync(firebaseConfigPath, 'utf8');
     const cfgParsed = JSON.parse(cfgRaw) as {
       projectId?: string;
       firestoreDatabaseId?: string;
+      apiKey?: string;
     };
     configuredFirebaseProjectId = (cfgParsed.projectId ?? '').trim();
     configuredFirestoreDatabaseId = (cfgParsed.firestoreDatabaseId ?? '').trim() || '(default)';
+    if (!configuredFirebaseApiKey && typeof cfgParsed.apiKey === 'string') {
+      configuredFirebaseApiKey = cfgParsed.apiKey.trim();
+    }
   } catch {
     configuredFirebaseProjectId = '';
     configuredFirestoreDatabaseId = '(default)';
@@ -793,6 +803,10 @@ async function startServer() {
 
     if (outcome.kind === 'error') {
       const isBlockedAccount = /pending|suspended|deactivated|rejected|approval/i.test(outcome.errorEn);
+      const isPendingOnly =
+        isBlockedAccount &&
+        /pending|under_review|revision|reverification/i.test(outcome.errorEn) &&
+        !/suspended|deactivated|rejected|archived/i.test(outcome.errorEn);
       const isNotFound = /no matching/i.test(outcome.errorEn);
       if (idLower.includes('@') && idLower.includes('.')) {
         res.json({
@@ -801,6 +815,45 @@ async function startServer() {
           email: identifier,
         });
         return;
+      }
+      if (isPendingOnly && configuredFirebaseApiKey) {
+        const recovery = findRecoveryTargetByIdentifier({
+          identifier,
+          schools: db.schools,
+          teachers: db.teachers,
+          parents: db.parents,
+          admins: db.adminAccounts,
+        });
+        if (recovery.hasEmail && recovery.email) {
+          try {
+            const verifyResp = await fetch(
+              `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${encodeURIComponent(
+                configuredFirebaseApiKey
+              )}`,
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  email: recovery.email,
+                  password,
+                  returnSecureToken: false,
+                }),
+                signal: AbortSignal.timeout(4000),
+              }
+            );
+            if (verifyResp.ok) {
+              // Caller proved knowledge of the Firebase password; let client sign in and verify live Firestore approval.
+              res.json({
+                ok: true,
+                kind: 'firebase_email',
+                email: recovery.email,
+              });
+              return;
+            }
+          } catch {
+            // Ignore timeout / network error and fall back to status block response
+          }
+        }
       }
       res.status(isBlockedAccount ? 403 : isNotFound ? 404 : 401).json({
         ok: false,
@@ -1399,6 +1452,252 @@ async function startServer() {
       errorBn: 'প্রদত্ত তথ্য বা Gmail-এর সাথে মিল থাকা কোনো রেকর্ড পাওয়া যায়নি।',
       errorEn: 'No matching entity record found for this account.',
     });
+  });
+
+  app.post('/api/portal/reconcile-firebase-user', async (req, res) => {
+    const token = extractBearerToken(req.headers.authorization, req.body?.idToken);
+    if (!token || !adminApp) {
+      res.status(401).json({
+        ok: false,
+        matched: false,
+        blocked: false,
+        errorBn: 'Firebase সেশন যাচাই করা যায়নি।',
+        errorEn: 'Missing or unverified Firebase ID token.',
+      });
+      return;
+    }
+
+    let decodedUid = '';
+    let decodedEmail = '';
+    let emailVerified = false;
+    try {
+      const decoded = await getAdminAuth(adminApp).verifyIdToken(token);
+      decodedUid = decoded.uid;
+      decodedEmail = (decoded.email ?? '').trim().toLowerCase();
+      emailVerified = Boolean(decoded.email_verified);
+    } catch {
+      res.status(401).json({
+        ok: false,
+        matched: false,
+        blocked: false,
+        errorBn: 'অবৈধ Firebase টোকেন।',
+        errorEn: 'Invalid Firebase ID token.',
+      });
+      return;
+    }
+
+    if (!decodedUid || (!emailVerified && !isCentralAdminEmail(decodedEmail))) {
+      res.status(403).json({
+        ok: false,
+        matched: false,
+        blocked: true,
+        errorBn: 'আপনার Gmail এখনো ভেরিফাই করা হয়নি।',
+        errorEn: 'Email verification required before reconciling account status.',
+      });
+      return;
+    }
+
+    const db = ensureDbFile();
+    const reconciled = reconcileApprovedPortalEntity({
+      uid: decodedUid,
+      email: decodedEmail,
+      schools: db.schools as unknown as Array<Record<string, unknown>>,
+      teachers: db.teachers as unknown as Array<Record<string, unknown>>,
+      parents: db.parents as unknown as Array<Record<string, unknown>>,
+    });
+
+    if (reconciled.matched && !reconciled.blocked && reconciled.entityCollection && reconciled.entityId) {
+      let updatedDb = false;
+      if (reconciled.entityCollection === 'schools') {
+        db.schools = db.schools.map((s) => {
+          if (s.id === reconciled.entityId && (!s.ownerUid || !s.email)) {
+            updatedDb = true;
+            return { ...s, ownerUid: s.ownerUid || decodedUid, email: s.email || decodedEmail };
+          }
+          return s;
+        });
+      } else if (reconciled.entityCollection === 'teachers') {
+        db.teachers = db.teachers.map((t) => {
+          if (t.id === reconciled.entityId && (!t.ownerUid || !t.email)) {
+            updatedDb = true;
+            return { ...t, ownerUid: t.ownerUid || decodedUid, email: t.email || decodedEmail };
+          }
+          return t;
+        });
+      } else if (reconciled.entityCollection === 'parents') {
+        db.parents = db.parents.map((p) => {
+          if (p.id === reconciled.entityId && (!p.ownerUid || !p.email)) {
+            updatedDb = true;
+            return { ...p, ownerUid: p.ownerUid || decodedUid, email: p.email || decodedEmail };
+          }
+          return p;
+        });
+      }
+      if (updatedDb) {
+        saveDbFile(db);
+      }
+    }
+
+    res.json({
+      ok: true,
+      ...reconciled,
+    });
+  });
+
+  app.post('/api/portal/recovery-lookup', async (req, res) => {
+    const rate = authRateLimiter.check(req.ip || 'unknown');
+    if (!rate.allowed) {
+      res.setHeader('Retry-After', String(rate.retryAfterSeconds));
+      res.status(429).json({
+        ok: false,
+        emailSent: false,
+        errorBn: 'অনেকবার পাসওয়ার্ড রিসেট চেষ্টা করা হয়েছে। অনুগ্রহ করে কিছুক্ষণ পর চেষ্টা করুন।',
+        errorEn: 'Too many password reset attempts. Please try again shortly.',
+      });
+      return;
+    }
+
+    const body = (req.body ?? {}) as { identifier?: string };
+    const cleanId = String(body.identifier ?? '').trim();
+    if (!cleanId) {
+      res.status(400).json({
+        ok: false,
+        emailSent: false,
+        errorBn: 'আপনার ইমেইল, ইউজারনেম, কোড বা মোবাইল নম্বর লিখুন।',
+        errorEn: 'Please enter your email, username, institutional code, or mobile number.',
+      });
+      return;
+    }
+
+    const db = ensureDbFile();
+    const match = findRecoveryTargetByIdentifier({
+      identifier: cleanId,
+      schools: db.schools,
+      teachers: db.teachers,
+      parents: db.parents,
+      admins: db.adminAccounts,
+    });
+
+    const looksLikeEmail = cleanId.includes('@') && cleanId.includes('.');
+    const targetEmail = (match.email || (looksLikeEmail ? cleanId : '')).trim();
+    const maskedHint = match.maskedEmail || (targetEmail ? maskEmailAddress(targetEmail) : undefined);
+
+    if (!targetEmail) {
+      res.status(200).json({
+        ok: false,
+        emailSent: false,
+        found: match.found,
+        hasEmail: false,
+        role: match.role,
+        displayName: match.displayName,
+        errorBn: match.found
+          ? 'এই অ্যাকাউন্টের সাথে এখনো কোনো Gmail/ইমেইল যুক্ত নেই। নিচের "Activate Account" বা আপনার বিদ্যালয়/কেন্দ্রীয় অ্যাডমিনের মাধ্যমে পাসওয়ার্ড রিসেট করুন।'
+          : 'প্রদত্ত ইউজারনেম, আইডি বা মোবাইল নম্বরের কোনো নিবন্ধিত অ্যাকাউন্ট পাওয়া যায়নি।',
+        errorEn: match.found
+          ? 'No Gmail/email is linked to this account yet. Use "Activate Account" below or contact your School/Central Admin.'
+          : 'No registered account found matching this username, ID, or mobile number.',
+      });
+      return;
+    }
+
+    if (!configuredFirebaseApiKey) {
+      res.status(503).json({
+        ok: false,
+        emailSent: false,
+        found: match.found,
+        hasEmail: true,
+        maskedEmail: maskedHint,
+        errorBn: 'সার্ভারে পাসওয়ার্ড রিসেট কনফিগারেশন পাওয়া যায়নি। সরাসরি নিবন্ধিত Gmail দিয়ে চেষ্টা করুন।',
+        errorEn: 'Password reset service is unavailable on server.',
+      });
+      return;
+    }
+
+    try {
+      const oobResp = await fetch(
+        `https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode?key=${encodeURIComponent(
+          configuredFirebaseApiKey
+        )}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            requestType: 'PASSWORD_RESET',
+            email: targetEmail,
+          }),
+          signal: AbortSignal.timeout(6000),
+        }
+      );
+      const oobJson = (await oobResp.json().catch(() => ({}))) as {
+        email?: string;
+        error?: { message?: string };
+      };
+
+      if (oobResp.ok) {
+        res.json({
+          ok: true,
+          emailSent: true,
+          found: match.found,
+          hasEmail: true,
+          maskedEmail: maskedHint,
+          role: match.role,
+          displayName: match.displayName,
+        });
+        return;
+      }
+
+      const firebaseErr = String(oobJson.error?.message ?? '');
+      if (firebaseErr.includes('TOO_MANY_ATTEMPTS_TRY_LATER')) {
+        res.status(429).json({
+          ok: false,
+          emailSent: false,
+          found: match.found,
+          hasEmail: true,
+          maskedEmail: maskedHint,
+          errorBn: 'অনেকবার চেষ্টা করা হয়েছে — অনুগ্রহ করে কয়েক মিনিট পর আবার চেষ্টা করুন।',
+          errorEn: 'Too many reset attempts. Please wait a few minutes and try again.',
+        });
+        return;
+      }
+
+      if (firebaseErr.includes('EMAIL_NOT_FOUND')) {
+        res.status(200).json({
+          ok: false,
+          emailSent: false,
+          found: match.found,
+          hasEmail: true,
+          maskedEmail: maskedHint,
+          needsLegacyActivation: match.found,
+          errorBn: match.found
+            ? `এই অ্যাকাউন্ট (${maskedHint}) এখনো Firebase-এ অ্যাক্টিভেট করা হয়নি। নিচের "Activate Account" অপশন থেকে Gmail ও নতুন পাসওয়ার্ড সেট করুন।`
+            : 'এই ইমেইল ঠিকানার কোনো নিবন্ধিত Firebase অ্যাকাউন্ট পাওয়া যায়নি।',
+          errorEn: match.found
+            ? `This account (${maskedHint}) is not yet activated in Firebase Auth. Use "Activate Account" below.`
+            : 'No registered Firebase account found for this email address.',
+        });
+        return;
+      }
+
+      res.status(400).json({
+        ok: false,
+        emailSent: false,
+        found: match.found,
+        hasEmail: true,
+        maskedEmail: maskedHint,
+        errorBn: `পাসওয়ার্ড রিসেট ইমেইল পাঠানো যায়নি (${firebaseErr || 'Error'})।`,
+        errorEn: `Could not send password reset email (${firebaseErr || 'Error'}).`,
+      });
+    } catch {
+      res.status(502).json({
+        ok: false,
+        emailSent: false,
+        found: match.found,
+        hasEmail: true,
+        maskedEmail: maskedHint,
+        errorBn: 'পাসওয়ার্ড রিসেট সার্ভারে সংযোগ করা যায়নি। ইন্টারনেট সংযোগ পরীক্ষা করুন।',
+        errorEn: 'Unable to reach password reset service.',
+      });
+    }
   });
 
   // === Shared Role- & School-Scoped Database Bootstrap & Mutations ===

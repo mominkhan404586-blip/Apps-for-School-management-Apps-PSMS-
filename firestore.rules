@@ -964,11 +964,10 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           isSuperCentralAdmin() ||
-          ('schoolId' in existing()
-            && isActiveSchoolAdminOf(existing().schoolId)
+          (isActiveSchoolAdminOf(incoming().schoolId)
+            && (!('schoolId' in existing()) || existing().schoolId == '' || existing().schoolId == 'GLOBAL' || existing().schoolId == incoming().schoolId)
             && existing().role in ['pending', 'teacher']
             && incoming().role == 'teacher'
-            && incoming().schoolId == existing().schoolId
             && incoming().email == existing().email
             && incoming().status in ['active', 'pending', 'suspended', 'rejected', 'deactivated']
             && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'status', 'isActive', 'schoolId', 'teacherId', 'updatedAt'])) ||
@@ -1032,8 +1031,8 @@ service cloud.firestore {
     }
 
     match /schools/{schoolId} {
-      allow get: if isValidId(schoolId) && ((isSignedIn() && existing().ownerUid == request.auth.uid) || (isVerifiedUser() && (isSuperCentralAdmin() || isReviewerAdmin() || belongsToActiveSchool(existing().schoolId))));
-      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isBootstrappedAdmin() || isSuperCentralAdmin() || isReviewerAdmin() || belongsToActiveSchool(existing().schoolId));
+      allow get: if isValidId(schoolId) && ((isSignedIn() && existing().ownerUid == request.auth.uid) || (isVerifiedUser() && (('email' in existing() && existing().email.lower() == request.auth.token.email.lower()) || isSuperCentralAdmin() || isReviewerAdmin() || belongsToActiveSchool(existing().schoolId))));
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || ('email' in existing() && existing().email.lower() == request.auth.token.email.lower()) || isBootstrappedAdmin() || isSuperCentralAdmin() || isReviewerAdmin() || belongsToActiveSchool(existing().schoolId));
 
       allow create: if isSignedIn()
         && isValidId(schoolId)
@@ -1072,8 +1071,8 @@ service cloud.firestore {
     }
 
     match /teachers/{teacherId} {
-      allow get: if isValidId(teacherId) && ((isSignedIn() && existing().ownerUid == request.auth.uid) || (isVerifiedUser() && (isSuperCentralAdmin() || isReviewerAdmin() || belongsToActiveSchool(existing().schoolId))));
-      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isBootstrappedAdmin() || isSuperCentralAdmin() || isReviewerAdmin() || belongsToActiveSchool(existing().schoolId));
+      allow get: if isValidId(teacherId) && ((isSignedIn() && existing().ownerUid == request.auth.uid) || (isVerifiedUser() && (('email' in existing() && existing().email.lower() == request.auth.token.email.lower()) || isSuperCentralAdmin() || isReviewerAdmin() || belongsToActiveSchool(existing().schoolId))));
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || ('email' in existing() && existing().email.lower() == request.auth.token.email.lower()) || isBootstrappedAdmin() || isSuperCentralAdmin() || isReviewerAdmin() || belongsToActiveSchool(existing().schoolId));
 
       allow create: if isSignedIn()
         && isValidId(teacherId)
@@ -1146,8 +1145,8 @@ service cloud.firestore {
     }
 
     match /parents/{parentId} {
-      allow get: if isValidId(parentId) && ((isSignedIn() && existing().ownerUid == request.auth.uid) || (isVerifiedUser() && (isSuperCentralAdmin() || isReviewerAdmin() || isActiveSchoolAdminOf(existing().schoolId))));
-      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isBootstrappedAdmin() || isSuperCentralAdmin() || isReviewerAdmin() || ('schoolId' in existing() && isActiveSchoolAdminOf(existing().schoolId)));
+      allow get: if isValidId(parentId) && ((isSignedIn() && existing().ownerUid == request.auth.uid) || (isVerifiedUser() && (('email' in existing() && existing().email.lower() == request.auth.token.email.lower()) || isSuperCentralAdmin() || isReviewerAdmin() || isActiveSchoolAdminOf(existing().schoolId))));
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || ('email' in existing() && existing().email.lower() == request.auth.token.email.lower()) || isBootstrappedAdmin() || isSuperCentralAdmin() || isReviewerAdmin() || ('schoolId' in existing() && isActiveSchoolAdminOf(existing().schoolId)));
 
       allow create: if isSignedIn()
         && isValidId(parentId)

@@ -425,6 +425,453 @@ export function isAccountLoginBlocked(profile: {
   return { blocked: false };
 }
 
+export interface ReconciledPortalEntityResult {
+  matched: boolean;
+  blocked: boolean;
+  pendingApproval?: boolean;
+  blockedReasonBn?: string;
+  blockedReasonEn?: string;
+  role?: Role;
+  displayName?: string;
+  email?: string;
+  schoolId?: string;
+  teacherId?: string;
+  parentId?: string;
+  studentId?: string;
+  entityCollection?: 'schools' | 'teachers' | 'parents';
+  entityId?: string;
+}
+
+const HARD_BLOCKED_STATUSES = new Set(['suspended', 'rejected', 'deactivated', 'archived']);
+const PENDING_STATUSES = new Set(['pending', 'under_review', 'revision_requested', 'reverification_required']);
+
+function normLower(val: unknown): string {
+  return typeof val === 'string' ? val.trim().toLowerCase() : '';
+}
+
+export function reconcileApprovedPortalEntity(input: {
+  uid: string;
+  email?: string | null;
+  existingUserProfile?: {
+    role?: string | null;
+    status?: string | null;
+    isActive?: boolean | null;
+    schoolId?: string | null;
+    teacherId?: string | null;
+    parentId?: string | null;
+    studentId?: string | null;
+    displayName?: string | null;
+  } | null;
+  schools?: Array<Record<string, unknown>>;
+  teachers?: Array<Record<string, unknown>>;
+  parents?: Array<Record<string, unknown>>;
+}): ReconciledPortalEntityResult {
+  const uid = input.uid.trim();
+  const cleanEmail = normLower(input.email);
+  const userProfile = input.existingUserProfile ?? null;
+
+  // Never override an explicit hard admin block on users/{uid}
+  if (userProfile && HARD_BLOCKED_STATUSES.has(normLower(userProfile.status))) {
+    const check = isAccountLoginBlocked({
+      status: userProfile.status,
+      isActive: userProfile.isActive,
+    });
+    return {
+      matched: true,
+      blocked: true,
+      blockedReasonBn: check.reasonBn,
+      blockedReasonEn: check.reasonEn,
+    };
+  }
+
+  // If users/{uid} is already active with a concrete portal role, trust it directly
+  if (
+    userProfile &&
+    userProfile.status === 'active' &&
+    userProfile.isActive !== false &&
+    userProfile.role &&
+    userProfile.role !== 'pending'
+  ) {
+    return {
+      matched: true,
+      blocked: false,
+      role: userProfile.role as Role,
+      displayName: (userProfile.displayName ?? undefined) || undefined,
+      email: cleanEmail || undefined,
+      schoolId: (userProfile.schoolId ?? undefined) || undefined,
+      teacherId: (userProfile.teacherId ?? undefined) || undefined,
+      parentId: (userProfile.parentId ?? undefined) || undefined,
+      studentId: (userProfile.studentId ?? undefined) || undefined,
+    };
+  }
+
+  const pickByUidOrEmail = (rows: Array<Record<string, unknown>> | undefined) => {
+    if (!rows || rows.length === 0) return null;
+    const byUid = uid
+      ? rows.find((r) => typeof r.ownerUid === 'string' && r.ownerUid.trim() === uid)
+      : undefined;
+    if (byUid) return byUid;
+    if (!cleanEmail) return null;
+    return rows.find((r) => normLower(r.email) === cleanEmail) ?? null;
+  };
+
+  // 1. Check School Admin records
+  const schoolDoc = pickByUidOrEmail(input.schools);
+  if (schoolDoc) {
+    const schoolId = String(schoolDoc.schoolId ?? schoolDoc.id ?? schoolDoc._docId ?? '').trim();
+    const st = normLower(schoolDoc.status);
+    const appSt = normLower(schoolDoc.approvalStatus);
+    const verSt = normLower(schoolDoc.verificationStatus);
+    const displayName =
+      String(schoolDoc.headTeacher ?? schoolDoc.nameEn ?? schoolDoc.nameBn ?? 'School Admin').trim() ||
+      'School Admin';
+
+    if (HARD_BLOCKED_STATUSES.has(st)) {
+      const check = isAccountLoginBlocked({ status: st, isActive: false });
+      return {
+        matched: true,
+        blocked: true,
+        blockedReasonBn: check.reasonBn,
+        blockedReasonEn: check.reasonEn,
+        role: 'school_admin',
+        schoolId,
+        entityCollection: 'schools',
+        entityId: schoolId,
+      };
+    }
+    const isApprovedSchool =
+      st === 'active' ||
+      st === 'approved' ||
+      (appSt === 'approved' && !PENDING_STATUSES.has(st)) ||
+      (verSt === 'verified' && !PENDING_STATUSES.has(st));
+    if (isApprovedSchool) {
+      return {
+        matched: true,
+        blocked: false,
+        role: 'school_admin',
+        displayName,
+        email: normLower(schoolDoc.email) || cleanEmail || undefined,
+        schoolId: schoolId || undefined,
+        entityCollection: 'schools',
+        entityId: schoolId,
+      };
+    }
+    return {
+      matched: true,
+      blocked: true,
+      pendingApproval: true,
+      blockedReasonBn: `${String(schoolDoc.nameBn ?? 'বিদ্যালয়')} অ্যাকাউন্টটি এখনো অ্যাডমিনের অনুমোদনের অপেক্ষায় রয়েছে।`,
+      blockedReasonEn: `${String(schoolDoc.nameEn ?? 'School')} account is still pending admin approval.`,
+      role: 'school_admin',
+      schoolId,
+      entityCollection: 'schools',
+      entityId: schoolId,
+    };
+  }
+
+  // 2. Check Teacher records
+  const teacherDoc = pickByUidOrEmail(input.teachers);
+  if (teacherDoc) {
+    const teacherId = String(teacherDoc.teacherId ?? teacherDoc.id ?? teacherDoc._docId ?? '').trim();
+    const schoolId = String(teacherDoc.schoolId ?? '').trim();
+    const st = normLower(teacherDoc.status);
+    const appSt = normLower(teacherDoc.approvalStatus);
+    const verSt = normLower(teacherDoc.verificationStatus);
+    const displayName =
+      String(teacherDoc.nameEn ?? teacherDoc.nameBn ?? 'Teacher').trim() || 'Teacher';
+
+    if (HARD_BLOCKED_STATUSES.has(st)) {
+      const check = isAccountLoginBlocked({ status: st, isActive: false });
+      return {
+        matched: true,
+        blocked: true,
+        blockedReasonBn: check.reasonBn,
+        blockedReasonEn: check.reasonEn,
+        role: 'teacher',
+        schoolId,
+        teacherId,
+        entityCollection: 'teachers',
+        entityId: teacherId,
+      };
+    }
+    const isApprovedTeacher =
+      st === 'active' ||
+      st === 'approved' ||
+      (appSt === 'approved' && !PENDING_STATUSES.has(st)) ||
+      (verSt === 'verified' && !PENDING_STATUSES.has(st));
+    if (isApprovedTeacher) {
+      return {
+        matched: true,
+        blocked: false,
+        role: 'teacher',
+        displayName,
+        email: normLower(teacherDoc.email) || cleanEmail || undefined,
+        schoolId: schoolId || undefined,
+        teacherId: teacherId || undefined,
+        entityCollection: 'teachers',
+        entityId: teacherId,
+      };
+    }
+    return {
+      matched: true,
+      blocked: true,
+      pendingApproval: true,
+      blockedReasonBn: `${String(teacherDoc.nameBn ?? 'শিক্ষক')} অ্যাকাউন্টটি এখনো অ্যাডমিনের অনুমোদনের অপেক্ষায় রয়েছে।`,
+      blockedReasonEn: `${String(teacherDoc.nameEn ?? 'Teacher')} account is still pending admin approval.`,
+      role: 'teacher',
+      schoolId,
+      teacherId,
+      entityCollection: 'teachers',
+      entityId: teacherId,
+    };
+  }
+
+  // 3. Check Parent / Guardian records
+  const parentDoc = pickByUidOrEmail(input.parents);
+  if (parentDoc) {
+    const parentId = String(parentDoc.parentId ?? parentDoc.id ?? parentDoc._docId ?? '').trim();
+    const schoolId = String(parentDoc.schoolId ?? '').trim();
+    const verSt = normLower(parentDoc.verificationStatus || parentDoc.status);
+    const linked = Array.isArray(parentDoc.linkedChildIds)
+      ? parentDoc.linkedChildIds.map((v) => String(v))
+      : [];
+    const displayName = String(parentDoc.name ?? 'Parent').trim() || 'Parent';
+
+    if (verSt === 'suspended' || HARD_BLOCKED_STATUSES.has(verSt)) {
+      const check = isAccountLoginBlocked({ status: 'suspended', isActive: false });
+      return {
+        matched: true,
+        blocked: true,
+        blockedReasonBn: check.reasonBn,
+        blockedReasonEn: check.reasonEn,
+        role: 'guardian',
+        parentId,
+        entityCollection: 'parents',
+        entityId: parentId,
+      };
+    }
+    if (verSt === 'verified' || verSt === 'active' || verSt === 'approved') {
+      return {
+        matched: true,
+        blocked: false,
+        role: 'guardian',
+        displayName,
+        email: normLower(parentDoc.email) || cleanEmail || undefined,
+        schoolId: schoolId || undefined,
+        parentId: parentId || undefined,
+        studentId: linked[0] || undefined,
+        entityCollection: 'parents',
+        entityId: parentId,
+      };
+    }
+    return {
+      matched: true,
+      blocked: true,
+      pendingApproval: true,
+      blockedReasonBn: 'আপনার অভিভাবক অ্যাকাউন্টটি এখনো অ্যাডমিনের অনুমোদনের অপেক্ষায় রয়েছে।',
+      blockedReasonEn: 'Your Parent account is still pending admin approval.',
+      role: 'guardian',
+      parentId,
+      entityCollection: 'parents',
+      entityId: parentId,
+    };
+  }
+
+  return {
+    matched: false,
+    blocked: false,
+  };
+}
+
+export function maskEmailAddress(email: string): string {
+  const clean = email.trim();
+  const atIdx = clean.indexOf('@');
+  if (atIdx <= 0) return clean;
+  const local = clean.slice(0, atIdx);
+  const domain = clean.slice(atIdx + 1);
+  if (local.length <= 2) {
+    return `${local[0]}*@${domain}`;
+  }
+  const head = local.slice(0, 2);
+  const tail = local.length > 4 ? local.slice(-2) : '';
+  return `${head}***${tail}@${domain}`;
+}
+
+export interface RecoveryTargetMatch {
+  found: boolean;
+  role?: Role;
+  entityId?: string;
+  displayName?: string;
+  email?: string;
+  maskedEmail?: string;
+  hasEmail: boolean;
+}
+
+export function findRecoveryTargetByIdentifier(input: {
+  identifier: string;
+  schools: Array<Pick<SchoolRecord, 'id' | 'code' | 'schoolPublicId' | 'registrationId' | 'uniqueIdCode' | 'adminUsername' | 'email' | 'mobile' | 'headTeacher' | 'nameBn' | 'nameEn'>>;
+  teachers: Array<Pick<TeacherRecord, 'id' | 'teacherCode' | 'username' | 'uniqueIdCode' | 'email' | 'mobile' | 'nameBn' | 'nameEn'>>;
+  parents: Array<Pick<ParentAccountRecord, 'id' | 'uniqueIdCode' | 'username' | 'email' | 'mobile' | 'name'>>;
+  admins?: Array<{ id?: string; username?: string; email?: string; mobile?: string; name?: string }>;
+}): RecoveryTargetMatch {
+  const q = input.identifier.trim().toLowerCase();
+  if (!q) return { found: false, hasEmail: false };
+
+  const adminMatch = input.admins?.find(
+    (a) =>
+      normLower(a.email) === q ||
+      normLower(a.username) === q ||
+      normLower(a.mobile) === q ||
+      normLower(a.id) === q
+  );
+  if (adminMatch) {
+    const email = (adminMatch.email ?? '').trim();
+    const hasEmail = email.includes('@');
+    return {
+      found: true,
+      role: 'central_admin',
+      entityId: adminMatch.id,
+      displayName: adminMatch.name || 'Admin',
+      ...(hasEmail ? { email, maskedEmail: maskEmailAddress(email) } : {}),
+      hasEmail,
+    };
+  }
+
+  const schoolMatch = input.schools.find(
+    (s) =>
+      normLower(s.email) === q ||
+      normLower(s.code) === q ||
+      normLower(s.id) === q ||
+      normLower(s.schoolPublicId) === q ||
+      normLower(s.registrationId) === q ||
+      normLower(s.uniqueIdCode) === q ||
+      normLower(s.adminUsername) === q ||
+      normLower(s.mobile) === q
+  );
+  if (schoolMatch) {
+    const email = (schoolMatch.email ?? '').trim();
+    const hasEmail = email.includes('@');
+    return {
+      found: true,
+      role: 'school_admin',
+      entityId: schoolMatch.id,
+      displayName: schoolMatch.headTeacher || schoolMatch.nameBn || schoolMatch.nameEn,
+      ...(hasEmail ? { email, maskedEmail: maskEmailAddress(email) } : {}),
+      hasEmail,
+    };
+  }
+
+  const teacherMatch = input.teachers.find(
+    (t) =>
+      normLower(t.email) === q ||
+      normLower(t.teacherCode) === q ||
+      normLower(t.id) === q ||
+      normLower(t.username) === q ||
+      normLower(t.uniqueIdCode) === q ||
+      normLower(t.mobile) === q
+  );
+  if (teacherMatch) {
+    const email = (teacherMatch.email ?? '').trim();
+    const hasEmail = email.includes('@');
+    return {
+      found: true,
+      role: 'teacher',
+      entityId: teacherMatch.id,
+      displayName: teacherMatch.nameBn || teacherMatch.nameEn,
+      ...(hasEmail ? { email, maskedEmail: maskEmailAddress(email) } : {}),
+      hasEmail,
+    };
+  }
+
+  const parentMatch = input.parents.find(
+    (p) =>
+      normLower(p.email) === q ||
+      normLower(p.uniqueIdCode) === q ||
+      normLower(p.id) === q ||
+      normLower(p.username) === q ||
+      normLower(p.mobile) === q
+  );
+  if (parentMatch) {
+    const email = (parentMatch.email ?? '').trim();
+    const hasEmail = email.includes('@');
+    return {
+      found: true,
+      role: 'guardian',
+      entityId: parentMatch.id,
+      displayName: parentMatch.name,
+      ...(hasEmail ? { email, maskedEmail: maskEmailAddress(email) } : {}),
+      hasEmail,
+    };
+  }
+
+  if (q.includes('@') && q.includes('.')) {
+    const cleanEmail = input.identifier.trim();
+    return {
+      found: true,
+      email: cleanEmail,
+      maskedEmail: maskEmailAddress(cleanEmail),
+      hasEmail: true,
+    };
+  }
+
+  return { found: false, hasEmail: false };
+}
+
+export const LOCAL_THEME_STORAGE_KEY = 'psms_theme_v1';
+export const LOCAL_LANG_STORAGE_KEY = 'psms_lang_v1';
+export const LOCAL_PREFS_UPDATED_AT_KEY = 'psms_prefs_updated_at_v1';
+
+export function resolveInitialThemePreference(input: {
+  urlTheme?: string | null;
+  storedTheme?: string | null;
+  settingsTheme?: string | null;
+}): 'light' | 'dark' {
+  if (input.urlTheme === 'dark' || input.urlTheme === 'light') {
+    return input.urlTheme;
+  }
+  if (input.storedTheme === 'dark' || input.storedTheme === 'light') {
+    return input.storedTheme;
+  }
+  if (input.settingsTheme === 'dark' || input.settingsTheme === 'light') {
+    return input.settingsTheme;
+  }
+  return 'light';
+}
+
+export function resolveInitialLanguagePreference(input: {
+  urlLang?: string | null;
+  storedLang?: string | null;
+  settingsLang?: string | null;
+}): 'bn' | 'en' {
+  if (input.urlLang === 'en' || input.urlLang === 'bn') {
+    return input.urlLang;
+  }
+  if (input.storedLang === 'en' || input.storedLang === 'bn') {
+    return input.storedLang;
+  }
+  if (input.settingsLang === 'en' || input.settingsLang === 'bn') {
+    return input.settingsLang;
+  }
+  return 'bn';
+}
+
+export function shouldAdoptRemotePreference(
+  localUpdatedAtMs: number | null | undefined,
+  remoteUpdatedAt: number | string | null | undefined
+): boolean {
+  const localMs = typeof localUpdatedAtMs === 'number' && Number.isFinite(localUpdatedAtMs) ? localUpdatedAtMs : 0;
+  let remoteMs = 0;
+  if (typeof remoteUpdatedAt === 'number' && Number.isFinite(remoteUpdatedAt)) {
+    remoteMs = remoteUpdatedAt;
+  } else if (typeof remoteUpdatedAt === 'string' && remoteUpdatedAt.trim()) {
+    const parsedNum = Number(remoteUpdatedAt);
+    remoteMs = Number.isFinite(parsedNum) ? parsedNum : Date.parse(remoteUpdatedAt) || 0;
+  }
+  if (localMs <= 0) return true;
+  if (remoteMs <= 0) return false;
+  return remoteMs > localMs;
+}
+
 export type ApprovalDecision = 'approve' | 'reject' | 'suspend' | 'deactivate' | 'reactivate';
 
 export interface ApprovalTransitionResult {

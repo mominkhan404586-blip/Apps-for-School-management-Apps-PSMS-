@@ -253,8 +253,10 @@ import {
   deleteSchoolSubjectFromFirestore,
   executeClientCascadeDelete,
   hydrateFirestoreCollections,
+  loadFirestoreUserPreferences,
   recordActivityLogInFirestore,
   removeRtdbEntityNode,
+  saveFirestoreUserPreferences,
   submitApplicationToFirestore,
   subscribeFirestoreAcademicYears,
   subscribeFirestoreApplications,
@@ -310,13 +312,20 @@ import {
   type GuardianProfileState,
 } from './utils/localDomainPersistence';
 import {
+  LOCAL_LANG_STORAGE_KEY,
+  LOCAL_PREFS_UPDATED_AT_KEY,
+  LOCAL_THEME_STORAGE_KEY,
   buildFirestoreParentPayload,
   buildFirestoreSchoolPayload,
   buildFirestoreTeacherPayload,
+  findRecoveryTargetByIdentifier,
   mapFirestoreSchoolToRecord,
   mapFirestoreStudentToRecord,
   mapFirestoreTeacherToRecord,
   mergeDomainArraysById,
+  resolveInitialLanguagePreference,
+  resolveInitialThemePreference,
+  shouldAdoptRemotePreference,
   shouldBypassLocalBlockForEmailLogin,
 } from './utils/firebaseDataSync';
 import {
@@ -434,8 +443,29 @@ function readInitialPreviewBootstrap(): InitialPreviewBootstrap {
   // Never honor ?role=... or ?tab=... before authentication resolves
   const initialRole: Role = 'central_admin';
   const initialTab = 'dashboard';
-  const initialLang: Language = params.get('lang') === 'en' ? 'en' : 'bn';
-  const initialTheme: Theme = params.get('theme') === 'dark' ? 'dark' : 'light';
+  let storedLang: string | null = null;
+  let storedTheme: string | null = null;
+  let parsedSettings: Partial<SystemSettingsState> | null = null;
+  try {
+    storedLang = window.localStorage.getItem(LOCAL_LANG_STORAGE_KEY);
+    storedTheme = window.localStorage.getItem(LOCAL_THEME_STORAGE_KEY);
+    const savedSettingsRaw = window.localStorage.getItem('psms_unified_settings_v1');
+    if (savedSettingsRaw) {
+      parsedSettings = JSON.parse(savedSettingsRaw) as Partial<SystemSettingsState>;
+    }
+  } catch {
+    // ignore storage access issues
+  }
+  const initialLang: Language = resolveInitialLanguagePreference({
+    urlLang: params.get('lang'),
+    storedLang,
+    settingsLang: parsedSettings?.regional?.language,
+  });
+  const initialTheme: Theme = resolveInitialThemePreference({
+    urlTheme: params.get('theme'),
+    storedTheme,
+    settingsTheme: parsedSettings?.appearance?.themePreference,
+  });
   const isCapNative = Boolean(
     (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.()
   );
@@ -1405,11 +1435,118 @@ export default function App() {
     };
   }, [flushOfflineSyncQueue]);
 
+  const persistPreferenceChoice = useCallback(
+    (patch: { nextLang?: Language; nextTheme?: Theme }) => {
+      const targetLang = patch.nextLang ?? lang;
+      const targetTheme = patch.nextTheme ?? theme;
+      const nowMs = Date.now();
+      try {
+        if (patch.nextLang) {
+          window.localStorage.setItem(LOCAL_LANG_STORAGE_KEY, targetLang);
+        }
+        if (patch.nextTheme) {
+          window.localStorage.setItem(LOCAL_THEME_STORAGE_KEY, targetTheme);
+        }
+        window.localStorage.setItem(LOCAL_PREFS_UPDATED_AT_KEY, String(nowMs));
+      } catch {
+        // ignore storage quota errors
+      }
+      setSystemSettings((prev) => {
+        const updated: SystemSettingsState = {
+          ...prev,
+          regional: {
+            ...prev.regional,
+            language: targetLang,
+          },
+          appearance: {
+            ...prev.appearance,
+            themePreference: targetTheme,
+          },
+        };
+        try {
+          window.localStorage.setItem('psms_unified_settings_v1', JSON.stringify(updated));
+        } catch {
+          // ignore storage quota errors
+        }
+        return updated;
+      });
+      if (auth.currentUser?.emailVerified) {
+        void saveFirestoreUserPreferences({
+          lang: targetLang,
+          theme: targetTheme,
+          fontSize: systemSettings.appearance.fontSize,
+          pushNotifications: systemSettings.notifications.push,
+          emailNotifications: systemSettings.notifications.email,
+        });
+        if (authenticatedSession) {
+          void saveRtdbAccountSnapshot({
+            role: authenticatedSession.role,
+            displayName: authenticatedSession.displayName,
+            language: targetLang,
+            themePreference: targetTheme,
+          }).catch(() => {});
+        }
+      }
+    },
+    [
+      authenticatedSession,
+      lang,
+      systemSettings.appearance.fontSize,
+      systemSettings.notifications.email,
+      systemSettings.notifications.push,
+      theme,
+    ]
+  );
+
+  const handleToggleThemePersistent = useCallback(() => {
+    const nextTheme: Theme = theme === 'light' ? 'dark' : 'light';
+    setTheme(nextTheme);
+    persistPreferenceChoice({ nextTheme });
+  }, [persistPreferenceChoice, theme]);
+
+  const handleToggleLangPersistent = useCallback(() => {
+    const nextLang: Language = lang === 'bn' ? 'en' : 'bn';
+    setLang(nextLang);
+    persistPreferenceChoice({ nextLang });
+  }, [lang, persistPreferenceChoice]);
+
+  const handleChangeThemePersistent = useCallback(
+    (nextTheme: Theme) => {
+      setTheme(nextTheme);
+      persistPreferenceChoice({ nextTheme });
+    },
+    [persistPreferenceChoice]
+  );
+
+  const handleChangeLangPersistent = useCallback(
+    (nextLang: Language) => {
+      setLang(nextLang);
+      persistPreferenceChoice({ nextLang });
+    },
+    [persistPreferenceChoice]
+  );
+
   const handleUpdateSystemSettings = (next: SystemSettingsState, auditEntry?: AuditLogEntry) => {
     setSystemSettings(next);
     setNotificationPreferences(mapExtendedNotificationsToPreferences(next.notifications));
+    const nextLangPref: Language = next.regional?.language === 'en' ? 'en' : 'bn';
+    const nextThemePref: Theme | null =
+      next.appearance?.themePreference === 'dark' || next.appearance?.themePreference === 'light'
+        ? next.appearance.themePreference
+        : null;
+    if (nextThemePref && nextThemePref !== theme) {
+      setTheme(nextThemePref);
+    }
+    if (nextLangPref !== lang) {
+      setLang(nextLangPref);
+    }
     try {
       window.localStorage.setItem('psms_unified_settings_v1', JSON.stringify(next));
+      window.localStorage.setItem(LOCAL_LANG_STORAGE_KEY, nextLangPref);
+      if (nextThemePref) {
+        window.localStorage.setItem(LOCAL_THEME_STORAGE_KEY, nextThemePref);
+      }
+      window.localStorage.setItem(LOCAL_PREFS_UPDATED_AT_KEY, String(Date.now()));
     } catch {
       // ignore storage quota errors
     }
@@ -1418,19 +1555,44 @@ export default function App() {
     }
     setRtdbSyncStatus('syncing');
     setRtdbSyncTick((v) => v + 1);
+    const isCentralRole = authenticatedSession?.role === 'central_admin';
+    const canPatchServerSettings =
+      isCentralRole || authenticatedSession?.role === 'school_admin';
     void Promise.all([
       hasVerifiedFirebaseAuthSession().then(async (hasVerifiedAuth) => {
         let fsOk = true;
         if (hasVerifiedAuth) {
-          const fsRes = await syncAppSettingsToFirestore({
-            webAppUrl: 'https://ais-pre-4w57xuvknnfzbbvhv73pty-549117009752.asia-east1.run.app',
-            androidApkUrl:
-              'https://github.com/mominkhan404586/school-management-system/releases/latest/download/psms-bangladesh.apk',
-            systemSettings: next as unknown as Record<string, unknown>,
+          const prefOk = await saveFirestoreUserPreferences({
+            lang: nextLangPref,
+            theme: next.appearance.themePreference,
+            fontSize: next.appearance.fontSize,
+            pushNotifications: next.notifications.push,
+            emailNotifications: next.notifications.email,
           });
-          fsOk = fsRes.ok;
+          if (authenticatedSession) {
+            void saveRtdbAccountSnapshot({
+              role: authenticatedSession.role,
+              displayName: authenticatedSession.displayName,
+              language: nextLangPref,
+              themePreference: next.appearance.themePreference,
+              settingsJson: JSON.stringify(next),
+            }).catch(() => {});
+          }
+          if (isCentralRole) {
+            const fsRes = await syncAppSettingsToFirestore({
+              webAppUrl: 'https://ais-pre-4w57xuvknnfzbbvhv73pty-549117009752.asia-east1.run.app',
+              androidApkUrl:
+                'https://github.com/mominkhan404586/school-management-system/releases/latest/download/psms-bangladesh.apk',
+              systemSettings: next as unknown as Record<string, unknown>,
+            });
+            fsOk = fsRes.ok;
+          } else {
+            fsOk = prefOk;
+          }
         }
-        if (!hasVerifiedAuth && !loadPortalApiToken()) return { fsOk, srvOk: true };
+        if (!canPatchServerSettings || (!hasVerifiedAuth && !loadPortalApiToken())) {
+          return { fsOk, srvOk: true };
+        }
         const resp = await authorizedApiFetch('/api/settings', {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
@@ -1641,15 +1803,48 @@ export default function App() {
     if (!uid || !auth.currentUser?.emailVerified) return;
 
     let cancelled = false;
-    void loadRtdbAccountSnapshot(uid).then((snapshot) => {
-      if (cancelled || !snapshot) return;
-      if (snapshot.language && snapshot.language !== lang) {
-        setLang(snapshot.language);
+    void Promise.all([
+      loadRtdbAccountSnapshot(uid),
+      loadFirestoreUserPreferences(uid),
+    ]).then(([snapshot, fsPrefs]) => {
+      if (cancelled) return;
+      let localPrefsTs = 0;
+      let hasLocalThemeChoice = false;
+      let hasLocalLangChoice = false;
+      try {
+        localPrefsTs = Number(window.localStorage.getItem(LOCAL_PREFS_UPDATED_AT_KEY) || '0') || 0;
+        hasLocalThemeChoice = Boolean(window.localStorage.getItem(LOCAL_THEME_STORAGE_KEY));
+        hasLocalLangChoice = Boolean(window.localStorage.getItem(LOCAL_LANG_STORAGE_KEY));
+      } catch {
+        // ignore storage error
       }
-      if (snapshot.themePreference && snapshot.themePreference !== 'system') {
-        setTheme(snapshot.themePreference);
+
+      const allowRemoteAdopt = shouldAdoptRemotePreference(localPrefsTs, snapshot?.updatedAt);
+      const remoteLang = snapshot?.language ?? fsPrefs?.lang;
+      const remoteTheme =
+        snapshot?.themePreference && snapshot.themePreference !== 'system'
+          ? snapshot.themePreference
+          : fsPrefs?.theme && fsPrefs.theme !== 'system'
+            ? fsPrefs.theme
+            : undefined;
+
+      if (remoteLang && remoteLang !== lang && (!hasLocalLangChoice || allowRemoteAdopt)) {
+        setLang(remoteLang);
+        try {
+          window.localStorage.setItem(LOCAL_LANG_STORAGE_KEY, remoteLang);
+        } catch {
+          // ignore
+        }
       }
-      if (snapshot.settingsJson) {
+      if (remoteTheme && remoteTheme !== theme && (!hasLocalThemeChoice || allowRemoteAdopt)) {
+        setTheme(remoteTheme);
+        try {
+          window.localStorage.setItem(LOCAL_THEME_STORAGE_KEY, remoteTheme);
+        } catch {
+          // ignore
+        }
+      }
+      if (snapshot?.settingsJson && (!hasLocalThemeChoice || allowRemoteAdopt)) {
         try {
           const parsed = JSON.parse(snapshot.settingsJson) as Partial<SystemSettingsState>;
           if (parsed && parsed.features) {
@@ -3372,6 +3567,22 @@ export default function App() {
         if (shouldBypassLocalBlockForEmailLogin(identifier, data.errorCode, data.errorEn ?? data.errorBn)) {
           return completeFirebaseEmailSignIn(identifier.trim().toLowerCase());
         }
+        if (
+          data.errorCode === 'ACCOUNT_BLOCKED' &&
+          /pending|approval|অপেক্ষায়/i.test(`${data.errorEn ?? ''} ${data.errorBn ?? ''}`) &&
+          !/suspended|deactivated|rejected|archived/i.test(`${data.errorEn ?? ''} ${data.errorBn ?? ''}`)
+        ) {
+          const localPendingMatch = findRecoveryTargetByIdentifier({
+            identifier,
+            schools,
+            teachers,
+            parents: registeredParents,
+            admins: adminAccounts,
+          });
+          if (localPendingMatch.hasEmail && localPendingMatch.email) {
+            return completeFirebaseEmailSignIn(localPendingMatch.email);
+          }
+        }
         if (resp.status === 403 || data.errorCode === 'STUDENT_LOGIN_DISABLED' || data.errorCode === 'ACCOUNT_BLOCKED') {
           return {
             ok: false,
@@ -3477,6 +3688,22 @@ export default function App() {
 
     if (shouldBypassLocalBlockForEmailLogin(identifier, undefined, outcome.errorEn)) {
       return completeFirebaseEmailSignIn(identifier.trim().toLowerCase());
+    }
+
+    if (
+      /pending|approval/i.test(outcome.errorEn) &&
+      !/suspended|deactivated|rejected|archived|student/i.test(outcome.errorEn)
+    ) {
+      const localPendingMatch = findRecoveryTargetByIdentifier({
+        identifier,
+        schools,
+        teachers,
+        parents: registeredParents,
+        admins: adminAccounts,
+      });
+      if (localPendingMatch.hasEmail && localPendingMatch.email) {
+        return completeFirebaseEmailSignIn(localPendingMatch.email);
+      }
     }
 
     const isUnmatchedNonEmail =
@@ -3651,14 +3878,95 @@ export default function App() {
     identifier: string
   ): Promise<{ ok: boolean; message: string }> => {
     const cleanId = identifier.trim();
-    if (cleanId.includes('@')) {
-      try {
-        await sendFirebasePasswordReset(cleanId);
+    if (!cleanId) {
+      return {
+        ok: false,
+        message: b(
+          'পাসওয়ার্ড পুনরুদ্ধারের জন্য ইমেইল, স্কুল কোড, শিক্ষক আইডি বা মোবাইল নম্বর লিখুন।',
+          'Enter your email, School Code, Teacher ID, or mobile number.',
+          lang
+        ),
+      };
+    }
+
+    const localMatch = findRecoveryTargetByIdentifier({
+      identifier: cleanId,
+      schools,
+      teachers,
+      parents: registeredParents,
+      admins: adminAccounts,
+    });
+
+    try {
+      const resp = await fetch(resolveApiUrl('/api/portal/recovery-lookup'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ identifier: cleanId }),
+      });
+      const json = (await resp.json().catch(() => null)) as {
+        ok?: boolean;
+        emailSent?: boolean;
+        found?: boolean;
+        hasEmail?: boolean;
+        maskedEmail?: string;
+        needsLegacyActivation?: boolean;
+        errorBn?: string;
+        errorEn?: string;
+      } | null;
+
+      if (json && resp.ok && json.ok && json.emailSent) {
+        const hint = json.maskedEmail || cleanId;
         return {
           ok: true,
           message: b(
-            `${cleanId} ঠিকানায় পাসওয়ার্ড রিসেট লিংক পাঠানো হয়েছে। ইনবক্স ও স্প্যাম ফোল্ডার দেখুন।`,
-            `Password reset link sent to ${cleanId}. Please check your inbox and spam folder.`,
+            `${hint} ঠিকানায় পাসওয়ার্ড রিসেট লিংক পাঠানো হয়েছে। ইনবক্স ও Spam ফোল্ডার পরীক্ষা করুন।`,
+            `Password reset link sent to ${hint}. Please check your Inbox and Spam folder.`,
+            lang
+          ),
+        };
+      }
+
+      if (json && json.ok === false && resp.status !== 503 && resp.status !== 502) {
+        // If server didn't have local match yet (or wasn't synced), try client-known email if available
+        if (!json.found && localMatch.hasEmail && localMatch.email && !cleanId.includes('@')) {
+          try {
+            await sendFirebasePasswordReset(localMatch.email);
+            const hint = localMatch.maskedEmail || localMatch.email;
+            return {
+              ok: true,
+              message: b(
+                `${hint} ঠিকানায় পাসওয়ার্ড রিসেট লিংক পাঠানো হয়েছে। ইনবক্স ও Spam ফোল্ডার পরীক্ষা করুন।`,
+                `Password reset link sent to ${hint}. Please check your Inbox and Spam folder.`,
+                lang
+              ),
+            };
+          } catch (err) {
+            return { ok: false, message: mapFirebaseAuthErrorMessage(err, lang) };
+          }
+        }
+        return {
+          ok: false,
+          message: b(
+            json.errorBn ?? 'পাসওয়ার্ড রিসেট লিংক পাঠানো যায়নি।',
+            json.errorEn ?? 'Could not send password reset link.',
+            lang
+          ),
+        };
+      }
+    } catch {
+      // Server unreachable / native APK offline mode: fall through to client Firebase Auth lookup
+    }
+
+    const fallbackEmail = (localMatch.email || (cleanId.includes('@') && cleanId.includes('.') ? cleanId : '')).trim();
+    if (fallbackEmail) {
+      try {
+        await sendFirebasePasswordReset(fallbackEmail);
+        const hint = localMatch.maskedEmail || fallbackEmail;
+        return {
+          ok: true,
+          message: b(
+            `${hint} ঠিকানায় পাসওয়ার্ড রিসেট লিংক পাঠানো হয়েছে। ইনবক্স ও Spam ফোল্ডার দেখুন।`,
+            `Password reset link sent to ${hint}. Please check your Inbox and Spam folder.`,
             lang
           ),
         };
@@ -3667,11 +3975,22 @@ export default function App() {
       }
     }
 
+    if (localMatch.found && !localMatch.hasEmail) {
+      return {
+        ok: false,
+        message: b(
+          `আইডি (${cleanId}) এর সাথে কোনো Gmail যুক্ত নেই। নিচের "Activate Account" থেকে Gmail ও পাসওয়ার্ড যুক্ত করুন অথবা আপনার বিদ্যালয়/কেন্দ্রীয় অ্যাডমিনের সাথে যোগাযোগ করুন।`,
+          `No Gmail is linked to ${cleanId}. Use "Activate Account" below to link a Gmail & password, or contact your School/Central Admin.`,
+          lang
+        ),
+      };
+    }
+
     return {
-      ok: true,
+      ok: false,
       message: b(
-        `আইডি (${cleanId}) পুনরুদ্ধারের জন্য আপনার বিদ্যালয়ের প্রধান শিক্ষক অথবা নিচের "অ্যাকাউন্ট সংক্রান্ত সকল বিষয় -> অ্যাডমিনের সাথে যোগাযোগ" ব্যবহার করুন।`,
-        `To recover institutional ID (${cleanId}), contact your School Admin or use "All Account Matters -> Contact Admin" below.`,
+        `প্রদত্ত আইডি বা ইমেইল (${cleanId}) দিয়ে কোনো নিবন্ধিত অ্যাকাউন্ট পাওয়া যায়নি।`,
+        `No registered account found for ${cleanId}.`,
         lang
       ),
     };
@@ -4820,13 +5139,38 @@ export default function App() {
         action: 'upsert',
         item: updatedReq as unknown as Record<string, unknown>,
         schoolId: updatedReq.schoolId,
-        ...(!target || (target.type !== 'school' && target.type !== 'guardian')
+        ...(!target || (target.type !== 'school' && target.type !== 'guardian' && target.type !== 'teacher')
           ? { successToast: b('কার্যক্রম সম্পন্ন ও ডাটাবেজে সংরক্ষিত হয়েছে।', 'Action saved to database.', lang) }
           : {}),
         onRollback: () => {
           if (target) setRequests((prev) => prev.map((r) => (r.id === reqId ? target : r)));
         },
       });
+    }
+    if (target && target.type === 'teacher') {
+      const targetTeacherId = target.targetEntityId || reqId.replace(/^REQ-TCH-/, '');
+      const targetTeacher =
+        teachers.find((t) => t.id === targetTeacherId) ||
+        teachers.find((t) => t.schoolId === target.schoolId && t.nameBn === target.applicantName);
+      if (targetTeacher) {
+        const mappedTeacherStatus: TeacherStatus =
+          status === 'verified' || status === 'approved'
+            ? 'active'
+            : status === 'under_review'
+              ? 'under_review'
+              : status === 'suspended'
+                ? 'suspended'
+                : status === 'rejected'
+                  ? 'rejected'
+                  : 'pending';
+        handleUpdateTeacherStatus(
+          targetTeacher.id,
+          mappedTeacherStatus,
+          reason || `Request ${status} by Central Admin`,
+          'central_admin'
+        );
+      }
+      return;
     }
     if (target && target.type === 'guardian') {
       const targetParentId = target.targetEntityId || reqId.replace(/^REQ-PAR-/, '');
@@ -4984,6 +5328,33 @@ export default function App() {
         b(`বিদ্যালয়ের অবস্থা "${normalizedStatus}" হয়েছে।`, `School status updated to ${normalizedStatus}.`, lang),
         () => setSchools((prev) => prev.map((s) => (s.id === schoolId ? target : s)))
       );
+      const matchingSchReq = requests.find(
+        (r) =>
+          r.id === `REQ-SCH-${updatedSchool.id}` ||
+          (r.type === 'school' && r.schoolId === updatedSchool.id)
+      );
+      if (matchingSchReq) {
+        const mappedReqStatus: ApprovalRequest['status'] =
+          normalizedStatus === 'active'
+            ? 'verified'
+            : normalizedStatus === 'suspended'
+              ? 'suspended'
+              : normalizedStatus === 'rejected' || normalizedStatus === 'deactivated'
+                ? 'rejected'
+                : normalizedStatus === 'under_review'
+                  ? 'under_review'
+                  : 'pending';
+        if (matchingSchReq.status !== mappedReqStatus) {
+          const nextReq: ApprovalRequest = { ...matchingSchReq, status: mappedReqStatus };
+          setRequests((prev) => prev.map((r) => (r.id === matchingSchReq.id ? nextReq : r)));
+          void persistMutation({
+            collection: 'requests',
+            action: 'upsert',
+            item: nextReq as unknown as Record<string, unknown>,
+            schoolId: updatedSchool.id,
+          });
+        }
+      }
       if (
         normalizedStatus === 'active' ||
         normalizedStatus === 'suspended' ||
@@ -5114,6 +5485,32 @@ export default function App() {
       b(`${target.nameBn} সাময়িকভাবে নিষ্ক্রিয় করা হয়েছে।`, `${target.nameEn} temporarily suspended.`, lang),
       () => setSchools((prev) => prev.map((s) => (s.id === schoolId ? target : s)))
     );
+    const matchingSuspendReq = requests.find(
+      (r) => r.id === `REQ-SCH-${schoolId}` || (r.type === 'school' && r.schoolId === schoolId)
+    );
+    if (matchingSuspendReq && matchingSuspendReq.status !== 'suspended') {
+      const nextReq: ApprovalRequest = { ...matchingSuspendReq, status: 'suspended' };
+      setRequests((prev) => prev.map((r) => (r.id === matchingSuspendReq.id ? nextReq : r)));
+      void persistMutation({
+        collection: 'requests',
+        action: 'upsert',
+        item: nextReq as unknown as Record<string, unknown>,
+        schoolId,
+      });
+    }
+    void syncEntityUserStatusInFirestore({
+      collectionName: 'schools',
+      entityId: updatedSchool.id,
+      ownerUid: updatedSchool.ownerUid,
+      email: updatedSchool.email,
+      displayName: updatedSchool.headTeacher || updatedSchool.nameEn || updatedSchool.nameBn,
+      decision: 'suspend',
+      role: 'school_admin',
+      schoolId: updatedSchool.id,
+      note: details.reason,
+      actorRole: 'central_admin',
+      applicationId: `REQ-SCH-${updatedSchool.id}`,
+    });
     appendAuditLog({
       who: `${CENTRAL_ADMIN_CREDENTIALS.displayNameBn} (Central Admin)`,
       role: 'central_admin',
@@ -5205,6 +5602,38 @@ export default function App() {
       b(`${target.nameBn} সক্রিয় হয়েছে।`, `${target.nameEn} activated.`, lang),
       () => setSchools((prev) => prev.map((s) => (s.id === schoolId ? target : s)))
     );
+    const matchingReactivateReq = requests.find(
+      (r) => r.id === `REQ-SCH-${schoolId}` || (r.type === 'school' && r.schoolId === schoolId)
+    );
+    if (matchingReactivateReq && matchingReactivateReq.status !== 'verified') {
+      const nextReq: ApprovalRequest = { ...matchingReactivateReq, status: 'verified' };
+      setRequests((prev) => prev.map((r) => (r.id === matchingReactivateReq.id ? nextReq : r)));
+      void persistMutation({
+        collection: 'requests',
+        action: 'upsert',
+        item: nextReq as unknown as Record<string, unknown>,
+        schoolId,
+      });
+    }
+    void syncEntityUserStatusInFirestore({
+      collectionName: 'schools',
+      entityId: updatedSchool.id,
+      ownerUid: updatedSchool.ownerUid,
+      email: updatedSchool.email,
+      displayName: updatedSchool.headTeacher || updatedSchool.nameEn || updatedSchool.nameBn,
+      decision: 'reactivate',
+      role: 'school_admin',
+      schoolId: updatedSchool.id,
+      note: reason,
+      actorRole: 'central_admin',
+      applicationId: `REQ-SCH-${updatedSchool.id}`,
+    }).then((syncRes) => {
+      if (syncRes.targetUid && updatedSchool.ownerUid !== syncRes.targetUid) {
+        const linkedSchool: SchoolRecord = { ...updatedSchool, ownerUid: syncRes.targetUid };
+        setSchools((prev) => prev.map((s) => (s.id === schoolId ? linkedSchool : s)));
+        syncSchoolAndNotifyFailure(linkedSchool);
+      }
+    });
     appendAuditLog({
       who: `${CENTRAL_ADMIN_CREDENTIALS.displayNameBn} (Central Admin)`,
       role: 'central_admin',
@@ -5253,6 +5682,32 @@ export default function App() {
       b(`${target.nameBn} স্থায়ীভাবে বাতিল করা হয়েছে (অডিট রেকর্ড সংরক্ষিত)।`, `${target.nameEn} permanently deactivated.`, lang),
       () => setSchools((prev) => prev.map((s) => (s.id === schoolId ? target : s)))
     );
+    const matchingDeactReq = requests.find(
+      (r) => r.id === `REQ-SCH-${schoolId}` || (r.type === 'school' && r.schoolId === schoolId)
+    );
+    if (matchingDeactReq && matchingDeactReq.status !== 'rejected') {
+      const nextReq: ApprovalRequest = { ...matchingDeactReq, status: 'rejected' };
+      setRequests((prev) => prev.map((r) => (r.id === matchingDeactReq.id ? nextReq : r)));
+      void persistMutation({
+        collection: 'requests',
+        action: 'upsert',
+        item: nextReq as unknown as Record<string, unknown>,
+        schoolId,
+      });
+    }
+    void syncEntityUserStatusInFirestore({
+      collectionName: 'schools',
+      entityId: updatedSchool.id,
+      ownerUid: updatedSchool.ownerUid,
+      email: updatedSchool.email,
+      displayName: updatedSchool.headTeacher || updatedSchool.nameEn || updatedSchool.nameBn,
+      decision: 'deactivate',
+      role: 'school_admin',
+      schoolId: updatedSchool.id,
+      note: record.reason,
+      actorRole: 'central_admin',
+      applicationId: `REQ-SCH-${updatedSchool.id}`,
+    });
     appendAuditLog({
       who: `${CENTRAL_ADMIN_CREDENTIALS.displayNameBn} (Central Admin)`,
       role: 'central_admin',
@@ -7125,6 +7580,58 @@ export default function App() {
         }
       });
     }
+    const matchingGenericTeacherReq = requests.find(
+      (r) =>
+        r.id === `REQ-TCH-${updated.id}` ||
+        (r.type === 'teacher' && r.targetEntityId === updated.id)
+    );
+    if (matchingGenericTeacherReq) {
+      const mappedApprovalStatus: ApprovalRequest['status'] =
+        status === 'active'
+          ? 'verified'
+          : status === 'under_review'
+            ? 'under_review'
+            : status === 'suspended'
+              ? 'suspended'
+              : status === 'rejected' || status === 'deactivated'
+                ? 'rejected'
+                : 'pending';
+      if (matchingGenericTeacherReq.status !== mappedApprovalStatus) {
+        const nextReq: ApprovalRequest = { ...matchingGenericTeacherReq, status: mappedApprovalStatus };
+        setRequests((prev) => prev.map((r) => (r.id === matchingGenericTeacherReq.id ? nextReq : r)));
+        void persistMutation({
+          collection: 'requests',
+          action: 'upsert',
+          item: nextReq as unknown as Record<string, unknown>,
+          schoolId: updated.schoolId,
+        });
+      }
+    }
+    const matchingTChangeReq = teacherRequests.find(
+      (r) =>
+        r.teacherId === updated.id &&
+        (r.category === 'new_registration' || r.category === 'appointment_approval')
+    );
+    if (matchingTChangeReq) {
+      const mappedTReqStatus: TeacherChangeRequest['status'] =
+        status === 'active'
+          ? 'approved'
+          : status === 'under_review'
+            ? 'under_review'
+            : status === 'rejected' || status === 'deactivated'
+              ? 'rejected'
+              : matchingTChangeReq.status;
+      if (matchingTChangeReq.status !== mappedTReqStatus) {
+        const nextTReq: TeacherChangeRequest = { ...matchingTChangeReq, status: mappedTReqStatus };
+        setTeacherRequests((prev) => prev.map((r) => (r.id === matchingTChangeReq.id ? nextTReq : r)));
+        void persistMutation({
+          collection: 'teacherRequests',
+          action: 'upsert',
+          item: nextTReq as unknown as Record<string, unknown>,
+          schoolId: updated.schoolId,
+        });
+      }
+    }
     appendAuditLog({
       who: actor,
       role: actorRole,
@@ -7453,6 +7960,33 @@ export default function App() {
           });
         }
       });
+    }
+    const matchingPortalTReq = requests.find(
+      (r) =>
+        r.id === `REQ-TCH-${updatedTeacher.id}` ||
+        (r.type === 'teacher' && r.targetEntityId === updatedTeacher.id)
+    );
+    if (matchingPortalTReq) {
+      const mappedPortalStatus: ApprovalRequest['status'] =
+        updatedTeacher.status === 'active'
+          ? 'verified'
+          : updatedTeacher.status === 'under_review'
+            ? 'under_review'
+            : updatedTeacher.status === 'suspended'
+              ? 'suspended'
+              : updatedTeacher.status === 'rejected' || updatedTeacher.status === 'deactivated'
+                ? 'rejected'
+                : 'pending';
+      if (matchingPortalTReq.status !== mappedPortalStatus) {
+        const nextReq: ApprovalRequest = { ...matchingPortalTReq, status: mappedPortalStatus };
+        setRequests((prev) => prev.map((r) => (r.id === matchingPortalTReq.id ? nextReq : r)));
+        void persistMutation({
+          collection: 'requests',
+          action: 'upsert',
+          item: nextReq as unknown as Record<string, unknown>,
+          schoolId: updatedTeacher.schoolId,
+        });
+      }
     }
 
     appendAuditLog({
@@ -10992,8 +11526,8 @@ export default function App() {
       students={role === 'central_admin' ? students : schoolAdminStudents}
       auditLogs={auditLogs}
       onUpdateSettings={handleUpdateSystemSettings}
-      onChangeTheme={setTheme}
-      onChangeLang={setLang}
+      onChangeTheme={handleChangeThemePersistent}
+      onChangeLang={handleChangeLangPersistent}
       onOpenPhotoEditor={() => openProfilePhotoEditorForRole(role)}
       onOpenContactAdmin={() => setContactAdminModalOpen(true)}
       onNavigateTab={(tab) => {
@@ -11178,9 +11712,9 @@ export default function App() {
                 onLogout={() => void handleLogout()}
                 authenticatedUserEmail={authenticatedSession?.email}
                 lang={lang}
-                onToggleLang={() => setLang((l) => (l === 'bn' ? 'en' : 'bn'))}
+                onToggleLang={handleToggleLangPersistent}
                 theme={theme}
-                onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+                onToggleTheme={handleToggleThemePersistent}
                 searchQuery={searchQuery}
                 onSearchChange={setSearchQuery}
                 notifications={notifications}
@@ -11960,8 +12494,8 @@ export default function App() {
           teachers={teachers}
           students={students}
           requests={requests}
-          onToggleLang={() => setLang((l) => (l === 'bn' ? 'en' : 'bn'))}
-          onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+          onToggleLang={handleToggleLangPersistent}
+          onToggleTheme={handleToggleThemePersistent}
           onUnifiedLoginSubmit={handleUnifiedLoginSubmit}
           onChangePasswordSubmit={handleChangePasswordSubmit}
           onForgotPasswordSubmit={handleForgotPasswordSubmit}

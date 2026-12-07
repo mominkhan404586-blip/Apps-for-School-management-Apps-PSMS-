@@ -33,10 +33,14 @@ import {
   doc,
   getDoc,
   getDocFromServer,
+  getDocs,
   getFirestore,
+  limit,
+  query,
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
 } from 'firebase/firestore';
 import {
   get as rtdbGet,
@@ -56,11 +60,14 @@ import {
   type AuthenticatedSession,
   type CloudBackupSnapshotInput,
 } from './utils/authGuard';
+import { resolveApiUrl } from './utils/deploymentConfig';
 import {
   evaluateAppCheckConfig,
   isAccountLoginBlocked,
+  reconcileApprovedPortalEntity,
   sanitizeFirestoreId,
   type AppCheckConfigEvaluation,
+  type ReconciledPortalEntityResult,
 } from './utils/firebaseDataSync';
 import {
   RTDB_DATABASE_URL,
@@ -1009,26 +1016,138 @@ export async function resolveAndSyncFirebaseUser(
     firebaseUser.emailVerified &&
     (firebaseUser.email ?? '').trim().toLowerCase() === BOOT_ADMIN_EMAIL.toLowerCase();
 
-  if (!isAdminEmail && existingData) {
+  let reconciled: ReconciledPortalEntityResult | null = null;
+  const existingStatusLower = String(existingData?.status ?? '').trim().toLowerCase();
+  const isHardBlockedExisting =
+    existingData &&
+    (existingStatusLower === 'suspended' ||
+      existingStatusLower === 'rejected' ||
+      existingStatusLower === 'deactivated' ||
+      existingStatusLower === 'archived');
+
+  if (!isAdminEmail && isHardBlockedExisting && existingData) {
     const blockCheck = isAccountLoginBlocked(existingData);
     if (blockCheck.blocked) {
       return {
         session: null,
         pendingRoleSelection: false,
-        pendingApproval:
-          existingData.status === 'pending' || String(existingData.status) === 'under_review',
+        pendingApproval: false,
         blockedReasonBn: blockCheck.reasonBn,
         blockedReasonEn: blockCheck.reasonEn,
       };
     }
   }
 
-  const resolvedRole = resolveGoogleUserRole(
+  let resolvedRole = resolveGoogleUserRole(
     firebaseUser.email,
     firebaseUser.emailVerified,
     existingData?.role ?? null,
     hasAdminDoc
   );
+
+  // If users/{uid} is missing, pending, or lacks a concrete role for a verified user,
+  // reconcile live approval status from Firestore schools/teachers/parents and server API.
+  const needsEntityReconciliation =
+    !isAdminEmail &&
+    firebaseUser.emailVerified &&
+    (!existingData ||
+      !resolvedRole ||
+      existingData.status !== 'active' ||
+      existingData.isActive === false);
+
+  if (needsEntityReconciliation) {
+    const rawEmail = (firebaseUser.email ?? '').trim();
+    const cleanEmailLower = rawEmail.toLowerCase();
+    const emailVariants = Array.from(new Set([cleanEmailLower, rawEmail].filter(Boolean)));
+
+    const queryByOwnerOrEmail = async (colName: 'schools' | 'teachers' | 'parents') => {
+      const results: Array<Record<string, unknown>> = [];
+      const seen = new Set<string>();
+      const pushDocs = (snap: Awaited<ReturnType<typeof getDocs>> | null) => {
+        if (!snap) return;
+        for (const d of snap.docs) {
+          if (seen.has(d.id)) continue;
+          seen.add(d.id);
+          results.push({ ...(d.data() as Record<string, unknown>), _docId: d.id });
+        }
+      };
+
+      const queries: Array<Promise<Awaited<ReturnType<typeof getDocs>> | null>> = [
+        getDocs(query(collection(db, colName), where('ownerUid', '==', firebaseUser.uid), limit(5))).catch(() => null),
+        ...emailVariants.map((em) =>
+          getDocs(query(collection(db, colName), where('email', '==', em), limit(5))).catch(() => null)
+        ),
+      ];
+      const snaps = await Promise.all(queries);
+      snaps.forEach(pushDocs);
+      return results;
+    };
+
+    const [fsSchools, fsTeachers, fsParents] = await Promise.all([
+      queryByOwnerOrEmail('schools'),
+      queryByOwnerOrEmail('teachers'),
+      queryByOwnerOrEmail('parents'),
+    ]);
+
+    reconciled = reconcileApprovedPortalEntity({
+      uid: firebaseUser.uid,
+      email: firebaseUser.email,
+      existingUserProfile: existingData,
+      schools: fsSchools,
+      teachers: fsTeachers,
+      parents: fsParents,
+    });
+
+    if (!reconciled.matched || reconciled.blocked) {
+      try {
+        const idToken = await firebaseUser.getIdToken();
+        const srvResp = await fetch(resolveApiUrl('/api/portal/reconcile-firebase-user'), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          signal: AbortSignal.timeout(4000),
+        });
+        if (srvResp.ok) {
+          const srvJson = (await srvResp.json().catch(() => null)) as
+            | (ReconciledPortalEntityResult & { ok?: boolean })
+            | null;
+          if (srvJson && srvJson.matched && (!srvJson.blocked || !reconciled.matched)) {
+            reconciled = srvJson;
+          }
+        }
+      } catch {
+        // Offline / APK without server access relies on Firestore query results above
+      }
+    }
+
+    if (reconciled.matched && reconciled.blocked) {
+      return {
+        session: null,
+        pendingRoleSelection: false,
+        pendingApproval: Boolean(reconciled.pendingApproval),
+        blockedReasonBn: reconciled.blockedReasonBn,
+        blockedReasonEn: reconciled.blockedReasonEn,
+      };
+    }
+
+    if (reconciled.matched && !reconciled.blocked && reconciled.role) {
+      resolvedRole = reconciled.role;
+    } else if (existingData) {
+      const blockCheck = isAccountLoginBlocked(existingData);
+      if (blockCheck.blocked) {
+        return {
+          session: null,
+          pendingRoleSelection: false,
+          pendingApproval:
+            existingData.status === 'pending' || String(existingData.status) === 'under_review',
+          blockedReasonBn: blockCheck.reasonBn,
+          blockedReasonEn: blockCheck.reasonEn,
+        };
+      }
+    }
+  }
 
   if (isAdminEmail) {
     const safeEmail = firebaseUser.email ?? BOOT_ADMIN_EMAIL;
@@ -1099,10 +1218,13 @@ export async function resolveAndSyncFirebaseUser(
       await setDoc(doc(db, 'users', firebaseUser.uid), {
         uid: firebaseUser.uid,
         email: firebaseUser.email,
-        displayName: firebaseUser.displayName?.trim() || 'Portal User',
+        displayName: reconciled?.displayName || firebaseUser.displayName?.trim() || 'Portal User',
         role: hasAdminDoc ? 'central_admin' : 'pending',
         status: hasAdminDoc ? 'active' : 'pending',
         isActive: hasAdminDoc,
+        ...(reconciled?.schoolId ? { schoolId: reconciled.schoolId } : {}),
+        ...(reconciled?.teacherId ? { teacherId: reconciled.teacherId } : {}),
+        ...(reconciled?.parentId ? { parentId: reconciled.parentId } : {}),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -1113,6 +1235,28 @@ export async function resolveAndSyncFirebaseUser(
       }
     }
   }
+
+  const effectiveDisplayName =
+    reconciled?.matched && !reconciled.blocked && reconciled.displayName
+      ? reconciled.displayName
+      : existingData?.displayName || firebaseUser.displayName?.trim() || 'PSMS User';
+  const effectiveSchoolId =
+    reconciled?.matched && !reconciled.blocked && reconciled.schoolId
+      ? reconciled.schoolId
+      : existingData?.schoolId;
+  const effectiveTeacherId =
+    reconciled?.matched && !reconciled.blocked && reconciled.teacherId
+      ? reconciled.teacherId
+      : existingData?.teacherId;
+  const effectiveParentId =
+    reconciled?.matched && !reconciled.blocked && reconciled.parentId
+      ? reconciled.parentId
+      : existingData?.parentId;
+  const effectiveStudentId =
+    reconciled?.matched && !reconciled.blocked && reconciled.studentId
+      ? reconciled.studentId
+      : existingData?.studentId;
+  const isReconciledActive = Boolean(reconciled?.matched && !reconciled.blocked && reconciled.role);
 
   if (isAdminEmail && firebaseUser.email) {
     const adminDisplayName = firebaseUser.displayName?.trim() || 'Super Central Admin';
@@ -1135,36 +1279,36 @@ export async function resolveAndSyncFirebaseUser(
   }
 
   if (resolvedRole && existingData?.status !== 'suspended' && firebaseUser.email) {
-    const resolvedDisplayName =
-      existingData?.displayName || firebaseUser.displayName?.trim() || 'PSMS User';
-    const resolvedStatus = existingData?.status ?? 'active';
-    const resolvedActive = existingData
-      ? existingData.isActive !== false && existingData.status === 'active'
-      : true;
+    const resolvedStatus = isReconciledActive ? 'active' : existingData?.status ?? 'active';
+    const resolvedActive = isReconciledActive
+      ? true
+      : existingData
+        ? existingData.isActive !== false && existingData.status === 'active'
+        : true;
     const userSig = JSON.stringify([
       firebaseUser.uid,
       firebaseUser.email,
-      resolvedDisplayName,
+      effectiveDisplayName,
       resolvedRole,
       resolvedStatus,
       resolvedActive,
-      existingData?.schoolId ?? '',
-      existingData?.teacherId ?? '',
-      existingData?.studentId ?? '',
+      effectiveSchoolId ?? '',
+      effectiveTeacherId ?? '',
+      effectiveStudentId ?? '',
     ]);
     if (rtdbSyncedSignatures.get(`user:${firebaseUser.uid}`) !== userSig) {
       try {
         await rtdbUpdate(rtdbRef(rtdb, `users/${firebaseUser.uid}`), {
           uid: firebaseUser.uid,
           email: firebaseUser.email,
-          displayName: resolvedDisplayName,
+          displayName: effectiveDisplayName,
           role: resolvedRole,
           status: resolvedStatus,
           isActive: resolvedActive,
-          ...(existingData?.schoolId ? { schoolId: existingData.schoolId } : {}),
-          ...(existingData?.teacherId ? { teacherId: existingData.teacherId } : {}),
-          ...(existingData?.parentId ? { parentId: existingData.parentId } : {}),
-          ...(existingData?.studentId ? { studentId: existingData.studentId } : {}),
+          ...(effectiveSchoolId ? { schoolId: effectiveSchoolId } : {}),
+          ...(effectiveTeacherId ? { teacherId: effectiveTeacherId } : {}),
+          ...(effectiveParentId ? { parentId: effectiveParentId } : {}),
+          ...(effectiveStudentId ? { studentId: effectiveStudentId } : {}),
           updatedByUid: firebaseUser.uid,
           updatedAt: rtdbServerTimestamp(),
         });
@@ -1175,7 +1319,7 @@ export async function resolveAndSyncFirebaseUser(
     }
   }
 
-  if (!resolvedRole || (existingData && existingData.status !== 'active' && !isAdminEmail)) {
+  if (!resolvedRole || (!isReconciledActive && existingData && existingData.status !== 'active' && !isAdminEmail)) {
     return {
       session: null,
       pendingRoleSelection: true,
@@ -1194,13 +1338,13 @@ export async function resolveAndSyncFirebaseUser(
     session: {
       uid: firebaseUser.uid,
       role: resolvedRole,
-      displayName: existingData?.displayName || firebaseUser.displayName || 'PSMS User',
+      displayName: effectiveDisplayName,
       email: firebaseUser.email ?? existingData?.email,
       provider: isGoogle ? 'firebase_google' : 'firebase_email',
-      schoolId: existingData?.schoolId,
-      teacherId: existingData?.teacherId,
-      parentId: existingData?.parentId,
-      studentId: existingData?.studentId,
+      schoolId: effectiveSchoolId,
+      teacherId: effectiveTeacherId,
+      parentId: effectiveParentId,
+      studentId: effectiveStudentId,
       signedInAtIso: new Date().toISOString(),
     },
   };

@@ -1096,6 +1096,24 @@ export async function syncEntityUserStatusInFirestore(input: {
     }
   }
 
+  if (!targetUid && (canLookupAnyUser || canLookupSchoolTeacher)) {
+    const appConstraints = canLookupAnyUser
+      ? [where('targetEntityId', '==', cleanId), limit(5)]
+      : [where('targetEntityId', '==', cleanId), where('schoolId', '==', cleanSchoolIdForLookup), limit(5)];
+    const byTargetSnap = await getDocs(
+      query(collection(db, 'applications'), ...appConstraints)
+    ).catch(() => null);
+    const appTargetMatch = byTargetSnap?.docs.find((d) =>
+      isCandidateUidValid((d.data() as Record<string, unknown>)?.applicantUid)
+    );
+    if (appTargetMatch) {
+      const appUid = (appTargetMatch.data() as Record<string, unknown>).applicantUid;
+      if (isCandidateUidValid(appUid)) {
+        targetUid = appUid.trim();
+      }
+    }
+  }
+
   if (!targetUid) {
     return { ok: true, syncedUser: false, message: 'No ownerUid or matching user profile linked to entity.' };
   }
@@ -1646,4 +1664,70 @@ export async function hydrateFirestoreCollections(
     collections,
     errors,
   };
+}
+
+export interface FirestoreUserPreferencesDoc {
+  uid: string;
+  lang: 'bn' | 'en';
+  theme: 'light' | 'dark' | 'system';
+  fontSize: 'small' | 'normal' | 'large';
+  pushNotifications: boolean;
+  emailNotifications: boolean;
+}
+
+export async function saveFirestoreUserPreferences(input: {
+  lang: 'bn' | 'en';
+  theme: 'light' | 'dark' | 'system';
+  fontSize?: 'small' | 'normal' | 'large';
+  pushNotifications?: boolean;
+  emailNotifications?: boolean;
+}): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return false;
+  try {
+    const safeLang = input.lang === 'en' ? 'en' : 'bn';
+    const safeTheme =
+      input.theme === 'dark' || input.theme === 'system' ? input.theme : 'light';
+    const safeFont =
+      input.fontSize === 'small' || input.fontSize === 'large' ? input.fontSize : 'normal';
+    await setDoc(
+      doc(db, 'users', user.uid, 'private', 'preferences'),
+      {
+        uid: user.uid,
+        lang: safeLang,
+        theme: safeTheme,
+        fontSize: safeFont,
+        pushNotifications: Boolean(input.pushNotifications ?? true),
+        emailNotifications: Boolean(input.emailNotifications ?? false),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function loadFirestoreUserPreferences(
+  uid?: string
+): Promise<FirestoreUserPreferencesDoc | null> {
+  const user = auth.currentUser;
+  const targetUid = (uid || user?.uid || '').trim();
+  if (!user || !user.emailVerified || !targetUid) return null;
+  try {
+    const snap = await getDoc(doc(db, 'users', targetUid, 'private', 'preferences'));
+    if (!snap.exists()) return null;
+    const data = snap.data() as Record<string, unknown>;
+    return {
+      uid: String(data.uid ?? targetUid),
+      lang: data.lang === 'en' ? 'en' : 'bn',
+      theme: data.theme === 'dark' || data.theme === 'system' ? data.theme : 'light',
+      fontSize: data.fontSize === 'small' || data.fontSize === 'large' ? data.fontSize : 'normal',
+      pushNotifications: Boolean(data.pushNotifications ?? true),
+      emailNotifications: Boolean(data.emailNotifications ?? false),
+    };
+  } catch {
+    return null;
+  }
 }

@@ -427,6 +427,78 @@ export function resolveUnifiedPortalLogin(
     };
   }
 
+  // 6b. School Admin Mobile Fallback (checked after teacher/parent/guardian mobile so shared fixtures stay intact)
+  const schoolByMobile = params.schools.find(
+    (s) => s.mobile && s.mobile.trim().toLowerCase() === idLower
+  );
+  if (schoolByMobile) {
+    if (
+      schoolByMobile.status === 'pending' ||
+      schoolByMobile.status === 'under_review' ||
+      schoolByMobile.status === 'revision_requested'
+    ) {
+      return {
+        kind: 'error',
+        errorBn: `${schoolByMobile.nameBn} অ্যাকাউন্টটি এখনো অ্যাডমিনের অনুমোদনের অপেক্ষায় রয়েছে।`,
+        errorEn: `${schoolByMobile.nameEn} is pending admin approval and cannot sign in yet.`,
+      };
+    }
+    if (
+      schoolByMobile.status === 'suspended' ||
+      schoolByMobile.status === 'deactivated' ||
+      schoolByMobile.status === 'archived' ||
+      schoolByMobile.status === 'rejected'
+    ) {
+      return {
+        kind: 'error',
+        errorBn: `${schoolByMobile.nameBn} বর্তমানে ${schoolByMobile.status} অবস্থায় রয়েছে — লগইন অনুমোদিত নয়।`,
+        errorEn: `${schoolByMobile.nameEn} is currently ${schoolByMobile.status}.`,
+      };
+    }
+    if (schoolByMobile.ownerUid && schoolByMobile.email) {
+      return {
+        kind: 'firebase_email',
+        email: schoolByMobile.email,
+      };
+    }
+    const mobileSchoolOverride = overrides[buildPasswordOverrideKey('school_admin', schoolByMobile.id)];
+    if (mobileSchoolOverride) {
+      if (verifyPortalSecret(rawPass, mobileSchoolOverride)) {
+        return {
+          kind: 'portal_authenticated',
+          role: 'school_admin',
+          displayName: schoolByMobile.headTeacher,
+          schoolId: schoolByMobile.id,
+        };
+      }
+      return {
+        kind: 'error',
+        errorBn: 'বিদ্যালয় অ্যাকাউন্টের পাসওয়ার্ড সঠিক নয়।',
+        errorEn: 'Incorrect school account password.',
+      };
+    }
+    const expectedSchoolPass = schoolByMobile.loginPassword ?? 'school@123';
+    if (expectedSchoolPass && verifyPortalSecret(rawPass, expectedSchoolPass)) {
+      return {
+        kind: 'portal_authenticated',
+        role: 'school_admin',
+        displayName: schoolByMobile.headTeacher,
+        schoolId: schoolByMobile.id,
+      };
+    }
+    if (schoolByMobile.email?.includes('@') && !schoolByMobile.loginPassword) {
+      return {
+        kind: 'firebase_email',
+        email: schoolByMobile.email,
+      };
+    }
+    return {
+      kind: 'error',
+      errorBn: 'পাসওয়ার্ড সঠিক নয়। অনুগ্রহ করে সঠিক বিদ্যালয় পাসওয়ার্ড দিন।',
+      errorEn: 'Incorrect password for this school.',
+    };
+  }
+
   // 7. Any email address not matched locally routes to Firebase Email/Password Sign-In
   if (rawId.includes('@') && rawId.includes('.')) {
     return {

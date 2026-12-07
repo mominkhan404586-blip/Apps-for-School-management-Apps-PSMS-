@@ -131,7 +131,7 @@ define(['./workbox-8abc6ea3'], (function (workbox) { 'use strict';
     "url": "assets/index-P_SlLB4S.css",
     "revision": null
   }, {
-    "url": "assets/index-DcEQXemi.js",
+    "url": "assets/index-CdmZhgGj.js",
     "revision": null
   }, {
     "url": "apple-touch-icon.png",

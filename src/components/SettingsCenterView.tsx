@@ -407,19 +407,50 @@ export const SettingsCenterView: React.FC<SettingsCenterViewProps> = ({
   };
 
   const handleSendPasswordResetFromSecurity = async () => {
-    const targetEmail = auth.currentUser?.email || actorEmail;
-    if (!targetEmail || !targetEmail.includes('@')) {
-      showToast('সঠিক ইমেইল ঠিকানা পাওয়া যায়নি।', 'No valid email address found.');
+    const targetEmail = (auth.currentUser?.email || actorEmail || '').trim();
+    if (targetEmail && targetEmail.includes('@')) {
+      try {
+        await sendFirebasePasswordReset(targetEmail);
+        showToast(
+          `${targetEmail} ঠিকানায় পাসওয়ার্ড রিসেট ও রিকভারি লিংক পাঠানো হয়েছে। ইনবক্স ও Spam দেখুন।`,
+          `Password reset link sent to ${targetEmail}. Please check inbox and spam.`
+        );
+        return;
+      } catch (err) {
+        showToast(mapFirebaseAuthErrorMessage(err, lang), mapFirebaseAuthErrorMessage(err, 'en'));
+        return;
+      }
+    }
+    const fallbackId = (recoveryPhone || actorName || '').trim();
+    if (!fallbackId) {
+      showToast('সঠিক ইমেইল বা রিকভারি আইডি পাওয়া যায়নি।', 'No valid email address found.');
       return;
     }
     try {
-      await sendFirebasePasswordReset(targetEmail);
-      showToast(
-        `${targetEmail} ঠিকানায় পাসওয়ার্ড রিসেট ও রিকভারি লিংক পাঠানো হয়েছে।`,
-        `Password reset link sent to ${targetEmail}.`
-      );
-    } catch (err) {
-      showToast(mapFirebaseAuthErrorMessage(err, lang), mapFirebaseAuthErrorMessage(err, 'en'));
+      const resp = await fetch(resolveApiUrl('/api/portal/recovery-lookup'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ identifier: fallbackId }),
+      });
+      const json = (await resp.json().catch(() => ({}))) as {
+        ok?: boolean;
+        maskedEmail?: string;
+        errorBn?: string;
+        errorEn?: string;
+      };
+      if (resp.ok && json.ok) {
+        showToast(
+          `${json.maskedEmail || fallbackId} ঠিকানায় পাসওয়ার্ড রিসেট লিংক পাঠানো হয়েছে।`,
+          `Password reset link sent to ${json.maskedEmail || fallbackId}.`
+        );
+      } else {
+        showToast(
+          json.errorBn || 'পাসওয়ার্ড রিসেট লিংক পাঠানো যায়নি।',
+          json.errorEn || 'Could not send password reset link.'
+        );
+      }
+    } catch {
+      showToast('সার্ভারে সংযোগ করা যায়নি।', 'Unable to reach password reset server.');
     }
   };
 
@@ -902,12 +933,8 @@ export const SettingsCenterView: React.FC<SettingsCenterViewProps> = ({
                 </h4>
                 <button
                   type="button"
-                  onClick={() =>
-                    showToast(
-                      `পাসওয়ার্ড রিসেট লিংক/OTP পাঠানো হয়েছে: ${recoveryPhone}`,
-                      `Reset verification link/OTP prepared for ${recoveryPhone}`
-                    )
-                  }
+                  data-testid="settings-forgot-password-btn"
+                  onClick={() => void handleSendPasswordResetFromSecurity()}
                   className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
                 >
                   {b('Forgot Password / OTP রিসেট অনুরোধ →', 'Forgot Password / Request Reset →', lang)}

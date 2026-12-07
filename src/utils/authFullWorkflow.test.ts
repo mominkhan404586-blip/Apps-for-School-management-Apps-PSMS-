@@ -6,10 +6,16 @@ import {
   buildFirestoreSchoolPayload,
   buildFirestoreTeacherPayload,
   clampBoundedText,
+  findRecoveryTargetByIdentifier,
   mapFirestoreSchoolToRecord,
   mapFirestoreStudentToRecord,
   mapFirestoreTeacherToRecord,
+  maskEmailAddress,
+  reconcileApprovedPortalEntity,
   resolveApprovalTransition,
+  resolveInitialLanguagePreference,
+  resolveInitialThemePreference,
+  shouldAdoptRemotePreference,
   shouldBypassLocalBlockForEmailLogin,
 } from './firebaseDataSync';
 import { resolveUnifiedPortalLogin } from './unifiedLoginEngine';
@@ -317,5 +323,187 @@ test('Firestore record mappers preserve all critical portal fields and non-destr
   assert.equal(mappedStudent.permanentId, 'PERM-101');
   assert.equal(mappedStudent.guardianUserId, 'uid-par-1');
   assert.equal(mappedStudent.guardianLinkCode, 'LINK-777');
+});
+
+test('reconcileApprovedPortalEntity resolves approved teachers, schools, and parents even when users/{uid} is pending or missing', () => {
+  // Teacher approved in teachers collection while users/{uid} remained pending
+  const teacherReconciled = reconcileApprovedPortalEntity({
+    uid: 'uid-tch-approved',
+    email: 'Approved.Teacher@Gmail.com',
+    existingUserProfile: {
+      role: 'pending',
+      status: 'pending',
+      isActive: false,
+    },
+    teachers: [
+      {
+        teacherId: 'TCH-901',
+        schoolId: 'SCH-100',
+        nameEn: 'Karim Teacher',
+        email: 'approved.teacher@gmail.com',
+        status: 'active',
+        approvalStatus: 'approved',
+      },
+    ],
+  });
+  assert.equal(teacherReconciled.matched, true);
+  assert.equal(teacherReconciled.blocked, false);
+  assert.equal(teacherReconciled.role, 'teacher');
+  assert.equal(teacherReconciled.teacherId, 'TCH-901');
+  assert.equal(teacherReconciled.schoolId, 'SCH-100');
+
+  // School missing users/{uid} profile, matched by ownerUid
+  const schoolReconciled = reconcileApprovedPortalEntity({
+    uid: 'uid-sch-approved',
+    email: 'head.school@gmail.com',
+    existingUserProfile: null,
+    schools: [
+      {
+        schoolId: 'SCH-200',
+        ownerUid: 'uid-sch-approved',
+        headTeacher: 'Salma Head',
+        email: 'head.school@gmail.com',
+        status: 'active',
+      },
+    ],
+  });
+  assert.equal(schoolReconciled.matched, true);
+  assert.equal(schoolReconciled.blocked, false);
+  assert.equal(schoolReconciled.role, 'school_admin');
+  assert.equal(schoolReconciled.schoolId, 'SCH-200');
+
+  // Parent verified in parents collection while users/{uid} was missing
+  const parentReconciled = reconcileApprovedPortalEntity({
+    uid: 'uid-par-approved',
+    email: 'parent.verified@gmail.com',
+    existingUserProfile: null,
+    parents: [
+      {
+        parentId: 'PAR-501',
+        name: 'Rahima Begum',
+        email: 'parent.verified@gmail.com',
+        verificationStatus: 'verified',
+        linkedChildIds: ['stu-1'],
+      },
+    ],
+  });
+  assert.equal(parentReconciled.matched, true);
+  assert.equal(parentReconciled.blocked, false);
+  assert.equal(parentReconciled.role, 'guardian');
+  assert.equal(parentReconciled.parentId, 'PAR-501');
+
+  // Hard-suspended users/{uid} must remain blocked even if entity exists
+  const hardBlocked = reconcileApprovedPortalEntity({
+    uid: 'uid-suspended',
+    email: 'suspended.teacher@gmail.com',
+    existingUserProfile: {
+      role: 'teacher',
+      status: 'suspended',
+      isActive: false,
+    },
+    teachers: [
+      {
+        teacherId: 'TCH-902',
+        email: 'suspended.teacher@gmail.com',
+        status: 'active',
+      },
+    ],
+  });
+  assert.equal(hardBlocked.blocked, true);
+
+  // Truly pending teacher remains blocked with pendingApproval=true
+  const trulyPending = reconcileApprovedPortalEntity({
+    uid: 'uid-pending',
+    email: 'waiting.teacher@gmail.com',
+    existingUserProfile: null,
+    teachers: [
+      {
+        teacherId: 'TCH-903',
+        nameBn: 'অপেক্ষমাণ শিক্ষক',
+        email: 'waiting.teacher@gmail.com',
+        status: 'pending',
+      },
+    ],
+  });
+  assert.equal(trulyPending.blocked, true);
+  assert.equal(trulyPending.pendingApproval, true);
+});
+
+test('findRecoveryTargetByIdentifier and maskEmailAddress resolve institutional IDs and hide full email strings', () => {
+  assert.equal(maskEmailAddress('mominkhan404586@gmail.com'), 'mo***86@gmail.com');
+  assert.equal(maskEmailAddress('ab@edu.bd'), 'a*@edu.bd');
+
+  const schoolMatch = findRecoveryTargetByIdentifier({
+    identifier: 'GPS-1042',
+    schools: INITIAL_SCHOOLS,
+    teachers: INITIAL_TEACHERS,
+    parents: [],
+  });
+  assert.equal(schoolMatch.found, true);
+  assert.equal(schoolMatch.role, 'school_admin');
+  assert.equal(schoolMatch.hasEmail, true);
+  assert.ok(schoolMatch.maskedEmail?.includes('@'));
+
+  const teacherCodeMatch = findRecoveryTargetByIdentifier({
+    identifier: INITIAL_TEACHERS[1].teacherCode,
+    schools: INITIAL_SCHOOLS,
+    teachers: INITIAL_TEACHERS,
+    parents: [],
+  });
+  assert.equal(teacherCodeMatch.found, true);
+  assert.equal(teacherCodeMatch.role, 'teacher');
+
+  const missingMatch = findRecoveryTargetByIdentifier({
+    identifier: 'UNKNOWN-ID-9999',
+    schools: INITIAL_SCHOOLS,
+    teachers: INITIAL_TEACHERS,
+    parents: [],
+  });
+  assert.equal(missingMatch.found, false);
+  assert.equal(missingMatch.hasEmail, false);
+});
+
+test('preference helpers persist theme and language choices across reloads and guard against stale remote reverts', () => {
+  assert.equal(
+    resolveInitialThemePreference({ urlTheme: null, storedTheme: 'dark', settingsTheme: 'light' }),
+    'dark'
+  );
+  assert.equal(
+    resolveInitialThemePreference({ urlTheme: 'light', storedTheme: 'dark', settingsTheme: 'dark' }),
+    'light'
+  );
+  assert.equal(
+    resolveInitialLanguagePreference({ urlLang: null, storedLang: 'en', settingsLang: 'bn' }),
+    'en'
+  );
+  assert.equal(shouldAdoptRemotePreference(5000, 3000), false);
+  assert.equal(shouldAdoptRemotePreference(2000, 5000), true);
+  assert.equal(shouldAdoptRemotePreference(0, 5000), true);
+});
+
+test('resolveUnifiedPortalLogin authenticates School Admin via unique school mobile number', () => {
+  const uniqueSchool: SchoolRecord = {
+    ...INITIAL_SCHOOLS[0],
+    id: 'SCH-MOB-99',
+    code: 'SCH-MOB-99',
+    mobile: '01888776655',
+    adminUsername: 'mob_school_admin',
+    email: 'mob.school@gmail.com',
+    ownerUid: undefined,
+    loginPassword: 'schoolMob@2026',
+    status: 'active',
+  };
+  const mobileRes = resolveUnifiedPortalLogin({
+    identifier: '01888776655',
+    password: 'schoolMob@2026',
+    schools: [uniqueSchool],
+    teachers: INITIAL_TEACHERS,
+    students: INITIAL_STUDENTS,
+  });
+  assert.equal(mobileRes.kind, 'portal_authenticated');
+  if (mobileRes.kind === 'portal_authenticated') {
+    assert.equal(mobileRes.role, 'school_admin');
+    assert.equal(mobileRes.schoolId, 'SCH-MOB-99');
+  }
 });
 

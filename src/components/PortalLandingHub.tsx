@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   BookOpen,
@@ -165,6 +165,26 @@ export const PortalLandingHub: React.FC<PortalLandingHubProps> = ({
   const [activateEmail, setActivateEmail] = useState('');
   const [activatePassword, setActivatePassword] = useState('');
   const [pwToolBusy, setPwToolBusy] = useState(false);
+
+  const changeFormRef = useRef<HTMLFormElement | null>(null);
+  const forgotFormRef = useRef<HTMLFormElement | null>(null);
+  const forgotInputRef = useRef<HTMLInputElement | null>(null);
+  const activateFormRef = useRef<HTMLFormElement | null>(null);
+
+  useEffect(() => {
+    if (passwordTool === 'none') return;
+    const timer = window.setTimeout(() => {
+      if (passwordTool === 'forgot') {
+        forgotFormRef.current?.scrollIntoView({ behavior: 'auto', block: 'center' });
+        forgotInputRef.current?.focus({ preventScroll: true });
+      } else if (passwordTool === 'change') {
+        changeFormRef.current?.scrollIntoView({ behavior: 'auto', block: 'center' });
+      } else if (passwordTool === 'activate') {
+        activateFormRef.current?.scrollIntoView({ behavior: 'auto', block: 'center' });
+      }
+    }, 50);
+    return () => window.clearTimeout(timer);
+  }, [passwordTool]);
 
   // Approval Status Check Tab State
   const [verifyCategory, setVerifyCategory] = useState<ApprovalCheckCategory>('school');
@@ -723,6 +743,7 @@ export const PortalLandingHub: React.FC<PortalLandingHubProps> = ({
                   {/* Inline Password Change Form */}
                   {passwordTool === 'change' && (
                     <form
+                      ref={changeFormRef}
                       data-testid="inline-change-password-form"
                       onSubmit={(e) => void handlePasswordChangeSubmit(e)}
                       className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 p-3.5 space-y-2.5 text-xs"
@@ -784,6 +805,7 @@ export const PortalLandingHub: React.FC<PortalLandingHubProps> = ({
                   {/* Inline Forgot Password Form */}
                   {passwordTool === 'forgot' && (
                     <form
+                      ref={forgotFormRef}
                       data-testid="inline-forgot-password-form"
                       onSubmit={(e) => void handleForgotSubmit(e)}
                       className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 p-3.5 space-y-2.5 text-xs"
@@ -802,26 +824,42 @@ export const PortalLandingHub: React.FC<PortalLandingHubProps> = ({
                       </div>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
                         {b(
-                          'আপনার নিবন্ধিত ইমেইল দিলে পাসওয়ার্ড রিসেট লিংক পাঠানো হবে। স্কুল বা শিক্ষক আইডি দিলে প্রধান শিক্ষক/অ্যাডমিন সহায়তার নির্দেশনা পাবেন।',
-                          'Enter your registered email for a password reset link, or enter your School/Teacher/Student ID for recovery guidance.',
+                          'আপনার নিবন্ধিত ইমেইল, স্কুল কোড, শিক্ষক আইডি, ইউজারনেম বা মোবাইল নম্বর দিন — যুক্ত Gmail ঠিকানায় পাসওয়ার্ড রিসেট লিংক পাঠানো হবে।',
+                          'Enter your registered email, School Code, Teacher ID, username, or mobile — a reset link will be sent to your linked Gmail.',
                           lang
                         )}
                       </p>
                       <input
+                        ref={forgotInputRef}
+                        data-testid="inline-forgot-password-input"
                         type="text"
                         value={forgotIdentifier}
                         onChange={(e) => setForgotIdentifier(e.target.value)}
-                        placeholder={b('নিবন্ধিত ইমেইল বা আইডি', 'Registered Email or ID', lang)}
+                        placeholder={b('ইমেইল / স্কুল কোড / শিক্ষক আইডি / মোবাইল', 'Email / Code / ID / Mobile', lang)}
                         className="w-full h-9 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 outline-none focus:border-emerald-600"
                       />
+                      {(formError || formSuccess) && (
+                        <div
+                          data-testid="inline-forgot-password-feedback"
+                          role={formError ? 'alert' : 'status'}
+                          className={`rounded-lg px-3 py-2 text-[11px] font-semibold border ${
+                            formError
+                              ? 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-800 text-red-700 dark:text-red-300'
+                              : 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
+                          }`}
+                        >
+                          {formError || formSuccess}
+                        </div>
+                      )}
                       <button
                         type="submit"
+                        data-testid="inline-forgot-password-submit"
                         disabled={pwToolBusy}
                         className="w-full h-9 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer disabled:opacity-60"
                       >
                         {pwToolBusy
                           ? b('প্রক্রিয়া চলছে...', 'Sending...', lang)
-                          : b('রিসেট লিংক / নির্দেশনা পাঠান', 'Send Reset Link / Guidance', lang)}
+                          : b('রিসেট লিংক পাঠান', 'Send Reset Link', lang)}
                       </button>
                     </form>
                   )}
@@ -829,6 +867,7 @@ export const PortalLandingHub: React.FC<PortalLandingHubProps> = ({
                   {/* Inline Legacy Account Firebase Auth Activation Form */}
                   {passwordTool === 'activate' && onActivateLegacyAccount && (
                     <form
+                      ref={activateFormRef}
                       data-testid="inline-legacy-activate-form"
                       onSubmit={(e) => void handleLegacyActivationSubmit(e)}
                       className="rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/30 p-3.5 space-y-2.5 text-xs"
