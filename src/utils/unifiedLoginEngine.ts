@@ -13,6 +13,7 @@ import {
   authenticateTeacherAccount,
 } from './authGuard';
 import { authenticateRegisteredParent } from './parentLinkingEngine';
+import { evaluateParentAccountAccess } from './parentLifecycle';
 import {
   checkLoginThrottle,
   clearLoginThrottle,
@@ -317,21 +318,12 @@ export function resolveUnifiedPortalLogin(
         (p.email ?? '').toLowerCase() === idLower
     );
     if (parentMatched) {
-      if (
-        parentMatched.verificationStatus === 'pending' ||
-        parentMatched.verificationStatus === 'reverification_required'
-      ) {
+      const accessCheck = evaluateParentAccountAccess(parentMatched);
+      if (!accessCheck.allowed) {
         return {
           kind: 'error',
-          errorBn: 'আপনার অভিভাবক অ্যাকাউন্টটি এখনো অ্যাডমিনের অনুমোদনের অপেক্ষায় রয়েছে।',
-          errorEn: 'Your Parent account is pending admin approval.',
-        };
-      }
-      if (parentMatched.verificationStatus === 'suspended') {
-        return {
-          kind: 'error',
-          errorBn: 'আপনার অভিভাবক অ্যাকাউন্টটি সাময়িকভাবে স্থগিত (Suspended) করা হয়েছে।',
-          errorEn: 'Your Parent account has been suspended by an administrator.',
+          errorBn: accessCheck.errorBn || 'আপনার অভিভাবক অ্যাকাউন্টে প্রবেশাধিকার সীমিত রয়েছে।',
+          errorEn: accessCheck.errorEn || 'Parent account access is restricted.',
         };
       }
       if (parentMatched.ownerUid && parentMatched.email) {

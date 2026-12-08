@@ -97,6 +97,7 @@ import {
   maskEmailAddress,
   reconcileApprovedPortalEntity,
 } from './src/utils/firebaseDataSync';
+import { evaluateParentAccountAccess } from './src/utils/parentLifecycle';
 import {
   maskPhoneNumber,
   normalizeBangladeshMobile,
@@ -558,7 +559,9 @@ async function startServer() {
       };
     }
     const matchedParent = db.parents.find(
-      (p) => (p.email ?? '').trim().toLowerCase() === cleanEmail
+      (p) =>
+        (p.email ?? '').trim().toLowerCase() === cleanEmail &&
+        evaluateParentAccountAccess(p).allowed
     );
     if (matchedParent) {
       const firstStudent = db.students.find((s) =>
@@ -569,7 +572,7 @@ async function startServer() {
         parentId: matchedParent.id,
         guardianMobile: matchedParent.mobile,
         linkedStudentIds: matchedParent.linkedChildIds,
-        schoolId: firstStudent?.schoolId,
+        schoolId: matchedParent.schoolId ?? firstStudent?.schoolId,
       };
     }
     return {};
@@ -603,6 +606,12 @@ async function startServer() {
             tch.status === 'archived' ||
             tch.status === 'suspended')
         ) {
+          return null;
+        }
+      }
+      if (payload.role === 'guardian' && payload.parentId) {
+        const par = db.parents.find((p) => p.id === payload.parentId);
+        if (par && !evaluateParentAccountAccess(par).allowed) {
           return null;
         }
       }
@@ -802,11 +811,11 @@ async function startServer() {
     });
 
     if (outcome.kind === 'error') {
-      const isBlockedAccount = /pending|suspended|deactivated|rejected|approval/i.test(outcome.errorEn);
+      const isBlockedAccount = /pending|suspended|deactivated|inactive|rejected|approval/i.test(outcome.errorEn);
       const isPendingOnly =
         isBlockedAccount &&
         /pending|under_review|revision|reverification/i.test(outcome.errorEn) &&
-        !/suspended|deactivated|rejected|archived/i.test(outcome.errorEn);
+        !/suspended|deactivated|inactive|rejected|archived/i.test(outcome.errorEn);
       const isNotFound = /no matching/i.test(outcome.errorEn);
       if (idLower.includes('@') && idLower.includes('.')) {
         res.json({
@@ -1154,9 +1163,18 @@ async function startServer() {
       caller?.isCentralAdmin || caller?.role === 'school_admin'
     );
     const parentVerificationStatus: ParentAccountRecord['verificationStatus'] =
-      canActivateParentDirectly && incomingParent.verificationStatus === 'verified'
+      canActivateParentDirectly &&
+      (incomingParent.verificationStatus === 'verified' ||
+        incomingParent.verificationStatus === 'active' ||
+        incomingParent.verificationStatus === 'approved')
         ? 'verified'
         : 'pending';
+
+    const firstLinkedForSchool = db.students.find((s) => autoLinkedIds.includes(s.id));
+    const resolvedParentSchoolId =
+      (typeof incomingParent.schoolId === 'string' && incomingParent.schoolId.trim()
+        ? incomingParent.schoolId.trim()
+        : undefined) ?? firstLinkedForSchool?.schoolId;
 
     const savedParent: ParentAccountRecord = {
       id: incomingParent.id,
@@ -1164,12 +1182,22 @@ async function startServer() {
         typeof incomingParent.ownerUid === 'string' && incomingParent.ownerUid.trim()
           ? incomingParent.ownerUid.trim()
           : undefined,
+      ...(resolvedParentSchoolId ? { schoolId: resolvedParentSchoolId } : {}),
       name: String(incomingParent.name ?? 'Parent').trim(),
       username: String(incomingParent.username ?? '').trim(),
       uniqueIdCode: String(incomingParent.uniqueIdCode ?? incomingParent.id).trim(),
       email: incomingParent.email?.trim() || undefined,
       mobile: String(incomingParent.mobile ?? '').trim(),
-      gender: incomingParent.gender === 'Female' ? 'Female' : 'Male',
+      address:
+        typeof incomingParent.address === 'string' && incomingParent.address.trim()
+          ? incomingParent.address.trim()
+          : undefined,
+      gender:
+        incomingParent.gender === 'Female' ||
+        incomingParent.gender === 'Male' ||
+        incomingParent.gender === 'Other'
+          ? incomingParent.gender
+          : 'Other',
       photoUrl: incomingParent.photoUrl,
       password: hashedPass,
       linkedChildIds: Array.from(new Set(autoLinkedIds)),
@@ -1180,9 +1208,7 @@ async function startServer() {
     db.passwordOverrides[buildPasswordOverrideKey('guardian', savedParent.id)] = hashedPass;
     db.passwordOverrides[buildPasswordOverrideKey('guardian', savedParent.mobile)] = hashedPass;
 
-    const firstLinkedStudent = db.students.find((s) =>
-      savedParent.linkedChildIds.includes(s.id)
-    );
+    const firstLinkedStudent = firstLinkedForSchool;
     if (savedParent.verificationStatus !== 'verified') {
       const parentReq: ApprovalRequest = {
         id: `REQ-PAR-${savedParent.id}`,
@@ -1805,7 +1831,12 @@ async function startServer() {
           teachers: db.teachers.filter((t) => inSchool(t.schoolId)),
           students: db.students.filter((s) => inSchool(s.schoolId)),
           parents: db.parents
-            .filter((p) => p.linkedChildIds.some((id) => schoolStudentIds.has(id)))
+            .filter(
+              (p) =>
+                (p.schoolId && inSchool(p.schoolId)) ||
+                p.linkedChildIds.some((id) => schoolStudentIds.has(id)) ||
+                db.students.some((s) => inSchool(s.schoolId) && s.guardianUserId === p.id)
+            )
             .map(sanitizeParentForOutput),
           requests: db.requests.filter((r) => inSchool(r.schoolId)),
           teacherRequests: db.teacherRequests.filter((r) => inSchool(r.schoolId)),
@@ -2146,6 +2177,47 @@ async function startServer() {
           error: 'Teachers cannot permanently delete institutional records.',
         });
         return;
+      }
+
+      if (collection === 'parents' && caller.role === 'school_admin') {
+        if (action === 'delete' || action === 'replace_school_scope') {
+          res.status(403).json({
+            ok: false,
+            error: 'School Admins cannot delete or bulk-replace Parent accounts.',
+          });
+          return;
+        }
+        const checkDb = ensureDbFile();
+        const candidateItems = Array.isArray(body.items)
+          ? body.items
+          : body.item
+            ? [body.item]
+            : [];
+        const ownsParent = (raw: Record<string, unknown>): boolean => {
+          const pid = String(raw.id ?? '').trim();
+          const itemSchool = String(raw.schoolId ?? '').trim();
+          if (itemSchool && itemSchool === caller.schoolId) return true;
+          const existing = pid ? checkDb.parents.find((p) => p.id === pid) : undefined;
+          if (existing?.schoolId && existing.schoolId === caller.schoolId) return true;
+          const linkedIds = Array.isArray(raw.linkedChildIds)
+            ? (raw.linkedChildIds as unknown[]).map(String)
+            : existing?.linkedChildIds ?? [];
+          const hasChildInSchool =
+            linkedIds.some((cid) =>
+              checkDb.students.some((s) => s.id === cid && s.schoolId === caller.schoolId)
+            ) ||
+            (pid
+              ? checkDb.students.some((s) => s.guardianUserId === pid && s.schoolId === caller.schoolId)
+              : false);
+          return hasChildInSchool;
+        };
+        if (candidateItems.length > 0 && !candidateItems.every(ownsParent)) {
+          res.status(403).json({
+            ok: false,
+            error: 'Cross-school Parent modification denied.',
+          });
+          return;
+        }
       }
     }
 

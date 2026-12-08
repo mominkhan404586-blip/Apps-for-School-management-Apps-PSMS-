@@ -31,6 +31,7 @@ import type {
   GradingRuleItem,
   Language,
   NotificationItem,
+  ParentAccountRecord,
   PermissionKey,
   Role,
   SchoolRecord,
@@ -44,6 +45,7 @@ import { calculateBMI } from '../utils/rbacAndGrading';
 import { DEFAULT_NCTB_GRADING_RULES, computeEntryTotalMarks } from '../utils/academicEngine';
 import { deriveVerificationStatus } from '../utils/governanceAndVerification';
 import { sanitizeActorDisplayForRole } from '../utils/adminAndTeacherIdentityEngine';
+import { computeParentSectorSummary, findParentForStudent } from '../utils/parentLifecycle';
 import { b } from '../i18n/translations';
 import { TrendLineChart } from './Charts';
 import { StudentQrIdCardPanel } from './StudentQrIdCardPanel';
@@ -89,6 +91,10 @@ interface StudentProfileViewProps {
   attendanceHistory?: StudentAttendanceHistoryEntry[];
   exams?: ExamRecord[];
   gradingRules?: GradingRuleItem[];
+  registeredParents?: ParentAccountRecord[];
+  allStudents?: StudentRecord[];
+  allSchools?: SchoolRecord[];
+  onVisitParent?: (parent: ParentAccountRecord) => void;
 }
 
 export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
@@ -118,6 +124,10 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
   attendanceHistory = [],
   exams = [],
   gradingRules = DEFAULT_NCTB_GRADING_RULES,
+  registeredParents = [],
+  allStudents,
+  allSchools,
+  onVisitParent,
 }) => {
   const [subTab, setSubTab] = useState<StudentProfileSubTab>(initialSubTab);
   const [qrModalOpen, setQrModalOpen] = useState(false);
@@ -553,17 +563,60 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
             </div>
 
             {/* 3. Guardian Information */}
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-2">
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                {b('৩. অভিভাবকের তথ্য (Guardian Info)', '3. Guardian Information', lang)}
-              </h3>
-              <div className="space-y-1 text-slate-600 dark:text-slate-300">
-                <div><span className="font-semibold text-slate-900 dark:text-white">{b('পিতা:', 'Father:', lang)}</span> {student.fatherName}</div>
-                <div><span className="font-semibold text-slate-900 dark:text-white">{b('মাতা:', 'Mother:', lang)}</span> {student.motherName}</div>
-                <div><span className="font-semibold text-slate-900 dark:text-white">{b('মোবাইল:', 'Mobile:', lang)}</span> <span className="font-mono">{student.guardianMobile}</span></div>
-                <div><span className="font-semibold text-slate-900 dark:text-white">{b('জরুরি:', 'Emergency:', lang)}</span> <span className="font-mono">{student.emergencyContact ?? student.guardianMobile}</span></div>
-              </div>
-            </div>
+            {(() => {
+              const linkedParent = findParentForStudent(student, registeredParents);
+              const parentSector = linkedParent
+                ? computeParentSectorSummary(
+                    linkedParent,
+                    allStudents ?? [student],
+                    allSchools ?? (school ? [school] : []),
+                    actorRole === 'school_admin' ? school?.id ?? student.schoolId : undefined
+                  )
+                : null;
+              return (
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-2">
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                    {b('৩. অভিভাবকের তথ্য (Guardian Info)', '3. Guardian Information', lang)}
+                  </h3>
+                  <div className="space-y-1 text-slate-600 dark:text-slate-300">
+                    <div><span className="font-semibold text-slate-900 dark:text-white">{b('পিতা:', 'Father:', lang)}</span> {student.fatherName}</div>
+                    <div><span className="font-semibold text-slate-900 dark:text-white">{b('মাতা:', 'Mother:', lang)}</span> {student.motherName}</div>
+                    <div><span className="font-semibold text-slate-900 dark:text-white">{b('মোবাইল:', 'Mobile:', lang)}</span> <span className="font-mono">{student.guardianMobile}</span></div>
+                    <div><span className="font-semibold text-slate-900 dark:text-white">{b('জরুরি:', 'Emergency:', lang)}</span> <span className="font-mono">{student.emergencyContact ?? student.guardianMobile}</span></div>
+                    {linkedParent && parentSector && (
+                      <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <span className="text-[11px] font-bold text-indigo-700 dark:text-indigo-300">
+                            {b(
+                              `অভিভাবক সেক্টর: ${parentSector.totalChildrenCount} জন সন্তান`,
+                              `Parent Sector: ${parentSector.totalChildrenCount} ${
+                                parentSector.totalChildrenCount === 1 ? 'Child' : 'Children'
+                              }`,
+                              lang
+                            )}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-mono">
+                            {linkedParent.uniqueIdCode}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {linkedParent.name} (@{linkedParent.username}) · {linkedParent.verificationStatus}
+                        </div>
+                        {onVisitParent && (
+                          <button
+                            type="button"
+                            onClick={() => onVisitParent(linkedParent)}
+                            className="w-full mt-1 px-2.5 py-1.5 rounded-lg bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 font-semibold text-[11px] hover:bg-blue-100 cursor-pointer"
+                          >
+                            {b('অভিভাবক আইডি ভিজিট করুন', 'Visit Parent ID', lang)}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* 4. School Information */}
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-2">

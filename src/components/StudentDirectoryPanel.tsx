@@ -35,6 +35,7 @@ import type {
   Language,
   NoticeItem,
   NotificationItem,
+  ParentAccountRecord,
   PermissionKey,
   SchoolRecord,
   StudentAttendanceHistoryEntry,
@@ -53,6 +54,7 @@ import {
   filterAdminStudents,
   type StudentEditPatch,
 } from '../utils/studentLifecycle';
+import { computeParentSectorSummary, findParentForStudent } from '../utils/parentLifecycle';
 import { b, tr } from '../i18n/translations';
 import { StudentProfileView, type StudentProfileSubTab } from './StudentProfileView';
 import {
@@ -99,6 +101,8 @@ interface StudentDirectoryPanelProps {
   exams?: ExamRecord[];
   gradingRules?: GradingRuleItem[];
   attendanceHistory?: StudentAttendanceHistoryEntry[];
+  registeredParents?: ParentAccountRecord[];
+  onVisitParent?: (parent: ParentAccountRecord) => void;
 }
 
 export const StudentDirectoryPanel: React.FC<StudentDirectoryPanelProps> = ({
@@ -130,6 +134,8 @@ export const StudentDirectoryPanel: React.FC<StudentDirectoryPanelProps> = ({
   exams = [],
   gradingRules,
   attendanceHistory = [],
+  registeredParents = [],
+  onVisitParent,
 }) => {
   const [subView, setSubView] = useState<'directory' | 'statistics' | 'requests'>('directory');
   const [visitingStudentId, setVisitingStudentId] = useState<string | null>(null);
@@ -215,6 +221,10 @@ export const StudentDirectoryPanel: React.FC<StudentDirectoryPanelProps> = ({
           exams={exams}
           gradingRules={gradingRules}
           attendanceHistory={attendanceHistory}
+          registeredParents={registeredParents}
+          allStudents={students}
+          allSchools={schools}
+          onVisitParent={onVisitParent}
         />
 
         <StudentEditModal
@@ -755,6 +765,38 @@ export const StudentDirectoryPanel: React.FC<StudentDirectoryPanelProps> = ({
                                 <div className="text-[11px] text-slate-500">
                                   {st.gender === 'Male' ? b('ছাত্র', 'Boy', lang) : b('ছাত্রী', 'Girl', lang)} · {st.guardianMobile}
                                 </div>
+                                {(() => {
+                                  const linkedParent = findParentForStudent(st, registeredParents);
+                                  if (!linkedParent) return null;
+                                  const sector = computeParentSectorSummary(
+                                    linkedParent,
+                                    students,
+                                    schools,
+                                    actorRole === 'school_admin' ? ownSchool?.id ?? st.schoolId : undefined
+                                  );
+                                  return (
+                                    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px]">
+                                      <span className="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 font-semibold">
+                                        {b(
+                                          `সেক্টর: ${sector.totalChildrenCount} সন্তান`,
+                                          `Parent Sector: ${sector.totalChildrenCount} ${
+                                            sector.totalChildrenCount === 1 ? 'Child' : 'Children'
+                                          }`,
+                                          lang
+                                        )}
+                                      </span>
+                                      {onVisitParent && (
+                                        <button
+                                          type="button"
+                                          onClick={() => onVisitParent(linkedParent)}
+                                          className="text-blue-700 dark:text-blue-400 font-semibold hover:underline cursor-pointer"
+                                        >
+                                          {b('ভিজিট অভিভাবক', 'Visit Parent', lang)}
+                                        </button>
+                                      )}
+                                    </div>
+                                  );
+                                })()}
                               </div>
                             </div>
                           </td>

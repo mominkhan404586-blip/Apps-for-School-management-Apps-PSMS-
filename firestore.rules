@@ -136,7 +136,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'schoolId', 'ownerUid', 'code', 'schoolPublicId', 'registrationId', 'nameBn', 'nameEn', 'eiin',
           'schoolType', 'mobile', 'email', 'cluster', 'division', 'district', 'upazila', 'union', 'village',
-          'fullAddress', 'addressSource', 'headTeacher', 'adminUsername', 'classRange', 'approvedClasses',
+          'fullAddress', 'addressSource', 'headTeacher', 'headTeacherGender', 'adminUsername', 'classRange', 'approvedClasses',
           'academicYear', 'registrationMethod', 'registrationDate', 'verifiedDate', 'verificationStatus',
           'approvalStatus', 'resultPublishAllowed', 'studentCount', 'teacherCount', 'attendanceRate',
           'documents', 'coverImageUrl', 'headTeacherPhotoUrl', 'status', 'createdAt', 'updatedAt'
@@ -161,6 +161,7 @@ service cloud.firestore {
         && (!('fullAddress' in data) || (data.fullAddress is string && data.fullAddress.size() <= 300))
         && (!('addressSource' in data) || (data.addressSource is string && data.addressSource.size() <= 32))
         && (!('headTeacher' in data) || (data.headTeacher is string && data.headTeacher.size() <= 120))
+        && (!('headTeacherGender' in data) || (data.headTeacherGender is string && data.headTeacherGender.size() <= 16))
         && (!('adminUsername' in data) || (data.adminUsername is string && data.adminUsername.size() <= 80))
         && (!('classRange' in data) || (data.classRange is string && data.classRange.size() <= 80))
         && (!('approvedClasses' in data) || (data.approvedClasses is list && data.approvedClasses.size() <= 200))
@@ -293,7 +294,13 @@ service cloud.firestore {
 
     function isValidParentAccountRecord(data) {
       return data.keys().hasAll(['parentId', 'ownerUid', 'name', 'username', 'uniqueIdCode', 'gender', 'mobile', 'linkedChildIds', 'verificationStatus', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['parentId', 'ownerUid', 'name', 'username', 'uniqueIdCode', 'gender', 'mobile', 'email', 'schoolId', 'linkedChildIds', 'verificationStatus', 'photoUrl', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'parentId', 'ownerUid', 'name', 'username', 'uniqueIdCode', 'gender', 'mobile', 'email', 'address',
+          'schoolId', 'linkedChildIds', 'verificationStatus', 'suspensionReason', 'deactivationReason',
+          'rejectionReason', 'approvedBy', 'approvedAt', 'suspendedAt', 'deactivatedAt', 'rejectedAt',
+          'lastStatusReason', 'lastStatusAction', 'lastStatusUpdatedBy', 'lastStatusUpdatedAt',
+          'photoUrl', 'createdAt', 'updatedAt'
+        ])
         && isValidId(data.parentId) && data.parentId.size() <= 64
         && isValidId(data.ownerUid)
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
@@ -302,9 +309,22 @@ service cloud.firestore {
         && data.gender in ['Male', 'Female', 'Other']
         && data.mobile is string && data.mobile.size() <= 24
         && (!('email' in data) || (data.email is string && data.email.size() <= 254))
+        && (!('address' in data) || (data.address is string && data.address.size() <= 300))
         && (!('schoolId' in data) || (data.schoolId is string && data.schoolId.size() <= 64))
         && data.linkedChildIds is list && data.linkedChildIds.size() <= 25
-        && data.verificationStatus in ['pending', 'verified', 'suspended']
+        && data.verificationStatus in ['pending', 'verified', 'active', 'approved', 'suspended', 'deactivated', 'inactive', 'rejected', 'reverification_required']
+        && (!('suspensionReason' in data) || (data.suspensionReason is string && data.suspensionReason.size() <= 300))
+        && (!('deactivationReason' in data) || (data.deactivationReason is string && data.deactivationReason.size() <= 300))
+        && (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 300))
+        && (!('approvedBy' in data) || (data.approvedBy is string && data.approvedBy.size() <= 120))
+        && (!('approvedAt' in data) || (data.approvedAt is string && data.approvedAt.size() <= 64))
+        && (!('suspendedAt' in data) || (data.suspendedAt is string && data.suspendedAt.size() <= 64))
+        && (!('deactivatedAt' in data) || (data.deactivatedAt is string && data.deactivatedAt.size() <= 64))
+        && (!('rejectedAt' in data) || (data.rejectedAt is string && data.rejectedAt.size() <= 64))
+        && (!('lastStatusReason' in data) || (data.lastStatusReason is string && data.lastStatusReason.size() <= 300))
+        && (!('lastStatusAction' in data) || (data.lastStatusAction is string && data.lastStatusAction.size() <= 48))
+        && (!('lastStatusUpdatedBy' in data) || (data.lastStatusUpdatedBy is string && data.lastStatusUpdatedBy.size() <= 120))
+        && (!('lastStatusUpdatedAt' in data) || (data.lastStatusUpdatedAt is string && data.lastStatusUpdatedAt.size() <= 64))
         && (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 2048))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -967,10 +987,17 @@ service cloud.firestore {
           (isActiveSchoolAdminOf(incoming().schoolId)
             && (!('schoolId' in existing()) || existing().schoolId == '' || existing().schoolId == 'GLOBAL' || existing().schoolId == incoming().schoolId)
             && existing().role in ['pending', 'teacher']
-            && incoming().role == 'teacher'
+            && incoming().role in ['pending', 'teacher']
             && incoming().email == existing().email
             && incoming().status in ['active', 'pending', 'suspended', 'rejected', 'deactivated']
             && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'status', 'isActive', 'schoolId', 'teacherId', 'updatedAt'])) ||
+          (isActiveSchoolAdminOf(incoming().schoolId)
+            && (!('schoolId' in existing()) || existing().schoolId == '' || existing().schoolId == 'GLOBAL' || existing().schoolId == incoming().schoolId)
+            && existing().role in ['pending', 'guardian']
+            && incoming().role in ['pending', 'guardian']
+            && incoming().email == existing().email
+            && incoming().status in ['active', 'pending', 'suspended', 'rejected', 'deactivated']
+            && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'status', 'isActive', 'schoolId', 'parentId', 'updatedAt'])) ||
           (isOwner(userId)
             && incoming().role == existing().role
             && incoming().status == existing().status
@@ -1061,7 +1088,7 @@ service cloud.firestore {
           (existing().ownerUid == request.auth.uid
             && existing().status != 'deactivated'
             && incoming().status == existing().status
-            && incoming().diff(existing()).affectedKeys().hasOnly(['nameBn', 'nameEn', 'eiin', 'mobile', 'email', 'headTeacher', 'fullAddress', 'coverImageUrl', 'headTeacherPhotoUrl', 'updatedAt']))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['nameBn', 'nameEn', 'eiin', 'mobile', 'email', 'headTeacher', 'headTeacherGender', 'fullAddress', 'coverImageUrl', 'headTeacherPhotoUrl', 'updatedAt']))
         );
 
       allow delete: if isValidId(schoolId) && (
@@ -1172,7 +1199,7 @@ service cloud.firestore {
           isActiveSchoolAdminOf(existing().schoolId) ||
           (existing().ownerUid == request.auth.uid
             && incoming().verificationStatus == existing().verificationStatus
-            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'mobile', 'email', 'linkedChildIds', 'photoUrl', 'schoolId', 'updatedAt']))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'mobile', 'email', 'address', 'gender', 'linkedChildIds', 'photoUrl', 'schoolId', 'updatedAt']))
         );
 
       allow delete: if isValidId(parentId) && (

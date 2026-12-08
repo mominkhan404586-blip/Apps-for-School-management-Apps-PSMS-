@@ -4,8 +4,10 @@ export const AVATARS = {
   centralAdmin: '/src/assets/images/avatar_central_admin_1794948103951.jpg',
   headTeacher: '/src/assets/images/avatar_head_teacher_1794948103808.jpg',
   studentRahim: '/src/assets/images/avatar_student_rahim_1794948104743.jpg',
+  maleUser:
+    "data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 96 96'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%23dbeafe'/%3E%3Cstop offset='100%25' stop-color='%23bfdbfe'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='96' height='96' rx='48' fill='url(%23g)'/%3E%3Cpath d='M26 40 C26 20, 70 20, 70 40 C66 29, 58 26, 48 26 C38 26, 30 29, 26 40 Z' fill='%231e293b'/%3E%3Ccircle cx='48' cy='44' r='18' fill='%23f1c27d'/%3E%3Cpath d='M18 96 C20 72, 34 66, 48 66 C62 66, 76 72, 78 96 Z' fill='%231d4ed8'/%3E%3Cpath d='M40 67 L48 79 L56 67' fill='%23ffffff'/%3E%3Ccircle cx='42' cy='43' r='2.1' fill='%231e293b'/%3E%3Ccircle cx='54' cy='43' r='2.1' fill='%231e293b'/%3E%3Cpath d='M42 51 Q48 56 54 51' fill='none' stroke='%239a3412' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E",
   neutralUser:
-    "data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 80 80'%3E%3Crect width='80' height='80' rx='40' fill='%23E2E8F0'/%3E%3Ccircle cx='40' cy='31' r='14' fill='%2394A3B8'/%3E%3Cpath d='M16 68c0-13.255 10.745-22 24-22s24 8.745 24 22' fill='%2394A3B8'/%3E%3C/svg%3E",
+    "data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 80 80'%3E%3Crect width='80' height='80' rx='40' fill='%23E2E8F0'/%3E%3Ccircle cx='40' cy='31' r='14' fill='%2364748B'/%3E%3Cpath d='M16 68c0-13.255 10.745-22 24-22s24 8.745 24 22' fill='%2364748B'/%3E%3C/svg%3E",
 };
 
 export interface RecommendedCoverPreset {
@@ -49,10 +51,10 @@ export const RECOMMENDED_SCHOOL_COVERS: RecommendedCoverPreset[] = [
 
 export const DEFAULT_PROFILE_AVATARS = {
   central_admin: AVATARS.centralAdmin,
-  school_admin: AVATARS.headTeacher,
-  teacher: AVATARS.headTeacher,
+  school_admin: AVATARS.neutralUser,
+  teacher: AVATARS.neutralUser,
   student: AVATARS.studentRahim,
-  guardian: AVATARS.headTeacher,
+  guardian: AVATARS.neutralUser,
 } as const;
 
 export const CENTRAL_ADMIN_CREDENTIALS = {

@@ -1,15 +1,17 @@
 import type {
   AdminAccount,
   ParentAccountRecord,
+  Role,
   SchoolRecord,
   StudentRecord,
   TeacherRecord,
   UserProfileRecord,
 } from '../types';
+import { AVATARS } from '../config/systemDefaults';
 
 export interface AvatarPresetOption {
   id: string;
-  gender: 'Male' | 'Female';
+  gender: 'Male' | 'Female' | 'Other';
   labelBn: string;
   labelEn: string;
   dataUrl: string;
@@ -70,10 +72,42 @@ export const GENDER_AVATAR_PRESETS: AvatarPresetOption[] = [
     labelEn: 'Female — Classic Profile',
     dataUrl: makeAvatarSvg('#ccfbf1', '#99f6e4', '#e0ac69', '#0f172a', true, '#0f766e'),
   },
+  {
+    id: 'other-neutral',
+    gender: 'Other',
+    labelBn: 'নিরপেক্ষ (Neutral) প্রোফাইল',
+    labelEn: 'Neutral / Unspecified Profile',
+    dataUrl: AVATARS.neutralUser,
+  },
 ];
 
-export function getSuggestedAvatarsByGender(gender: 'Male' | 'Female'): AvatarPresetOption[] {
-  return GENDER_AVATAR_PRESETS.filter((p) => p.gender === gender);
+export function getSuggestedAvatarsByGender(
+  gender: 'Male' | 'Female' | 'Other' = 'Other'
+): AvatarPresetOption[] {
+  const matched = GENDER_AVATAR_PRESETS.filter((p) => p.gender === gender);
+  return matched.length > 0 ? matched : GENDER_AVATAR_PRESETS.filter((p) => p.gender === 'Other');
+}
+
+export function resolveGenderAwareAvatar(input: {
+  photoUrl?: string | null;
+  gender?: 'Male' | 'Female' | 'Other' | string | null;
+  role?: Role | 'student';
+}): string {
+  const custom = typeof input.photoUrl === 'string' ? input.photoUrl.trim() : '';
+  if (custom) {
+    return custom;
+  }
+  const normalizedGender = (input.gender ?? '').trim().toLowerCase();
+  if (normalizedGender === 'male' || normalizedGender === 'm') {
+    return input.role === 'central_admin' ? AVATARS.centralAdmin : AVATARS.maleUser;
+  }
+  if (normalizedGender === 'female' || normalizedGender === 'f') {
+    return AVATARS.headTeacher;
+  }
+  if (input.role === 'central_admin') {
+    return AVATARS.centralAdmin;
+  }
+  return AVATARS.neutralUser;
 }
 
 export interface UniquenessCheckInput {
@@ -205,7 +239,7 @@ export interface ProfileUpdatePatch {
   displayName?: string;
   username?: string;
   uniqueIdCode?: string;
-  gender?: 'Male' | 'Female';
+  gender?: 'Male' | 'Female' | 'Other';
   email?: string;
   mobile?: string;
   photoUrl?: string;

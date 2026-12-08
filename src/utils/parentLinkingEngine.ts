@@ -7,9 +7,10 @@ import type {
 } from '../types';
 import {
   checkUsernameAndUniqueIdUniqueness,
-  getSuggestedAvatarsByGender,
+  resolveGenderAwareAvatar,
 } from './userAccountProfileEngine';
 import { hashPortalSecret, verifyPortalSecret } from './portalCrypto';
+import { evaluateParentAccountAccess } from './parentLifecycle';
 
 export interface RegisterParentInput {
   name: string;
@@ -17,7 +18,8 @@ export interface RegisterParentInput {
   uniqueIdCode: string;
   mobile: string;
   email?: string;
-  gender: 'Male' | 'Female';
+  address?: string;
+  gender: 'Male' | 'Female' | 'Other';
   password: string;
   photoUrl?: string;
   initialSchoolQuery?: string;
@@ -79,7 +81,11 @@ export function registerParentAccount(input: RegisterParentInput): RegisterParen
     return { ok: false, errorBn: uniq.errorBn, errorEn: uniq.errorEn };
   }
 
-  const defaultAvatar = getSuggestedAvatarsByGender(input.gender)[0]?.dataUrl;
+  const defaultAvatar = resolveGenderAwareAvatar({
+    photoUrl: input.photoUrl,
+    gender: input.gender,
+    role: 'guardian',
+  });
   let parent: ParentAccountRecord = {
     id: `par-${Date.now()}`,
     name,
@@ -87,8 +93,9 @@ export function registerParentAccount(input: RegisterParentInput): RegisterParen
     uniqueIdCode,
     email: input.email?.trim() || undefined,
     mobile,
+    address: input.address?.trim() || undefined,
     gender: input.gender,
-    photoUrl: input.photoUrl || defaultAvatar,
+    photoUrl: defaultAvatar,
     password: hashPortalSecret(password),
     linkedChildIds: [],
     verificationStatus: 'pending',
@@ -278,23 +285,13 @@ export function authenticateRegisteredParent(
   );
 
   if (matchedParent) {
-    if (
-      matchedParent.verificationStatus === 'pending' ||
-      matchedParent.verificationStatus === 'reverification_required'
-    ) {
+    const accessCheck = evaluateParentAccountAccess(matchedParent);
+    if (!accessCheck.allowed) {
       return {
         ok: false,
         linkedStudentIds: [],
-        errorBn: 'আপনার অভিভাবক অ্যাকাউন্টটি এখনো অ্যাডমিনের অনুমোদনের অপেক্ষায় রয়েছে।',
-        errorEn: 'Your Parent account is pending admin approval.',
-      };
-    }
-    if (matchedParent.verificationStatus === 'suspended') {
-      return {
-        ok: false,
-        linkedStudentIds: [],
-        errorBn: 'আপনার অভিভাবক অ্যাকাউন্টটি সাময়িকভাবে স্থগিত (Suspended) করা হয়েছে।',
-        errorEn: 'Your Parent account has been suspended by an administrator.',
+        errorBn: accessCheck.errorBn,
+        errorEn: accessCheck.errorEn,
       };
     }
 

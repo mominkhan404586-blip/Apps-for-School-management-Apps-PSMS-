@@ -119,6 +119,7 @@ import {
 } from './utils/schoolOperationsAndScheduleEngine';
 import {
   getSuggestedAvatarsByGender,
+  resolveGenderAwareAvatar,
 } from './utils/userAccountProfileEngine';
 import {
   parseAndValidateStudentQrPayload,
@@ -183,6 +184,11 @@ import {
   verifyStudentDocument,
   type StudentEditPatch,
 } from './utils/studentLifecycle';
+import {
+  applyParentStatusTransition,
+  editParentAccountProfile,
+  type ParentProfileEditPatch,
+} from './utils/parentLifecycle';
 import {
   createDefaultRolePermissionMatrix,
   issueStudentTransferLetter,
@@ -319,6 +325,7 @@ import {
   buildFirestoreSchoolPayload,
   buildFirestoreTeacherPayload,
   findRecoveryTargetByIdentifier,
+  mapFirestoreParentToRecord,
   mapFirestoreSchoolToRecord,
   mapFirestoreStudentToRecord,
   mapFirestoreTeacherToRecord,
@@ -594,9 +601,7 @@ export default function App() {
     () => initialPersistedDomain?.studentRequests ?? []
   );
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
-  const [adminAccounts, setAdminAccounts] = useState<AdminAccount[]>(() =>
-    mergeDomainRecordsById(INITIAL_ADMIN_ACCOUNTS, initialPersistedDomain?.adminAccounts)
-  );
+  const [adminAccounts, setAdminAccounts] = useState<AdminAccount[]>([]);
   const [currentAdminId] = useState<string>('adm-1');
   const [students, setStudents] = useState<StudentRecord[]>(() => {
     const tombstoneSet = new Set(initialPersistedDomain?.deletedStudentIds ?? []);
@@ -892,7 +897,9 @@ export default function App() {
       schools,
       teachers,
       students,
-      adminAccounts,
+      ...(authStatus === 'authenticated' && authenticatedSession?.role === 'central_admin'
+        ? { adminAccounts }
+        : {}),
       parents: registeredParents,
       notices,
       fees,
@@ -983,6 +990,8 @@ export default function App() {
     deletedStudentIds,
     deletedTeacherIds,
     guardianProfile,
+    authStatus,
+    authenticatedSession?.role,
   ]);
 
   useEffect(() => {
@@ -1264,6 +1273,26 @@ export default function App() {
       });
 
       const [fsOutcome, srvOutcome] = await Promise.all([fsPromise, srvPromise]);
+
+      if (fsOutcome.ok && !srvOutcome.ok && srvOutcome.errorCode === 'NETWORK_ERROR') {
+        offlineSyncQueueRef.current.push({
+          id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          collection: options.collection,
+          action,
+          item: options.item,
+          items: options.items,
+          targetId: options.id,
+          schoolId: options.schoolId,
+          mapKey: options.mapKey,
+        });
+        setPendingSyncCount(offlineSyncQueueRef.current.length);
+        setRtdbSyncStatus('synced');
+        setRtdbSyncTick((v) => v + 1);
+        if (options.successToast) {
+          showToast(options.successToast);
+        }
+        return { ok: true };
+      }
 
       if (!srvOutcome.ok || !fsOutcome.ok) {
         options.onRollback?.();
@@ -1650,6 +1679,16 @@ export default function App() {
   const applyVerifiedSession = React.useCallback((session: AuthenticatedSession) => {
     setAuthenticatedSession(session);
     setRole(session.role);
+    if (session.role === 'central_admin') {
+      const persistedAdmins = loadPersistedDomainState()?.adminAccounts;
+      setAdminAccounts((prev) =>
+        prev.length > 0
+          ? prev
+          : mergeDomainRecordsById(INITIAL_ADMIN_ACCOUNTS, persistedAdmins)
+      );
+    } else {
+      setAdminAccounts([]);
+    }
     if (session.role === 'school_admin' && session.schoolId) {
       setActiveSchoolAdminSchoolId(session.schoolId);
       setAuthenticatedSchoolLockId(session.schoolId);
@@ -1878,7 +1917,7 @@ export default function App() {
         return;
       }
 
-      if (rtdbUser.role === 'central_admin') {
+      if (rtdbUser.role === 'central_admin' && authenticatedSession?.role === 'central_admin') {
         setAdminAccounts((prevAdmins) =>
           prevAdmins.map((adm) =>
             adm.email === rtdbUser.email || adm.id === activeCentralAdmin?.id
@@ -2064,7 +2103,7 @@ export default function App() {
       unsubRtdb();
       unsubSchoolScope();
     };
-  }, [authStatus, authenticatedSession?.uid, authenticatedSession?.provider, authenticatedSession?.schoolId, lang, role, activeCentralAdmin?.id, triggerRtdbSyncPulse]);
+  }, [authStatus, authenticatedSession?.uid, authenticatedSession?.role, authenticatedSession?.provider, authenticatedSession?.schoolId, lang, role, activeCentralAdmin?.id, triggerRtdbSyncPulse]);
 
   // Shared Backend + Firestore Startup / Sign-In Hydration (All 4 Authenticated Roles)
   useEffect(() => {
@@ -2145,7 +2184,9 @@ export default function App() {
             }
 
             mergeArr(setRegisteredParents, 'parents');
-            mergeArr(setAdminAccounts, 'adminAccounts');
+            if (authenticatedSession?.role === 'central_admin') {
+              mergeArr(setAdminAccounts, 'adminAccounts');
+            }
             mergeArr(setRequests, 'requests');
             mergeArr(setTeacherRequests, 'teacherRequests');
             mergeArr(setStudentRequests, 'studentRequests');
@@ -2408,7 +2449,9 @@ export default function App() {
               setRegisteredParents((prev) =>
                 mergeDomainArraysById(
                   prev,
-                  col.parents.map((r) => ({ ...r, id: String(r.id || r.parentId || r._docId) }) as unknown as ParentAccountRecord)
+                  col.parents
+                    .map((r) => mapFirestoreParentToRecord(r as Record<string, unknown>))
+                    .filter((p): p is ParentAccountRecord => Boolean(p))
                 )
               );
             }
@@ -2720,9 +2763,11 @@ export default function App() {
             setStudents((prev) =>
               prev.map((st) => (st.id === asset.scopeId ? { ...st, photoUrl: asset.dataUrl } : st))
             );
-            setAdminAccounts((prev) =>
-              prev.map((adm) => (adm.id === asset.scopeId ? { ...adm, photoUrl: asset.dataUrl } : adm))
-            );
+            if (authenticatedSession?.role === 'central_admin') {
+              setAdminAccounts((prev) =>
+                prev.map((adm) => (adm.id === asset.scopeId ? { ...adm, photoUrl: asset.dataUrl } : adm))
+              );
+            }
             if (asset.scopeId === 'guardian-1') {
               setGuardianPhotoUrl(asset.dataUrl);
             }
@@ -2740,8 +2785,8 @@ export default function App() {
           mergeDomainArraysById(
             prev,
             rows
-              .filter((r) => typeof r.id === 'string' || typeof r.parentId === 'string')
-              .map((r) => ({ ...r, id: String(r.id || r.parentId) }) as unknown as ParentAccountRecord)
+              .map((r) => mapFirestoreParentToRecord(r as Record<string, unknown>))
+              .filter((p): p is ParentAccountRecord => Boolean(p))
           )
         );
       },
@@ -3581,7 +3626,7 @@ export default function App() {
             schools,
             teachers,
             parents: registeredParents,
-            admins: adminAccounts,
+            admins: authenticatedSession?.role === 'central_admin' ? adminAccounts : [],
           });
           if (localPendingMatch.hasEmail && localPendingMatch.email) {
             return completeFirebaseEmailSignIn(localPendingMatch.email);
@@ -3703,7 +3748,7 @@ export default function App() {
         schools,
         teachers,
         parents: registeredParents,
-        admins: adminAccounts,
+        admins: authenticatedSession?.role === 'central_admin' ? adminAccounts : [],
       });
       if (localPendingMatch.hasEmail && localPendingMatch.email) {
         return completeFirebaseEmailSignIn(localPendingMatch.email);
@@ -3898,7 +3943,7 @@ export default function App() {
       schools,
       teachers,
       parents: registeredParents,
-      admins: adminAccounts,
+      admins: authenticatedSession?.role === 'central_admin' ? adminAccounts : [],
     });
 
     try {
@@ -4052,6 +4097,7 @@ export default function App() {
     }
     setAuthenticatedSession(null);
     setAuthenticatedSchoolLockId(null);
+    setAdminAccounts([]);
     setAuthStatus('unauthenticated');
     setActiveTab('dashboard');
     setSearchQuery('');
@@ -4154,7 +4200,11 @@ export default function App() {
         entityType: 'central_admin',
         entityId: activeCentralAdmin?.id ?? 'adm-1',
         titleBn: b('কেন্দ্রীয় অ্যাডমিন প্রোফাইল ছবি', 'Central Admin Profile Photo', lang),
-        currentUrl: activeCentralAdmin?.photoUrl ?? DEFAULT_PROFILE_AVATARS.central_admin,
+        currentUrl: resolveGenderAwareAvatar({
+          photoUrl: activeCentralAdmin?.photoUrl,
+          gender: activeCentralAdmin?.gender,
+          role: 'central_admin',
+        }),
       });
       return;
     }
@@ -4166,7 +4216,11 @@ export default function App() {
         entityType: 'school_admin',
         entityId: schoolAdminOwnSchool.id,
         titleBn: `${schoolAdminOwnSchool.headTeacher} — প্রোফাইল ছবি`,
-        currentUrl: schoolAdminOwnSchool.headTeacherPhotoUrl ?? DEFAULT_PROFILE_AVATARS.school_admin,
+        currentUrl: resolveGenderAwareAvatar({
+          photoUrl: schoolAdminOwnSchool.headTeacherPhotoUrl,
+          gender: schoolAdminOwnSchool.headTeacherGender,
+          role: 'school_admin',
+        }),
       });
       return;
     }
@@ -4178,7 +4232,11 @@ export default function App() {
         entityType: 'teacher',
         entityId: activeTeacherRecord.id,
         titleBn: `${activeTeacherRecord.nameBn} — শিক্ষক প্রোফাইল ছবি`,
-        currentUrl: activeTeacherRecord.photoUrl ?? DEFAULT_PROFILE_AVATARS.teacher,
+        currentUrl: resolveGenderAwareAvatar({
+          photoUrl: activeTeacherRecord.photoUrl,
+          gender: activeTeacherRecord.gender,
+          role: 'teacher',
+        }),
       });
       return;
     }
@@ -4188,7 +4246,11 @@ export default function App() {
       entityType: 'guardian',
       entityId: activeParentRecord?.id ?? 'guardian-1',
       titleBn: b('অভিভাবক (Parent) প্রোফাইল ছবি', 'Parent Profile Photo', lang),
-      currentUrl: activeParentRecord?.photoUrl ?? guardianPhotoUrl ?? DEFAULT_PROFILE_AVATARS.guardian,
+      currentUrl: resolveGenderAwareAvatar({
+        photoUrl: activeParentRecord?.photoUrl ?? guardianPhotoUrl,
+        gender: activeParentRecord?.gender,
+        role: 'guardian',
+      }),
     });
   };
 
@@ -4201,7 +4263,7 @@ export default function App() {
       titleBn: `${stu.nameBn} — শিক্ষার্থী ছবি ক্রপ ও আপলোড`,
       currentUrl:
         stu.photoUrl ??
-        getSuggestedAvatarsByGender(stu.gender === 'Female' ? 'Female' : 'Male')[0]?.dataUrl,
+        getSuggestedAvatarsByGender(stu.gender === 'Female' ? 'Female' : stu.gender === 'Male' ? 'Male' : 'Other')[0]?.dataUrl,
     });
   };
 
@@ -4212,7 +4274,11 @@ export default function App() {
       entityType: 'teacher',
       entityId: teacher.id,
       titleBn: `${teacher.nameBn} — শিক্ষক ছবি ক্রপ ও আপলোড`,
-      currentUrl: teacher.photoUrl ?? DEFAULT_PROFILE_AVATARS.teacher,
+      currentUrl: resolveGenderAwareAvatar({
+        photoUrl: teacher.photoUrl,
+        gender: teacher.gender,
+        role: 'teacher',
+      }),
     });
   };
 
@@ -4413,27 +4479,23 @@ export default function App() {
     if (entityType === 'central_admin') {
       const target = adminAccounts.find((a) => a.id === entityId);
       setAdminAccounts((prev) =>
-        prev.map((a) =>
-          a.id === entityId ? { ...a, photoUrl: DEFAULT_PROFILE_AVATARS.central_admin } : a
-        )
+        prev.map((a) => (a.id === entityId ? { ...a, photoUrl: undefined } : a))
       );
       if (target) {
         void persistMutation({
           collection: 'adminAccounts',
           action: 'upsert',
-          item: { ...target, photoUrl: DEFAULT_PROFILE_AVATARS.central_admin } as unknown as Record<string, unknown>,
+          item: { ...target, photoUrl: undefined } as unknown as Record<string, unknown>,
           successToast: b('ডিফল্ট ছবিতে রিসেট ও সংরক্ষিত হয়েছে।', 'Reset to default photo.', lang),
         });
       }
     } else if (entityType === 'school_admin') {
       const target = schools.find((s) => s.id === entityId);
       setSchools((prev) =>
-        prev.map((s) =>
-          s.id === entityId ? { ...s, headTeacherPhotoUrl: DEFAULT_PROFILE_AVATARS.school_admin } : s
-        )
+        prev.map((s) => (s.id === entityId ? { ...s, headTeacherPhotoUrl: undefined } : s))
       );
       if (target) {
-        const updated = { ...target, headTeacherPhotoUrl: DEFAULT_PROFILE_AVATARS.school_admin };
+        const updated = { ...target, headTeacherPhotoUrl: undefined };
         void persistMutation({
           collection: 'schools',
           action: 'upsert',
@@ -4515,8 +4577,10 @@ export default function App() {
 
   // Strict RBAC-Scoped Datasets
   const schoolAdminOwnSchool = useMemo(
-    () => schools.find((s) => s.id === activeSchoolAdminSchoolId) ?? schools[0],
-    [schools, activeSchoolAdminSchoolId]
+    () =>
+      schools.find((s) => s.id === activeSchoolAdminSchoolId) ??
+      (role === 'school_admin' ? undefined : schools[0]),
+    [schools, activeSchoolAdminSchoolId, role]
   );
 
   const schoolAdminStudents = useMemo(
@@ -4590,8 +4654,10 @@ export default function App() {
     guardianChildren.find((c) => c.id === selectedChildId) ?? guardianChildren[0];
 
   const activeTeacherRecord = useMemo(
-    () => teachers.find((t) => t.id === activeTeacherPortalId) ?? teachers[0],
-    [teachers, activeTeacherPortalId]
+    () =>
+      teachers.find((t) => t.id === activeTeacherPortalId) ??
+      (role === 'teacher' ? undefined : teachers[0]),
+    [teachers, activeTeacherPortalId, role]
   );
 
   const teacherWorkspaceContext = useMemo(
@@ -5031,28 +5097,74 @@ export default function App() {
   const handleUpdateParentStatus = (
     parentId: string,
     nextStatus: ParentAccountRecord['verificationStatus'],
-    reason: string
+    reason: string,
+    actorRole: 'central_admin' | 'school_admin' = 'central_admin'
   ) => {
     const existing = registeredParents.find((p) => p.id === parentId);
     if (!existing) return;
-    const updatedParent: ParentAccountRecord = {
-      ...existing,
-      verificationStatus: nextStatus,
-    };
+
     const firstChild = students.find((s) => existing.linkedChildIds.includes(s.id));
-    const schoolScopeId = firstChild?.schoolId || 'global';
+    if (actorRole === 'school_admin') {
+      const ownSchoolId = schoolAdminOwnSchool?.id;
+      const belongsToSchool =
+        Boolean(ownSchoolId) &&
+        (existing.schoolId === ownSchoolId ||
+          existing.linkedChildIds.some((cid) =>
+            students.some((s) => s.id === cid && s.schoolId === ownSchoolId)
+          ) ||
+          students.some((s) => s.guardianUserId === existing.id && s.schoolId === ownSchoolId));
+      if (!belongsToSchool) {
+        showToast(
+          b(
+            'অন্য বিদ্যালয়ের অভিভাবক অ্যাকাউন্ট পরিবর্তন অনুমোদিত নয়।',
+            'Cross-school Parent modification denied.',
+            lang
+          )
+        );
+        return;
+      }
+    }
+
+    const actorLabel =
+      actorRole === 'school_admin'
+        ? `${schoolAdminOwnSchool?.headTeacher || 'School Admin'} (${schoolAdminOwnSchool?.code || 'School'} Admin)`
+        : `${CENTRAL_ADMIN_CREDENTIALS.displayNameBn} (Central Admin)`;
+
+    const transitionedParent = applyParentStatusTransition(
+      existing,
+      nextStatus,
+      actorLabel,
+      reason
+    );
+    const resolvedSchoolId =
+      existing.schoolId ||
+      (actorRole === 'school_admin' ? schoolAdminOwnSchool?.id : undefined) ||
+      firstChild?.schoolId;
+    const updatedParent: ParentAccountRecord = resolvedSchoolId
+      ? { ...transitionedParent, schoolId: resolvedSchoolId }
+      : transitionedParent;
+
+    const schoolScopeId = resolvedSchoolId || 'global';
     const matchingReq = requests.find(
       (r) => r.id === `REQ-PAR-${parentId}` || (r.type === 'guardian' && r.targetEntityId === parentId)
     );
-    const nextReqStatus: ApprovalRequest['status'] =
-      nextStatus === 'verified' ? 'verified' : nextStatus === 'suspended' ? 'suspended' : 'pending';
+    const isApproving =
+      nextStatus === 'verified' || nextStatus === 'active' || nextStatus === 'approved';
+    const isDeactivating = nextStatus === 'deactivated' || nextStatus === 'inactive';
+    const nextReqStatus: ApprovalRequest['status'] = isApproving
+      ? 'verified'
+      : nextStatus === 'suspended' || isDeactivating
+        ? 'suspended'
+        : nextStatus === 'rejected'
+          ? 'rejected'
+          : 'pending';
 
     setRegisteredParents((prev) => prev.map((p) => (p.id === parentId ? updatedParent : p)));
     if (matchingReq) {
       const updatedReq: ApprovalRequest = {
         ...matchingReq,
         status: nextReqStatus,
-        verificationStatus: nextStatus === 'verified' ? 'verified' : 'pending',
+        verificationStatus: isApproving ? 'verified' : 'pending',
       };
       setRequests((prev) => prev.map((r) => (r.id === matchingReq.id ? updatedReq : r)));
       void persistMutation({
@@ -5063,17 +5175,26 @@ export default function App() {
       });
     }
 
+    const actionToastBn =
+      updatedParent.lastStatusAction === 'reactivated'
+        ? `${updatedParent.name}-এর Parent অ্যাকাউন্ট পুনরায় সক্রিয় (Reactivated) করা হয়েছে।`
+        : updatedParent.lastStatusAction === 'unsuspended'
+          ? `${updatedParent.name}-এর Parent স্থগিতাদেশ তুলে নিয়ে সক্রিয় করা হয়েছে।`
+          : updatedParent.lastStatusAction === 'deactivated'
+            ? `${updatedParent.name}-এর Parent অ্যাকাউন্ট নিষ্ক্রিয় (Deactivated) করা হয়েছে।`
+            : updatedParent.lastStatusAction === 'suspended'
+              ? `${updatedParent.name}-এর Parent অ্যাকাউন্ট সাময়িকভাবে স্থগিত (Suspended) করা হয়েছে।`
+              : updatedParent.lastStatusAction === 'rejected'
+                ? `${updatedParent.name}-এর Parent নিবন্ধন আবেদন প্রত্যাখ্যান (Rejected) করা হয়েছে।`
+                : `${updatedParent.name}-এর Parent অ্যাকাউন্ট অনুমোদন ও সক্রিয় করা হয়েছে।`;
+
     void persistMutation({
       collection: 'parents',
       action: 'upsert',
       item: updatedParent as unknown as Record<string, unknown>,
       schoolId: schoolScopeId,
-      firestoreSync: () => syncParentToFirestore(updatedParent),
-      successToast: b(
-        `${updatedParent.name}-এর Parent অ্যাকাউন্ট "${nextStatus}" করা হয়েছে।`,
-        `Parent account updated to ${nextStatus}.`,
-        lang
-      ),
+      firestoreSync: () => syncParentToFirestore(updatedParent, resolvedSchoolId),
+      successToast: b(actionToastBn, `Parent account updated to ${nextStatus}.`, lang),
       onRollback: () => {
         setRegisteredParents((prev) => prev.map((p) => (p.id === parentId ? existing : p)));
         if (matchingReq) {
@@ -5082,18 +5203,35 @@ export default function App() {
       },
     });
 
-    if (nextStatus === 'verified' || nextStatus === 'suspended') {
+    if (
+      isApproving ||
+      nextStatus === 'suspended' ||
+      isDeactivating ||
+      nextStatus === 'rejected'
+    ) {
+      const wasInactive =
+        existing.verificationStatus === 'deactivated' ||
+        existing.verificationStatus === 'inactive';
+      const firestoreDecision = isApproving
+        ? wasInactive
+          ? 'reactivate'
+          : 'approve'
+        : nextStatus === 'suspended'
+          ? 'suspend'
+          : nextStatus === 'rejected'
+            ? 'reject'
+            : 'deactivate';
       void syncEntityUserStatusInFirestore({
         collectionName: 'parents',
         entityId: updatedParent.id,
         ownerUid: updatedParent.ownerUid,
         email: updatedParent.email,
         displayName: updatedParent.name,
-        decision: nextStatus === 'verified' ? 'approve' : 'suspend',
+        decision: firestoreDecision,
         role: 'guardian',
-        schoolId: firstChild?.schoolId,
+        schoolId: resolvedSchoolId,
         note: reason,
-        actorRole: 'central_admin',
+        actorRole,
         applicationId: matchingReq?.id ?? `REQ-PAR-${updatedParent.id}`,
       }).then((syncRes) => {
         if (!syncRes.ok) {
@@ -5114,22 +5252,94 @@ export default function App() {
             action: 'upsert',
             item: linkedParent as unknown as Record<string, unknown>,
             schoolId: schoolScopeId,
-            firestoreSync: () => syncParentToFirestore(linkedParent, firstChild?.schoolId),
+            firestoreSync: () => syncParentToFirestore(linkedParent, resolvedSchoolId),
           });
         }
       });
     }
 
     appendAuditLog({
-      who: `${CENTRAL_ADMIN_CREDENTIALS.displayNameBn} (Central Admin)`,
-      role: 'central_admin',
-      what: `Parent অ্যাকাউন্ট স্ট্যাটাস পরিবর্তন (${nextStatus})`,
+      who: actorLabel,
+      role: actorRole,
+      what: `Parent অ্যাকাউন্ট স্ট্যাটাস পরিবর্তন (${updatedParent.lastStatusAction ?? nextStatus})`,
       targetName: `${updatedParent.name} (${updatedParent.uniqueIdCode})`,
-      schoolId: firstChild?.schoolId,
+      schoolId: resolvedSchoolId,
       requestId: matchingReq?.id ?? `PAR-${updatedParent.id}`,
       oldValue: existing.verificationStatus,
       newValue: nextStatus,
       reason,
+    });
+  };
+
+  const handleEditParentInfo = (
+    parentId: string,
+    patch: ParentProfileEditPatch,
+    actorRole: 'central_admin' | 'school_admin' = 'central_admin'
+  ) => {
+    const existing = registeredParents.find((p) => p.id === parentId);
+    if (!existing) return;
+    const firstChild = students.find((s) => existing.linkedChildIds.includes(s.id));
+    if (actorRole === 'school_admin') {
+      const ownSchoolId = schoolAdminOwnSchool?.id;
+      const belongsToSchool =
+        Boolean(ownSchoolId) &&
+        (existing.schoolId === ownSchoolId ||
+          existing.linkedChildIds.some((cid) =>
+            students.some((s) => s.id === cid && s.schoolId === ownSchoolId)
+          ) ||
+          students.some((s) => s.guardianUserId === existing.id && s.schoolId === ownSchoolId));
+      if (!belongsToSchool) {
+        showToast(
+          b(
+            'অন্য বিদ্যালয়ের অভিভাবক প্রোফাইল সম্পাদনা অনুমোদিত নয়।',
+            'Cross-school Parent profile edit denied.',
+            lang
+          )
+        );
+        return;
+      }
+    }
+
+    const actorLabel =
+      actorRole === 'school_admin'
+        ? `${schoolAdminOwnSchool?.headTeacher || 'School Admin'} (${schoolAdminOwnSchool?.code || 'School'} Admin)`
+        : `${CENTRAL_ADMIN_CREDENTIALS.displayNameBn} (Central Admin)`;
+    const updatedParent = editParentAccountProfile(existing, patch, actorLabel);
+    const changedFields = (['name', 'mobile', 'email', 'address', 'gender', 'photoUrl'] as const).filter(
+      (k) => patch[k] !== undefined && patch[k] !== existing[k]
+    );
+    const resolvedSchoolId =
+      updatedParent.schoolId ||
+      (actorRole === 'school_admin' ? schoolAdminOwnSchool?.id : undefined) ||
+      firstChild?.schoolId;
+    const finalParent: ParentAccountRecord = resolvedSchoolId
+      ? { ...updatedParent, schoolId: resolvedSchoolId }
+      : updatedParent;
+
+    setRegisteredParents((prev) => prev.map((p) => (p.id === parentId ? finalParent : p)));
+    void persistMutation({
+      collection: 'parents',
+      action: 'upsert',
+      item: finalParent as unknown as Record<string, unknown>,
+      schoolId: resolvedSchoolId || 'global',
+      firestoreSync: () => syncParentToFirestore(finalParent, resolvedSchoolId),
+      successToast: b(
+        `${finalParent.name}-এর অভিভাবক প্রোফাইল সংরক্ষিত হয়েছে।`,
+        `${finalParent.name}'s Parent profile updated.`,
+        lang
+      ),
+      onRollback: () =>
+        setRegisteredParents((prev) => prev.map((p) => (p.id === parentId ? existing : p))),
+    });
+    appendAuditLog({
+      who: actorLabel,
+      role: actorRole,
+      what: 'Parent প্রোফাইল সম্পাদনা (Edit Parent Profile)',
+      targetName: `${finalParent.name} (${finalParent.uniqueIdCode})`,
+      schoolId: resolvedSchoolId,
+      requestId: `PEDT-${finalParent.id}`,
+      oldValue: existing.name,
+      newValue: changedFields.length > 0 ? changedFields.join(', ') : 'Profile Updated',
     });
   };
 
@@ -5181,9 +5391,11 @@ export default function App() {
       const mappedParentStatus: ParentAccountRecord['verificationStatus'] =
         status === 'verified' || status === 'approved'
           ? 'verified'
-          : status === 'suspended' || status === 'rejected'
-            ? 'suspended'
-            : 'pending';
+          : status === 'rejected'
+            ? 'rejected'
+            : status === 'suspended'
+              ? 'suspended'
+              : 'pending';
       handleUpdateParentStatus(targetParentId, mappedParentStatus, reason);
       return;
     }
@@ -8028,6 +8240,26 @@ export default function App() {
       requestId: `TVISIT-${teacher.teacherCode}`,
       oldValue: 'Admin Directory',
       newValue: 'Teacher Dashboard Viewed',
+    });
+  };
+
+  const handleVisitParentDashboard = (
+    parent: ParentAccountRecord,
+    actorRole: 'central_admin' | 'school_admin' = 'central_admin'
+  ) => {
+    const firstChild = students.find((s) => parent.linkedChildIds.includes(s.id));
+    appendAuditLog({
+      who:
+        actorRole === 'school_admin'
+          ? `${schoolAdminOwnSchool?.headTeacher || 'School Admin'} (${schoolAdminOwnSchool?.code || 'School'} Admin)`
+          : `${CENTRAL_ADMIN_CREDENTIALS.displayNameBn} (Central Admin)`,
+      role: actorRole,
+      what: 'অভিভাবক (Parent) আইডি ও ড্যাশবোর্ড ভিজিট (Admin Visit Mode)',
+      targetName: `${parent.name} (${parent.uniqueIdCode})`,
+      schoolId: parent.schoolId ?? firstChild?.schoolId ?? schoolAdminOwnSchool?.id,
+      requestId: `PVISIT-${parent.uniqueIdCode}`,
+      oldValue: 'Parent Directory',
+      newValue: 'Parent Dashboard Viewed',
     });
   };
 
@@ -11258,7 +11490,7 @@ export default function App() {
         displayName: activeCentralAdmin?.name ?? CENTRAL_ADMIN_CREDENTIALS.displayNameBn,
         username: activeCentralAdmin?.username ?? 'main-owner',
         uniqueIdCode: activeCentralAdmin?.uniqueIdCode ?? 'CA-001',
-        gender: activeCentralAdmin?.gender ?? 'Male',
+        gender: activeCentralAdmin?.gender ?? 'Other',
         email: activeCentralAdmin?.email ?? CENTRAL_ADMIN_CREDENTIALS.email,
         mobile: activeCentralAdmin?.mobile ?? systemSettings.accountRecoveryPhone,
         photoUrl: activeCentralAdmin?.photoUrl,
@@ -11275,7 +11507,7 @@ export default function App() {
         displayName: schoolAdminOwnSchool.headTeacher,
         username: schoolAdminOwnSchool.adminUsername,
         uniqueIdCode: schoolAdminOwnSchool.uniqueIdCode ?? schoolAdminOwnSchool.code,
-        gender: 'Male',
+        gender: schoolAdminOwnSchool.headTeacherGender ?? 'Other',
         email: schoolAdminOwnSchool.email,
         mobile: schoolAdminOwnSchool.mobile,
         photoUrl: schoolAdminOwnSchool.headTeacherPhotoUrl,
@@ -11292,7 +11524,12 @@ export default function App() {
         displayName: activeTeacherRecord.nameBn,
         username: activeTeacherRecord.username ?? activeTeacherRecord.teacherCode.toLowerCase(),
         uniqueIdCode: activeTeacherRecord.uniqueIdCode ?? activeTeacherRecord.teacherCode,
-        gender: activeTeacherRecord.gender === 'Female' ? 'Female' : 'Male',
+        gender:
+          activeTeacherRecord.gender === 'Female' ||
+          activeTeacherRecord.gender === 'Male' ||
+          activeTeacherRecord.gender === 'Other'
+            ? activeTeacherRecord.gender
+            : 'Other',
         email: activeTeacherRecord.email ?? '',
         mobile: activeTeacherRecord.mobile,
         photoUrl: activeTeacherRecord.photoUrl,
@@ -11323,7 +11560,7 @@ export default function App() {
       displayName: guardianProfile.displayName || 'Parent',
       username: 'parent-user',
       uniqueIdCode: 'PAR-001',
-      gender: 'Male',
+      gender: 'Other',
       email: guardianProfile.email || '',
       mobile: guardianProfile.phone || '',
       photoUrl: guardianPhotoUrl,
@@ -11382,6 +11619,7 @@ export default function App() {
         const updatedSch: SchoolRecord = {
           ...existingSch,
           headTeacher: updated.displayName,
+          headTeacherGender: updated.gender,
           adminUsername: updated.username,
           uniqueIdCode: updated.uniqueIdCode,
           email: updated.email,
@@ -11752,7 +11990,9 @@ export default function App() {
                 onOpenContactAdmin={() => setContactAdminModalOpen(true)}
                 onOpenAppDownloadAndShare={() => setAppDownloadShareModalOpen(true)}
                 centralAdminPhotoUrl={activeCentralAdmin?.photoUrl}
+                centralAdminGender={activeCentralAdmin?.gender}
                 guardianPhotoUrl={activeParentRecord?.photoUrl ?? guardianPhotoUrl}
+                guardianGender={activeParentRecord?.gender}
                 centralAdminName={activeCentralAdmin?.name}
                 guardianName={activeParentRecord?.name || guardianProfile.displayName || 'Parent'}
                 onOpenPhotoEditor={() => openProfilePhotoEditorForRole(protectedRole)}
@@ -11863,7 +12103,15 @@ export default function App() {
               onAssignSchoolCodes={handleAssignSchoolCodes}
               onRegisterTeacher={handleRegisterTeacher}
               registeredParents={registeredParents}
-              onUpdateParentStatus={handleUpdateParentStatus}
+              onUpdateParentStatus={(pid, st, reason) =>
+                handleUpdateParentStatus(pid, st, reason, 'central_admin')
+              }
+              onEditParent={(pid, patch) => handleEditParentInfo(pid, patch, 'central_admin')}
+              onVisitParentDashboard={(par) => handleVisitParentDashboard(par, 'central_admin')}
+              fees={fees}
+              attendanceHistory={attendanceHistory}
+              leaveRequests={leaveRequests}
+              messages={messages}
               onEditTeacherInfo={handleEditTeacherInfo}
               onTeacherWorkflowAction={handleTeacherWorkflowAction}
               onUpdateTeacherStatus={(teacherId, status, reason) =>
@@ -12132,6 +12380,14 @@ export default function App() {
               onDeleteTeacher={(teacherId, reason) =>
                 handleDeleteTeacher(teacherId, reason, 'school_admin')
               }
+              registeredParents={registeredParents}
+              onUpdateParentStatus={(pid, st, reason) =>
+                handleUpdateParentStatus(pid, st, reason, 'school_admin')
+              }
+              onEditParent={(pid, patch) => handleEditParentInfo(pid, patch, 'school_admin')}
+              onVisitParentDashboard={(par) => handleVisitParentDashboard(par, 'school_admin')}
+              leaveRequests={leaveRequests}
+              messages={messages}
               onRequestReactivation={handleRequestReactivation}
               onVerifyStudent={(id, note) => handleVerifyStudent(id, note, 'verified')}
               onReissueStudentId={(id) => {
@@ -12265,6 +12521,7 @@ export default function App() {
               notifications={notifications}
               routineSlots={teacherRoutineSlots}
               students={teacherScopedStudents}
+              registeredParents={registeredParents}
               kioskScans={kioskScans}
               exams={teacherExams}
               assignments={assignments}
@@ -12455,7 +12712,11 @@ export default function App() {
               officialDocuments={officialDocuments}
               documentTemplates={documentTemplates}
               teachers={teachers}
-              guardianPhotoUrl={activeParentRecord?.photoUrl ?? guardianPhotoUrl ?? DEFAULT_PROFILE_AVATARS.guardian}
+              guardianPhotoUrl={resolveGenderAwareAvatar({
+                photoUrl: activeParentRecord?.photoUrl ?? guardianPhotoUrl,
+                gender: activeParentRecord?.gender,
+                role: 'guardian',
+              })}
               onOpenPhotoEditor={() => openProfilePhotoEditorForRole('guardian')}
               onOpenUserProfileManager={() => setUserProfileModalOpen(true)}
               rtdbSyncTick={rtdbSyncTick}
@@ -13078,7 +13339,7 @@ export default function App() {
         lang={lang}
         schools={schools}
         teachers={teachers}
-        admins={adminAccounts}
+        admins={authenticatedSession?.role === 'central_admin' ? adminAccounts : []}
         students={students}
         existingParents={registeredParents}
         onRegistered={async (parent, updatedStudents, _autoLogin, rawPassword): Promise<PortalRegistrationOutcome> => {
@@ -13282,7 +13543,7 @@ export default function App() {
           lang={lang}
           currentRole={protectedRole ?? role}
           currentProfile={currentUserProfileRecord}
-          admins={adminAccounts}
+          admins={authenticatedSession?.role === 'central_admin' ? adminAccounts : []}
           schools={schools}
           teachers={teachers}
           parents={registeredParents}

@@ -94,10 +94,10 @@ export const RECOMMENDED_SCHOOL_COVERS: RecommendedCoverPreset[] = [
 
 export const DEFAULT_PROFILE_AVATARS = {
   central_admin: AVATARS.centralAdmin,
-  school_admin: AVATARS.headTeacher,
-  teacher: AVATARS.headTeacher,
+  school_admin: AVATARS.neutralUser,
+  teacher: AVATARS.neutralUser,
   student: AVATARS.studentRahim,
-  guardian: AVATARS.headTeacher,
+  guardian: AVATARS.neutralUser,
 } as const;
 
 export const CENTRAL_ADMIN_CREDENTIALS = {

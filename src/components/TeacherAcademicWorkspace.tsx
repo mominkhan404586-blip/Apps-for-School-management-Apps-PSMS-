@@ -48,6 +48,7 @@ import type {
   NotificationPreferences,
   OfficialDocumentRecord,
   OfficialDocumentTemplate,
+  ParentAccountRecord,
   PromotionReleaseHistoryEntry,
   RoutineSlot,
   SchoolDailyOperationsState,
@@ -97,6 +98,7 @@ import { OfficialDocumentSystem } from './OfficialDocumentSystem';
 import { ExamRoutineSystem } from './ExamRoutineSystem';
 import { SchoolCoverBanner } from './SchoolCoverBanner';
 import { useSyncEffect } from '../hooks/useSyncEffect';
+import { computeParentSectorSummary, findParentForStudent } from '../utils/parentLifecycle';
 import { SchoolOperationsLeavePanel } from './SchoolOperationsLeavePanel';
 import { SchoolClassSubjectWorkspace } from './SchoolClassSubjectWorkspace';
 import { ClassPromotionReleasePanel } from './ClassPromotionReleasePanel';
@@ -273,6 +275,7 @@ interface TeacherAcademicWorkspaceProps {
     student?: StudentRecord;
     parentNotified?: boolean;
   };
+  registeredParents?: ParentAccountRecord[];
 }
 
 export const TeacherAcademicWorkspace: React.FC<TeacherAcademicWorkspaceProps> = ({
@@ -367,6 +370,7 @@ export const TeacherAcademicWorkspace: React.FC<TeacherAcademicWorkspaceProps> =
   promotionHistory = [],
   onCommitPromotionOrRelease,
   onRecordEntryExitScan,
+  registeredParents = [],
 }) => {
   const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), []);
   const [subReason, setSubReason] = useState('Teacher Absent');
@@ -716,24 +720,51 @@ export const TeacherAcademicWorkspace: React.FC<TeacherAcademicWorkspaceProps> =
                 <th className="py-2.5 px-4 font-semibold">Student ID</th>
                 <th className="py-2.5 px-3 font-semibold">{b('নাম', 'Name', lang)}</th>
                 <th className="py-2.5 px-3 font-semibold">{b('শ্রেণি / রোল', 'Class / Roll', lang)}</th>
+                <th className="py-2.5 px-3 font-semibold">{b('অভিভাবক সেক্টর', 'Parent Sector', lang)}</th>
                 <th className="py-2.5 px-3 font-semibold">{b('উপস্থিতি', 'Attendance', lang)}</th>
                 <th className="py-2.5 px-4 font-semibold">{b('অবস্থা', 'Status', lang)}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {students.map((st) => (
-                <tr key={st.id}>
-                  <td className="py-2.5 px-4 font-mono font-semibold text-blue-700 dark:text-blue-400">
-                    {st.permanentId}
-                  </td>
-                  <td className="py-2.5 px-3 font-semibold text-slate-900 dark:text-white">
-                    {b(st.nameBn, st.nameEn, lang)}
-                  </td>
-                  <td className="py-2.5 px-3">{st.className} ({st.section}) · Roll {st.roll}</td>
-                  <td className="py-2.5 px-3 tabular-nums">{st.attendancePct}%</td>
-                  <td className="py-2.5 px-4 font-semibold">{st.status}</td>
-                </tr>
-              ))}
+              {students.map((st) => {
+                const linkedParent = findParentForStudent(st, registeredParents);
+                const parentSector = linkedParent
+                  ? computeParentSectorSummary(linkedParent, students, schools, scopedSchoolId)
+                  : null;
+                return (
+                  <tr key={st.id}>
+                    <td className="py-2.5 px-4 font-mono font-semibold text-blue-700 dark:text-blue-400">
+                      {st.permanentId}
+                    </td>
+                    <td className="py-2.5 px-3 font-semibold text-slate-900 dark:text-white">
+                      {b(st.nameBn, st.nameEn, lang)}
+                    </td>
+                    <td className="py-2.5 px-3">{st.className} ({st.section}) · Roll {st.roll}</td>
+                    <td className="py-2.5 px-3">
+                      {linkedParent && parentSector ? (
+                        <div className="space-y-0.5">
+                          <div className="font-semibold text-slate-900 dark:text-white">
+                            {linkedParent.name}
+                          </div>
+                          <div className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 text-[10px] font-bold">
+                            {b(
+                              `মোট ${parentSector.totalChildrenCount} সন্তান`,
+                              `${parentSector.totalChildrenCount} ${
+                                parentSector.totalChildrenCount === 1 ? 'Child' : 'Children'
+                              }`,
+                              lang
+                            )}
+                          </div>
+                        </div>
+                      ) : (
+                        <span className="text-slate-400">{st.guardianMobile || '—'}</span>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-3 tabular-nums">{st.attendancePct}%</td>
+                    <td className="py-2.5 px-4 font-semibold">{st.status}</td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>

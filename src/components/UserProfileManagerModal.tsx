@@ -15,6 +15,7 @@ import {
   applyUserProfileUpdate,
   checkUsernameAndUniqueIdUniqueness,
   getSuggestedAvatarsByGender,
+  resolveGenderAwareAvatar,
   verifyUserProfile,
 } from '../utils/userAccountProfileEngine';
 
@@ -50,7 +51,7 @@ export const UserProfileManagerModal: React.FC<UserProfileManagerModalProps> = (
   const [displayName, setDisplayName] = useState(currentProfile.displayName);
   const [username, setUsername] = useState(currentProfile.username);
   const [uniqueIdCode, setUniqueIdCode] = useState(currentProfile.uniqueIdCode);
-  const [gender, setGender] = useState<'Male' | 'Female'>(currentProfile.gender);
+  const [gender, setGender] = useState<'Male' | 'Female' | 'Other'>(currentProfile.gender);
   const [email, setEmail] = useState(currentProfile.email);
   const [mobile, setMobile] = useState(currentProfile.mobile);
   const [photoUrl, setPhotoUrl] = useState(currentProfile.photoUrl ?? '');
@@ -215,7 +216,7 @@ export const UserProfileManagerModal: React.FC<UserProfileManagerModalProps> = (
 
           <div className="grid grid-cols-1 md:grid-cols-[auto_1fr] gap-4 items-center p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800">
             <img
-              src={photoUrl || genderPresets[0]?.dataUrl}
+              src={resolveGenderAwareAvatar({ photoUrl: photoUrl || undefined, gender, role: currentRole })}
               alt={displayName}
               className="w-16 h-16 rounded-full object-cover border border-slate-300 dark:border-slate-700 mx-auto"
             />
@@ -273,11 +274,12 @@ export const UserProfileManagerModal: React.FC<UserProfileManagerModalProps> = (
               </label>
               <select
                 value={gender}
-                onChange={(e) => setGender(e.target.value as 'Male' | 'Female')}
+                onChange={(e) => setGender(e.target.value as 'Male' | 'Female' | 'Other')}
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
               >
                 <option value="Male">{b('পুরুষ (Male)', 'Male', lang)}</option>
                 <option value="Female">{b('নারী (Female)', 'Female', lang)}</option>
+                <option value="Other">{b('অন্যান্য / নিরপেক্ষ (Other)', 'Other / Unspecified', lang)}</option>
               </select>
             </div>
 

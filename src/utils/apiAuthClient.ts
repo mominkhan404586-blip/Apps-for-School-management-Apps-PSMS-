@@ -62,8 +62,10 @@ export async function authorizedApiFetch(
   apiPath: string,
   init: RequestInit = {}
 ): Promise<Response> {
+  const resolvedUrl = resolveApiUrl(apiPath);
   const headers = new Headers(init.headers ?? {});
-  if (!headers.has('Authorization')) {
+  const hasExplicitAuth = headers.has('Authorization');
+  if (!hasExplicitAuth) {
     const firebaseToken =
       auth.currentUser && auth.currentUser.emailVerified
         ? await getFirebaseIdToken(false).catch(() => null)
@@ -73,8 +75,20 @@ export async function authorizedApiFetch(
       headers.set('Authorization', `Bearer ${token}`);
     }
   }
-  return fetch(resolveApiUrl(apiPath), {
+  const firstResp = await fetch(resolvedUrl, {
     ...init,
     headers,
   });
+  if (firstResp.status === 401 && !hasExplicitAuth && auth.currentUser) {
+    const refreshedToken = await getFirebaseIdToken(true).catch(() => null);
+    if (refreshedToken) {
+      const retryHeaders = new Headers(init.headers ?? {});
+      retryHeaders.set('Authorization', `Bearer ${refreshedToken}`);
+      return fetch(resolvedUrl, {
+        ...init,
+        headers: retryHeaders,
+      });
+    }
+  }
+  return firstResp;
 }

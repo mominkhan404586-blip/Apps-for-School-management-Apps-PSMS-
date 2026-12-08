@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Award,
   BookOpen,
@@ -34,6 +34,9 @@ import {
   Trash2,
   ArrowRightLeft,
   MessageSquare,
+  Edit3,
+  Eye,
+  PowerOff,
 } from 'lucide-react';
 import type {
   AcademicCalendarEvent,
@@ -57,6 +60,7 @@ import type {
   HolidayPlanRecord,
   KioskScanEvent,
   Language,
+  LeaveRequestItem,
   LessonPlanItem,
   MasterRoutineRecord,
   MasterSubjectFrameworkItem,
@@ -67,7 +71,9 @@ import type {
   NotificationPreferences,
   OfficialDocumentRecord,
   OfficialDocumentTemplate,
+  ParentAccountRecord,
   PermissionKey,
+  ProfileVerificationStatus,
   PromotionReleaseHistoryEntry,
   QuestionBankItem,
   ResultAuditEntry,
@@ -86,6 +92,7 @@ import type {
   SubstitutePermissionRecord,
   SubstituteReason,
   TeacherLeaveRecord,
+  TeacherMessageItem,
   TeacherRecord,
   TeacherSchoolAssignment,
   TeacherSchoolPermissions,
@@ -150,6 +157,20 @@ import { AttendanceAndFeesExportBar } from './AttendanceAndFeesExportBar';
 import { FeeAnalyticsDashboard } from './FeeAnalyticsDashboard';
 import { BulkSmsModal } from './BulkSmsModal';
 import type { BulkSmsAudienceFilter } from '../utils/bulkSmsEngine';
+import { ParentEditModal, ParentProfileView, type ParentProfileSubTab } from './ParentProfileView';
+import {
+  computeParentDirectoryMetrics,
+  computeParentSectorSummary,
+  filterParentsForActor,
+  isParentActiveStatus,
+  isParentInactiveStatus,
+  isParentPendingStatus,
+  isParentRejectedStatus,
+  isParentSuspendedStatus,
+  type ParentProfileEditPatch,
+  type ParentStatusFilter,
+} from '../utils/parentLifecycle';
+import { resolveGenderAwareAvatar } from '../utils/userAccountProfileEngine';
 
 interface SchoolAdminViewsProps {
   activeTab: string;
@@ -196,6 +217,16 @@ interface SchoolAdminViewsProps {
   onUpdateTeacherStatus?: (teacherId: string, status: TeacherStatus, reason: string) => void;
   onTransferTeacher?: (teacherId: string, targetSchoolId: string, reason: string) => void;
   onDeleteTeacher?: (teacherId: string, reason: string) => void;
+  registeredParents?: ParentAccountRecord[];
+  onUpdateParentStatus?: (
+    parentId: string,
+    status: ProfileVerificationStatus,
+    reason: string
+  ) => void;
+  onEditParent?: (parentId: string, patch: ParentProfileEditPatch) => void;
+  onVisitParentDashboard?: (parent: ParentAccountRecord) => void;
+  leaveRequests?: LeaveRequestItem[];
+  messages?: TeacherMessageItem[];
   onRequestReactivation: (schoolId: string, note: string) => void;
   hasPermission?: (key: PermissionKey) => boolean;
   onVerifyStudent?: (studentId: string, note: string) => void;
@@ -425,6 +456,12 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
   onUpdateTeacherStatus,
   onTransferTeacher,
   onDeleteTeacher,
+  registeredParents = [],
+  onUpdateParentStatus,
+  onEditParent,
+  onVisitParentDashboard,
+  leaveRequests = [],
+  messages = [],
   onRequestReactivation,
   hasPermission,
   onVerifyStudent,
@@ -558,6 +595,31 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
     reason: string;
     error?: string;
   } | null>(null);
+  const [visitingParentId, setVisitingParentId] = useState<string | null>(null);
+  const [parentProfileInitialTab, setParentProfileInitialTab] = useState<ParentProfileSubTab>('overview');
+  const [parentSearch, setParentSearch] = useState('');
+  const [parentStatusFilter, setParentStatusFilter] = useState<ParentStatusFilter>('ALL');
+  const [parentPage, setParentPage] = useState(1);
+  const [editingParentId, setEditingParentId] = useState<string | null>(null);
+
+  const openParentProfile = (parentId: string, subTab: ParentProfileSubTab = 'overview') => {
+    const targetParent = registeredParents.find((p) => p.id === parentId);
+    if (targetParent) {
+      onVisitParentDashboard?.(targetParent);
+    }
+    setParentProfileInitialTab(subTab);
+    setVisitingParentId(parentId);
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  };
+
+  useEffect(() => {
+    setVisitingParentId(null);
+    setEditingParentId(null);
+  }, [activeTab]);
+
+  useEffect(() => {
+    setParentPage(1);
+  }, [parentSearch, parentStatusFilter, searchQuery]);
 
   const safeSchoolType = ownSchool?.schoolType ?? 'PRIMARY';
   const safeApprovedClasses = ownSchool?.approvedClasses ?? [];
@@ -632,6 +694,59 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
           </p>
         </div>
       </div>
+    );
+  }
+
+  const schoolScopedParents = filterParentsForActor({
+    parents: registeredParents,
+    students,
+    actorRole: 'school_admin',
+    schoolId: ownSchool.id,
+  });
+
+  const visitingParent = visitingParentId
+    ? schoolScopedParents.find((p) => p.id === visitingParentId) ?? null
+    : null;
+
+  if (visitingParent) {
+    return (
+      <ParentProfileView
+        parent={visitingParent}
+        actorRole="school_admin"
+        scopedSchoolId={ownSchool.id}
+        initialSubTab={parentProfileInitialTab}
+        lang={lang}
+        schools={allSchools}
+        students={students}
+        teachers={teachers}
+        routineSlots={routineSlots}
+        masterRoutines={masterRoutines}
+        exams={exams}
+        assignments={assignments}
+        fees={fees}
+        notices={notices}
+        notifications={notifications}
+        notificationPreferences={notificationPreferences}
+        attendanceHistory={attendanceHistory}
+        leaveRequests={leaveRequests}
+        messages={messages}
+        auditLogs={auditLogs}
+        dailyOps={dailyOps}
+        holidayPlans={holidays}
+        classworks={classworks}
+        curriculumUnits={curriculumUnits}
+        studyMaterials={studyMaterials}
+        gradingRules={gradingRules}
+        dailyLessons={dailyLessons}
+        examRoutines={examRoutines}
+        officialDocuments={officialDocuments}
+        documentTemplates={documentTemplates}
+        onBack={() => setVisitingParentId(null)}
+        onOpenConfirm={onOpenConfirm}
+        onUpdateParentStatus={(pid, st, reason) => onUpdateParentStatus?.(pid, st, reason)}
+        onEditParent={onEditParent}
+        onInspectStudent={onInspectStudent}
+      />
     );
   }
 
@@ -1514,7 +1629,451 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
         exams={exams}
         gradingRules={gradingRules}
         attendanceHistory={attendanceHistory}
+        registeredParents={registeredParents}
+        onVisitParent={(parent) => openParentProfile(parent.id, 'overview')}
       />
+    );
+  }
+
+  // Parents Directory, Sector Child Count, Lifecycle & ID Visit (School-Isolated)
+  if (activeTab === 'parents') {
+    const effectiveParentSearch = parentSearch.trim() ? parentSearch : searchQuery;
+    const filteredSchoolParents = filterParentsForActor({
+      parents: registeredParents,
+      students,
+      actorRole: 'school_admin',
+      schoolId: ownSchool.id,
+      search: effectiveParentSearch,
+      statusFilter: parentStatusFilter,
+    });
+    const metrics = computeParentDirectoryMetrics(
+      registeredParents,
+      students,
+      'school_admin',
+      ownSchool.id
+    );
+    const pageSize = 10;
+    const totalPages = Math.max(1, Math.ceil(filteredSchoolParents.length / pageSize));
+    const currentPage = Math.min(parentPage, totalPages);
+    const pagedParents = filteredSchoolParents.slice(
+      (currentPage - 1) * pageSize,
+      currentPage * pageSize
+    );
+    const editingParent = editingParentId
+      ? schoolScopedParents.find((p) => p.id === editingParentId) ?? null
+      : null;
+
+    const kpiCards: Array<{
+      id: string;
+      filter?: ParentStatusFilter;
+      labelBn: string;
+      labelEn: string;
+      count: number;
+      tone: string;
+    }> = [
+      {
+        id: 'ALL',
+        filter: 'ALL',
+        labelBn: 'বিদ্যালয়ের মোট অভিভাবক',
+        labelEn: 'Total Parents',
+        count: metrics.totalParents,
+        tone: 'text-slate-900 dark:text-white',
+      },
+      {
+        id: 'active',
+        filter: 'active',
+        labelBn: 'সক্রিয় (Active)',
+        labelEn: 'Active',
+        count: metrics.activeParents,
+        tone: 'text-emerald-700 dark:text-emerald-400',
+      },
+      {
+        id: 'inactive',
+        filter: 'inactive',
+        labelBn: 'নিষ্ক্রিয় (Inactive)',
+        labelEn: 'Inactive',
+        count: metrics.inactiveParents,
+        tone: 'text-red-700 dark:text-red-400',
+      },
+      {
+        id: 'suspended',
+        filter: 'suspended',
+        labelBn: 'স্থগিত (Suspended)',
+        labelEn: 'Suspended',
+        count: metrics.suspendedParents,
+        tone: 'text-orange-700 dark:text-orange-400',
+      },
+      {
+        id: 'pending',
+        filter: 'pending',
+        labelBn: 'অপেক্ষমাণ অনুমোদন',
+        labelEn: 'Pending Approvals',
+        count: metrics.pendingParents,
+        tone: 'text-amber-700 dark:text-amber-400',
+      },
+      {
+        id: 'children_linked',
+        labelBn: 'মোট যুক্ত সন্তান',
+        labelEn: 'Total Children Linked',
+        count: metrics.totalChildrenLinked,
+        tone: 'text-indigo-700 dark:text-indigo-400',
+      },
+    ];
+
+    const filterChips: Array<{ id: ParentStatusFilter; labelBn: string; labelEn: string }> = [
+      { id: 'ALL', labelBn: 'সকল', labelEn: 'All' },
+      { id: 'active', labelBn: 'সক্রিয়', labelEn: 'Active' },
+      { id: 'inactive', labelBn: 'নিষ্ক্রিয়', labelEn: 'Inactive' },
+      { id: 'suspended', labelBn: 'স্থগিত', labelEn: 'Suspended' },
+      { id: 'pending', labelBn: 'অপেক্ষমাণ', labelEn: 'Pending' },
+      { id: 'rejected', labelBn: 'প্রত্যাখ্যাত', labelEn: 'Rejected' },
+    ];
+
+    const statusBadgeClass = (st: ProfileVerificationStatus) => {
+      if (isParentActiveStatus(st)) {
+        return 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800';
+      }
+      if (isParentPendingStatus(st)) {
+        return 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-400 border-amber-200 dark:border-amber-800';
+      }
+      if (isParentSuspendedStatus(st)) {
+        return 'bg-orange-50 dark:bg-orange-950/40 text-orange-700 dark:text-orange-400 border-orange-200 dark:border-orange-800';
+      }
+      if (isParentInactiveStatus(st) || isParentRejectedStatus(st)) {
+        return 'bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-400 border-red-200 dark:border-red-800';
+      }
+      return 'bg-slate-100 text-slate-700 border-slate-200';
+    };
+
+    return (
+      <div className="space-y-5" data-testid="school-parents-directory">
+        {onEditParent && (
+          <ParentEditModal
+            parent={editingParent}
+            lang={lang}
+            onClose={() => setEditingParentId(null)}
+            onSave={onEditParent}
+          />
+        )}
+
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h1 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <Users className="w-5 h-5 text-blue-700" />
+              {b(
+                `${ownSchool.nameBn} — অভিভাবক (Parent) ও পোর্টাল ভিজিট`,
+                `${ownSchool.nameEn} — Parents & Portal Visit`,
+                lang
+              )}
+            </h1>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              {b(
+                'শুধুমাত্র আপনার বিদ্যালয়ের অভিভাবকের তথ্য সম্পাদনা, পোর্টাল ভিজিট ও Approve / Reject / Activate / Suspend পরিচালনা করুন।',
+                'Manage Parents strictly belonging to your school: edit profiles, visit portals, and control account lifecycle.',
+                lang
+              )}
+            </p>
+          </div>
+          <div className="relative min-w-[260px]">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              data-testid="school-parent-search"
+              value={parentSearch}
+              onChange={(e) => setParentSearch(e.target.value)}
+              placeholder={b('নাম, মোবাইল, ঠিকানা, আইডি বা সন্তান খুঁজুন...', 'Search name, mobile, address, ID, or child...', lang)}
+              className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-white"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3" data-testid="school-parent-kpis">
+          {kpiCards.map((card) => {
+            const clickable = Boolean(card.filter);
+            const active = clickable && parentStatusFilter === card.filter;
+            return (
+              <button
+                key={card.id}
+                type="button"
+                disabled={!clickable}
+                onClick={() => card.filter && setParentStatusFilter(card.filter)}
+                className={`p-3.5 rounded-xl border text-left transition ${
+                  clickable ? 'cursor-pointer' : 'cursor-default'
+                } ${
+                  active
+                    ? 'border-blue-600 bg-blue-50/70 dark:bg-blue-950/30 ring-1 ring-blue-600'
+                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300'
+                }`}
+              >
+                <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                  {b(card.labelBn, card.labelEn, lang)}
+                </div>
+                <div className={`text-xl font-bold mt-1 tabular-nums ${card.tone}`}>{card.count}</div>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5" data-testid="school-parent-filters">
+          {filterChips.map((chip) => (
+            <button
+              key={chip.id}
+              type="button"
+              onClick={() => setParentStatusFilter(chip.id)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition cursor-pointer ${
+                parentStatusFilter === chip.id
+                  ? 'bg-blue-700 text-white border-blue-700'
+                  : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-50'
+              }`}
+            >
+              {b(chip.labelBn, chip.labelEn, lang)}
+            </button>
+          ))}
+        </div>
+
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl divide-y divide-slate-100 dark:divide-slate-800">
+          {pagedParents.length === 0 ? (
+            <div className="p-8 text-center text-xs text-slate-500">
+              {b(
+                'আপনার বিদ্যালয়ের অধীনে এই ফিল্টার অনুযায়ী কোনো অভিভাবক পাওয়া যায়নি।',
+                'No school-scoped parents match this filter.',
+                lang
+              )}
+            </div>
+          ) : (
+            pagedParents.map((par) => {
+              const sector = computeParentSectorSummary(par, students, allSchools, ownSchool.id);
+              const inSchoolNames = sector.linkedChildren
+                .filter((c) => c.isInActorSchool)
+                .map((c) => `${b(c.student.nameBn, c.student.nameEn, lang)} (${c.student.className})`)
+                .join(', ');
+              const isActive = isParentActiveStatus(par.verificationStatus);
+              const isPending = isParentPendingStatus(par.verificationStatus);
+              const isSuspended = isParentSuspendedStatus(par.verificationStatus);
+              const isInactive = isParentInactiveStatus(par.verificationStatus);
+              const isRejected = isParentRejectedStatus(par.verificationStatus);
+              const rowAvatar = resolveGenderAwareAvatar({
+                photoUrl: par.photoUrl,
+                gender: par.gender,
+                role: 'guardian',
+              });
+              return (
+                <div
+                  key={par.id}
+                  className="p-4 flex flex-wrap items-center justify-between gap-4 text-xs"
+                  data-testid={`school-parent-row-${par.id}`}
+                >
+                  <div className="flex items-start gap-3 min-w-0 flex-1">
+                    <img
+                      src={rowAvatar}
+                      alt={par.name}
+                      referrerPolicy="no-referrer"
+                      className="w-10 h-10 rounded-full object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                    />
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-bold text-sm text-slate-900 dark:text-white">{par.name}</span>
+                        <span className="font-mono text-[11px] text-blue-700 dark:text-blue-400 font-semibold">
+                          {par.uniqueIdCode}
+                        </span>
+                        <span className="text-slate-500">@{par.username}</span>
+                        <span className={`px-2 py-0.5 rounded-full border text-[11px] font-bold ${statusBadgeClass(par.verificationStatus)}`}>
+                          {par.verificationStatus}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 text-[11px] font-bold">
+                          {b(
+                            `বিদ্যালয়ে সন্তান: ${sector.inScopeChildrenCount} জন`,
+                            `In School: ${sector.inScopeChildrenCount} ${sector.inScopeChildrenCount === 1 ? 'Child' : 'Children'}`,
+                            lang
+                          )}
+                        </span>
+                      </div>
+                      <div className="text-slate-500 dark:text-slate-400">
+                        {par.mobile}
+                        {par.email ? ` · ${par.email}` : ''}
+                        {par.address ? ` · ${par.address}` : ''}
+                        {inSchoolNames && <span> · {inSchoolNames}</span>}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {onEditParent && (
+                      <button
+                        type="button"
+                        onClick={() => setEditingParentId(par.id)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold hover:bg-slate-50 cursor-pointer"
+                        data-testid={`school-parent-edit-${par.id}`}
+                      >
+                        <Edit3 className="w-3 h-3" />
+                        {b('সম্পাদনা', 'Edit', lang)}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => openParentProfile(par.id, 'overview')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 font-semibold hover:bg-blue-100 cursor-pointer"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      {b('ভিজিট আইডি', 'Visit ID', lang)}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openParentProfile(par.id, 'dashboard_visit')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold cursor-pointer"
+                    >
+                      {b('ড্যাশবোর্ড ভিজিট', 'Visit Portal', lang)}
+                    </button>
+
+                    {(isPending || isRejected) && onUpdateParentStatus && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenConfirm({
+                            title: b('অভিভাবক অনুমোদন', 'Approve Parent', lang),
+                            message: b(`${par.name}-এর অ্যাকাউন্ট অনুমোদন ও সক্রিয় করবেন?`, `Approve and activate ${par.name}?`, lang),
+                            confirmLabel: b('Approve করুন', 'Approve', lang),
+                            onConfirm: (reason) => onUpdateParentStatus(par.id, 'verified', reason),
+                          })
+                        }
+                        className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer"
+                      >
+                        {b('অনুমোদন', 'Approve', lang)}
+                      </button>
+                    )}
+
+                    {isPending && onUpdateParentStatus && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenConfirm({
+                            title: b('আবেদন প্রত্যাখ্যান (Reject)', 'Reject Parent', lang),
+                            message: b(`${par.name}-এর আবেদন প্রত্যাখ্যানের কারণ লিখুন:`, `Reason to reject ${par.name}:`, lang),
+                            confirmLabel: b('Reject', 'Reject', lang),
+                            danger: true,
+                            requireReason: true,
+                            onConfirm: (reason) => onUpdateParentStatus(par.id, 'rejected', reason),
+                          })
+                        }
+                        className="px-2.5 py-1.5 rounded-lg border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 font-semibold hover:bg-rose-100 cursor-pointer"
+                      >
+                        {b('Reject', 'Reject', lang)}
+                      </button>
+                    )}
+
+                    {isActive && onUpdateParentStatus && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenConfirm({
+                            title: b('স্থগিত (Suspend)', 'Suspend Parent', lang),
+                            message: b(`${par.name}-এর অ্যাকাউন্ট স্থগিত করার কারণ লিখুন:`, `Reason to suspend ${par.name}:`, lang),
+                            confirmLabel: b('Suspend', 'Suspend', lang),
+                            danger: true,
+                            requireReason: true,
+                            onConfirm: (reason) => onUpdateParentStatus(par.id, 'suspended', reason),
+                          })
+                        }
+                        className="px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold cursor-pointer"
+                      >
+                        {b('Suspend', 'Suspend', lang)}
+                      </button>
+                    )}
+
+                    {isSuspended && onUpdateParentStatus && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenConfirm({
+                            title: b('স্থগিত প্রত্যাহার (Unsuspend)', 'Unsuspend Parent', lang),
+                            message: b(`${par.name}-এর অ্যাকাউন্ট পুনরায় সচল করবেন?`, `Restore active access for ${par.name}?`, lang),
+                            confirmLabel: b('Unsuspend', 'Unsuspend', lang),
+                            onConfirm: (reason) => onUpdateParentStatus(par.id, 'verified', reason),
+                          })
+                        }
+                        className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer"
+                      >
+                        {b('Unsuspend', 'Unsuspend', lang)}
+                      </button>
+                    )}
+
+                    {!isInactive && !isRejected && onUpdateParentStatus && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenConfirm({
+                            title: b('নিষ্ক্রিয় (Deactivate)', 'Deactivate Parent', lang),
+                            message: b(`${par.name}-এর অ্যাকাউন্ট নিষ্ক্রিয় করার কারণ লিখুন:`, `Reason to deactivate ${par.name}:`, lang),
+                            confirmLabel: b('Deactivate', 'Deactivate', lang),
+                            danger: true,
+                            requireReason: true,
+                            onConfirm: (reason) => onUpdateParentStatus(par.id, 'deactivated', reason),
+                          })
+                        }
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 font-semibold hover:bg-red-100 cursor-pointer"
+                      >
+                        <PowerOff className="w-3 h-3" />
+                        {b('Deactivate', 'Deactivate', lang)}
+                      </button>
+                    )}
+
+                    {isInactive && onUpdateParentStatus && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenConfirm({
+                            title: b('পুনরায় সক্রিয় (Activate)', 'Activate / Reactivate Parent', lang),
+                            message: b(`${par.name}-এর অ্যাকাউন্ট পুনরায় সক্রিয় করবেন?`, `Reactivate ${par.name}?`, lang),
+                            confirmLabel: b('Activate', 'Activate', lang),
+                            onConfirm: (reason) => onUpdateParentStatus(par.id, 'verified', reason),
+                          })
+                        }
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        {b('Activate', 'Activate', lang)}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        {totalPages > 1 && (
+          <div
+            className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3 text-xs"
+            data-testid="school-parent-pagination"
+          >
+            <span className="text-slate-500">
+              {b(
+                `পৃষ্ঠা ${currentPage} / ${totalPages} (মোট ${filteredSchoolParents.length} জন)`,
+                `Page ${currentPage} of ${totalPages} (${filteredSchoolParents.length} total)`,
+                lang
+              )}
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={currentPage <= 1}
+                onClick={() => setParentPage((p) => Math.max(1, p - 1))}
+                className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 font-semibold disabled:opacity-40 cursor-pointer"
+              >
+                {b('পূর্ববর্তী', 'Previous', lang)}
+              </button>
+              <button
+                type="button"
+                disabled={currentPage >= totalPages}
+                onClick={() => setParentPage((p) => Math.min(totalPages, p + 1))}
+                className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 font-semibold disabled:opacity-40 cursor-pointer"
+              >
+                {b('পরবর্তী', 'Next', lang)}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
     );
   }
 

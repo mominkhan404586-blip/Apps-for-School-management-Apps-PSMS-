@@ -38,7 +38,8 @@ import type {
   TeacherRecord,
   Theme,
 } from '../types';
-import { AVATARS, CENTRAL_ADMIN_CREDENTIALS } from '../config/systemDefaults';
+import { CENTRAL_ADMIN_CREDENTIALS } from '../config/systemDefaults';
+import { resolveGenderAwareAvatar } from '../utils/userAccountProfileEngine';
 import { b, tr } from '../i18n/translations';
 import {
   NOTIFICATION_CATEGORY_META,
@@ -80,7 +81,9 @@ interface TopHeaderProps {
   onNavigateFromNotification?: (item: NotificationItem) => void;
   onMarkNotificationRead?: (id: string, read: boolean) => void;
   centralAdminPhotoUrl?: string;
+  centralAdminGender?: 'Male' | 'Female' | 'Other';
   guardianPhotoUrl?: string;
+  guardianGender?: 'Male' | 'Female' | 'Other';
   onOpenPhotoEditor?: () => void;
   isSchoolLoginLocked?: boolean;
   onUnlockSchoolLogin?: () => void;
@@ -128,7 +131,9 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   onNavigateFromNotification,
   onMarkNotificationRead,
   centralAdminPhotoUrl,
+  centralAdminGender,
   guardianPhotoUrl,
+  guardianGender,
   onOpenPhotoEditor,
   isSchoolLoginLocked,
   onUnlockSchoolLogin,
@@ -191,24 +196,40 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
       ? {
           name: centralAdminName?.trim() || b(CENTRAL_ADMIN_CREDENTIALS.displayNameBn, CENTRAL_ADMIN_CREDENTIALS.displayNameEn, lang),
           roleLabel: 'Super Central Admin',
-          avatar: centralAdminPhotoUrl || AVATARS.centralAdmin,
+          avatar: resolveGenderAwareAvatar({
+            photoUrl: centralAdminPhotoUrl,
+            gender: centralAdminGender ?? 'Male',
+            role: 'central_admin',
+          }),
         }
       : role === 'school_admin'
         ? {
             name: activeSchool?.headTeacher || b('বিদ্যালয় অ্যাডমিন', 'School Admin', lang),
             roleLabel: b('প্রধান শিক্ষক / School Admin', 'Head Teacher / School Admin', lang),
-            avatar: activeSchool?.headTeacherPhotoUrl || AVATARS.headTeacher,
+            avatar: resolveGenderAwareAvatar({
+              photoUrl: activeSchool?.headTeacherPhotoUrl,
+              gender: activeSchool?.headTeacherGender,
+              role: 'school_admin',
+            }),
           }
         : role === 'teacher'
           ? {
               name: activeTeacher ? b(activeTeacher.nameBn, activeTeacher.nameEn, lang) : b('শিক্ষক অ্যাকাউন্ট', 'Teacher Account', lang),
               roleLabel: activeTeacher?.designation || b('শিক্ষক (Teacher)', 'Teacher', lang),
-              avatar: activeTeacher?.photoUrl || AVATARS.headTeacher,
+              avatar: resolveGenderAwareAvatar({
+                photoUrl: activeTeacher?.photoUrl,
+                gender: activeTeacher?.gender,
+                role: 'teacher',
+              }),
             }
           : {
               name: guardianName?.trim() || b('অভিভাবক অ্যাকাউন্ট', 'Parent Account', lang),
               roleLabel: b('অভিভাবক (Parent)', 'Parent', lang),
-              avatar: guardianPhotoUrl || AVATARS.headTeacher,
+              avatar: resolveGenderAwareAvatar({
+                photoUrl: guardianPhotoUrl,
+                gender: guardianGender,
+                role: 'guardian',
+              }),
             };
 
   const roleOptions: { id: Role; label: string }[] = [

@@ -7,6 +7,8 @@ import {
   buildFirestoreTeacherPayload,
   clampBoundedText,
   findRecoveryTargetByIdentifier,
+  isAccountLoginBlocked,
+  mapFirestoreParentToRecord,
   mapFirestoreSchoolToRecord,
   mapFirestoreStudentToRecord,
   mapFirestoreTeacherToRecord,
@@ -19,6 +21,8 @@ import {
   shouldBypassLocalBlockForEmailLogin,
 } from './firebaseDataSync';
 import { resolveUnifiedPortalLogin } from './unifiedLoginEngine';
+import { resolveGenderAwareAvatar } from './userAccountProfileEngine';
+import { AVATARS } from '../config/systemDefaults';
 import { INITIAL_SCHOOLS, INITIAL_STUDENTS, INITIAL_TEACHERS } from './testFixtures';
 import type { ApprovalRequest, ParentAccountRecord, SchoolRecord, TeacherRecord } from '../types';
 
@@ -501,9 +505,90 @@ test('resolveUnifiedPortalLogin authenticates School Admin via unique school mob
     students: INITIAL_STUDENTS,
   });
   assert.equal(mobileRes.kind, 'portal_authenticated');
-  if (mobileRes.kind === 'portal_authenticated') {
+    if (mobileRes.kind === 'portal_authenticated') {
     assert.equal(mobileRes.role, 'school_admin');
     assert.equal(mobileRes.schoolId, 'SCH-MOB-99');
   }
 });
+
+test('resolveGenderAwareAvatar selects gender-appropriate defaults without female bias', () => {
+  assert.equal(resolveGenderAwareAvatar({ gender: 'Male', role: 'school_admin' }), AVATARS.maleUser);
+  assert.equal(resolveGenderAwareAvatar({ gender: 'Female', role: 'teacher' }), AVATARS.headTeacher);
+  assert.equal(resolveGenderAwareAvatar({ gender: 'Other', role: 'guardian' }), AVATARS.neutralUser);
+  assert.equal(resolveGenderAwareAvatar({ gender: 'Male', role: 'central_admin' }), AVATARS.centralAdmin);
+  assert.equal(
+    resolveGenderAwareAvatar({ photoUrl: 'https://cdn.example.com/custom.jpg', gender: 'Male', role: 'teacher' }),
+    'https://cdn.example.com/custom.jpg'
+  );
+});
+
+test('isAccountLoginBlocked, mapFirestoreParentToRecord, and reconcileApprovedPortalEntity handle active/inactive/rejected Parent states', () => {
+  assert.equal(isAccountLoginBlocked({ status: 'inactive', isActive: true }).blocked, true);
+  assert.equal(isAccountLoginBlocked({ status: 'rejected', isActive: true }).blocked, true);
+  assert.equal(isAccountLoginBlocked({ status: 'active', isActive: true }).blocked, false);
+
+  const mappedParent = mapFirestoreParentToRecord({
+    parentId: 'PAR-FS-9',
+    name: 'Salma Akter',
+    username: 'salma_parent',
+    uniqueIdCode: 'PAR-2026-9',
+    gender: 'Other',
+    mobile: '01722334455',
+    address: 'Sector 7, Uttara, Dhaka',
+    verificationStatus: 'rejected',
+    rejectionReason: 'Incomplete NID',
+    linkedChildIds: ['stu-1'],
+  });
+  assert.ok(mappedParent);
+  assert.equal(mappedParent.address, 'Sector 7, Uttara, Dhaka');
+  assert.equal(mappedParent.gender, 'Other');
+  assert.equal(mappedParent.rejectionReason, 'Incomplete NID');
+
+  const inactiveBlocked = reconcileApprovedPortalEntity({
+    uid: 'uid-par-inactive',
+    email: 'inactive.parent@gmail.com',
+    existingUserProfile: null,
+    parents: [
+      {
+        parentId: 'PAR-INACT',
+        name: 'Inactive Parent',
+        email: 'inactive.parent@gmail.com',
+        verificationStatus: 'inactive',
+      },
+    ],
+  });
+  assert.equal(inactiveBlocked.blocked, true);
+
+  const rejectedBlocked = reconcileApprovedPortalEntity({
+    uid: 'uid-par-rejected',
+    email: 'rejected.parent@gmail.com',
+    existingUserProfile: null,
+    parents: [
+      {
+        parentId: 'PAR-REJ',
+        name: 'Rejected Parent',
+        email: 'rejected.parent@gmail.com',
+        verificationStatus: 'rejected',
+      },
+    ],
+  });
+  assert.equal(rejectedBlocked.blocked, true);
+
+  const activeApproved = reconcileApprovedPortalEntity({
+    uid: 'uid-par-active',
+    email: 'active.parent@gmail.com',
+    existingUserProfile: null,
+    parents: [
+      {
+        parentId: 'PAR-ACT',
+        name: 'Active Parent',
+        email: 'active.parent@gmail.com',
+        verificationStatus: 'active',
+      },
+    ],
+  });
+  assert.equal(activeApproved.blocked, false);
+  assert.equal(activeApproved.role, 'guardian');
+});
+
 

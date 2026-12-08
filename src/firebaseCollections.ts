@@ -386,7 +386,7 @@ export async function syncSchoolToFirestore(school: SchoolRecord): Promise<Cloud
       errorMessage: 'Verified Firebase sign-in required.',
     };
   }
-  const payload = buildFirestoreSchoolPayload(school, user.uid);
+  const payload = buildFirestoreSchoolPayload(school, school.ownerUid || 'unclaimed');
   const fsOutcome = await upsertFirestoreDocStrict('schools', payload.schoolId, payload);
 
   let rtdbError: string | undefined;
@@ -420,7 +420,7 @@ export async function syncTeacherToFirestore(teacher: TeacherRecord): Promise<Cl
   if (!user || !user.emailVerified) {
     return { ok: false, errorCode: 'NOT_AUTHENTICATED', errorMessage: 'Verified Firebase sign-in required.' };
   }
-  const payload = buildFirestoreTeacherPayload(teacher, user.uid);
+  const payload = buildFirestoreTeacherPayload(teacher, teacher.ownerUid || 'unclaimed');
   const fsOutcome = await upsertFirestoreDocStrict('teachers', payload.teacherId, payload);
 
   let rtdbError: string | undefined;
@@ -490,7 +490,7 @@ export async function syncParentToFirestore(
   if (!user || !user.emailVerified) {
     return { ok: false, errorCode: 'NOT_AUTHENTICATED', errorMessage: 'Verified Firebase sign-in required.' };
   }
-  const payload = buildFirestoreParentPayload(parent, user.uid, schoolId);
+  const payload = buildFirestoreParentPayload(parent, parent.ownerUid || 'unclaimed', schoolId);
   return upsertFirestoreDocStrict('parents', payload.parentId, payload);
 }
 
@@ -941,6 +941,10 @@ export async function reviewApplicationAndUserInFirestore(input: {
     input.actorRole === 'school_admin' &&
     !isVerifiedBootAdmin() &&
     transition.assignedRole === 'teacher';
+  const isSchoolAdminUpdatingParent =
+    input.actorRole === 'school_admin' &&
+    !isVerifiedBootAdmin() &&
+    transition.assignedRole === 'guardian';
 
   const userDocPatch: Record<string, unknown> = {
     uid: cleanTargetUid,
@@ -950,7 +954,7 @@ export async function reviewApplicationAndUserInFirestore(input: {
     status: transition.nextUserStatus,
     isActive: transition.nextIsActive,
     ...(transition.assignedSchoolId ? { schoolId: transition.assignedSchoolId } : {}),
-    ...(resolvedTeacherId ? { teacherId: resolvedTeacherId } : {}),
+    ...(!isSchoolAdminUpdatingParent && resolvedTeacherId ? { teacherId: resolvedTeacherId } : {}),
     ...(!isSchoolAdminUpdatingTeacher && resolvedParentId ? { parentId: resolvedParentId } : {}),
     createdAt: prevData?.createdAt ?? serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -1045,7 +1049,7 @@ export async function syncEntityUserStatusInFirestore(input: {
     : '';
   const canLookupSchoolTeacher =
     input.actorRole === 'school_admin' &&
-    input.collectionName === 'teachers' &&
+    (input.collectionName === 'teachers' || input.collectionName === 'parents') &&
     cleanSchoolIdForLookup.length > 0;
 
   if (!targetUid && (canLookupAnyUser || canLookupSchoolTeacher)) {
@@ -1136,7 +1140,9 @@ export async function syncEntityUserStatusInFirestore(input: {
       outcome.ok &&
       snap?.exists() &&
       existingEntityOwnerUid !== targetUid &&
-      (canLookupAnyUser || (input.actorRole === 'school_admin' && input.collectionName === 'teachers'))
+      (canLookupAnyUser ||
+        (input.actorRole === 'school_admin' &&
+          (input.collectionName === 'teachers' || input.collectionName === 'parents')))
     ) {
       await updateDoc(doc(db, input.collectionName, cleanId), {
         ownerUid: targetUid,

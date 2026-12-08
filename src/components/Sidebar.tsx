@@ -43,6 +43,7 @@ import {
 import type { Language, Role, SchoolRecord, StudentRecord, TeacherRecord } from '../types';
 import type { DeviceViewMode } from '../utils/devicePreviewEngine';
 import { AVATARS } from '../config/systemDefaults';
+import { resolveGenderAwareAvatar } from '../utils/userAccountProfileEngine';
 import { b, tr } from '../i18n/translations';
 
 export interface NavItem {
@@ -63,6 +64,7 @@ export const CENTRAL_ADMIN_NAV: NavItem[] = [
   { id: 'locations', labelBn: 'লোকেশন ডাটাবেজ (BD)', labelEn: 'Location Database', icon: MapPin, section: 'main' },
   { id: 'teachers', labelBn: 'শিক্ষক অনুমোদন ও তালিকা', labelEn: 'Teacher Approvals', icon: Users, section: 'main' },
   { id: 'students', labelBn: 'শিক্ষার্থী ব্যবস্থাপনা', labelEn: 'Students Directory', icon: GraduationCap, section: 'main' },
+  { id: 'parents', labelBn: 'অভিভাবক (Parent) ও ভিজিট', labelEn: 'Parents & Visit', icon: Users, section: 'main' },
   { id: 'academics', labelBn: 'একাডেমিক ব্যবস্থাপনা', labelEn: 'Academic System', icon: BookOpen, section: 'main' },
   { id: 'exams', labelBn: 'পরীক্ষা ও পরীক্ষার রুটিন', labelEn: 'Exams & Routines', icon: Award, section: 'main' },
   { id: 'documents', labelBn: 'অফিশিয়াল ডকুমেন্ট ও সনদ', labelEn: 'Official Documents', icon: FolderOpen, section: 'main' },
@@ -90,6 +92,7 @@ export const SCHOOL_ADMIN_NAV: NavItem[] = [
   { id: 'performance', labelBn: 'পারফরম্যান্স ড্যাশবোর্ড', labelEn: 'Performance Dashboard', icon: TrendingUp, section: 'main' },
   { id: 'academics', labelBn: 'একাডেমিক ম্যানেজমেন্ট', labelEn: 'Academic Management', icon: BookOpen, section: 'main' },
   { id: 'students', labelBn: 'শিক্ষার্থী তথ্য', labelEn: 'Students', icon: GraduationCap, section: 'main' },
+  { id: 'parents', labelBn: 'অভিভাবক (Parent) ও ভিজিট', labelEn: 'Parents & Visit', icon: Users, section: 'main' },
   { id: 'teachers', labelBn: 'শিক্ষক ব্যবস্থাপনা ও যোগদান', labelEn: 'Teachers & Join Requests', icon: Users, section: 'main' },
   { id: 'school', labelBn: 'বিদ্যালয় ব্যবস্থাপনা', labelEn: 'School Profile', icon: Building2, section: 'main' },
   { id: 'classes', labelBn: 'ক্লাস ব্যবস্থাপনা', labelEn: 'Classes & Sections', icon: Home, section: 'main' },
@@ -301,7 +304,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div className="mx-3 mt-3 mb-1 p-3 rounded-xl bg-white/5 border border-white/10 flex items-center gap-3">
           <div className="relative shrink-0">
             <img
-              src={activeSchool.headTeacherPhotoUrl || AVATARS.headTeacher}
+              src={resolveGenderAwareAvatar({
+                photoUrl: activeSchool.headTeacherPhotoUrl,
+                gender: activeSchool.headTeacherGender,
+                role: 'school_admin',
+              })}
               alt={activeSchool.headTeacher}
               referrerPolicy="no-referrer"
               className="w-10 h-10 rounded-full object-cover border-2 border-emerald-400/70"
@@ -370,7 +377,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div className="mx-3 mt-3 mb-1 p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-800/50 flex items-center gap-2.5">
           <div className="relative shrink-0">
             <img
-              src={activeTeacher.photoUrl || AVATARS.headTeacher}
+              src={resolveGenderAwareAvatar({
+                photoUrl: activeTeacher.photoUrl,
+                gender: activeTeacher.gender,
+                role: 'teacher',
+              })}
               alt={activeTeacher.nameEn}
               referrerPolicy="no-referrer"
               className="w-9 h-9 rounded-full object-cover border border-emerald-500"

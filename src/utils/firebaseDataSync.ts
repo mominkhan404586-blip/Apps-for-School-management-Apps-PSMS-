@@ -199,6 +199,10 @@ export function mapFirestoreSchoolToRecord(
     fullAddress: pickStr(rs.fullAddress, existing?.fullAddress ?? ''),
     addressSource: (pickStr(rs.addressSource, existing?.addressSource ?? 'AUTOMATIC') as SchoolRecord['addressSource']),
     headTeacher: pickStr(rs.headTeacher, existing?.headTeacher ?? ''),
+    headTeacherGender: (pickStr(
+      rs.headTeacherGender,
+      existing?.headTeacherGender ?? ''
+    ) || undefined) as SchoolRecord['headTeacherGender'],
     adminUsername: pickStr(rs.adminUsername, existing?.adminUsername ?? id),
     studentCount:
       typeof rs.studentCount === 'number' ? rs.studentCount : existing?.studentCount ?? 0,
@@ -415,10 +419,10 @@ export function isAccountLoginBlocked(profile: {
       reasonEn: 'Your application was rejected. Please review feedback or contact Central Admin.',
     };
   }
-  if (profile.status === 'deactivated' || profile.isActive === false) {
+  if (profile.status === 'deactivated' || profile.status === 'inactive' || profile.isActive === false) {
     return {
       blocked: true,
-      reasonBn: 'আপনার অ্যাকাউন্টটি স্থায়ীভাবে নিষ্ক্রিয় (Deactivated) করা হয়েছে। সহায়তার জন্য কেন্দ্রীয় অ্যাডমিনের সাথে যোগাযোগ করুন।',
+      reasonBn: 'আপনার অ্যাকাউন্টটি স্থায়ীভাবে নিষ্ক্রিয় (Inactive/Deactivated) করা হয়েছে। সহায়তার জন্য কেন্দ্রীয় অ্যাডমিনের সাথে যোগাযোগ করুন।',
       reasonEn: 'Your account has been deactivated. Contact Central Admin for assistance.',
     };
   }
@@ -442,7 +446,7 @@ export interface ReconciledPortalEntityResult {
   entityId?: string;
 }
 
-const HARD_BLOCKED_STATUSES = new Set(['suspended', 'rejected', 'deactivated', 'archived']);
+const HARD_BLOCKED_STATUSES = new Set(['suspended', 'rejected', 'deactivated', 'inactive', 'archived']);
 const PENDING_STATUSES = new Set(['pending', 'under_review', 'revision_requested', 'reverification_required']);
 
 function normLower(val: unknown): string {
@@ -637,8 +641,16 @@ export function reconcileApprovedPortalEntity(input: {
       : [];
     const displayName = String(parentDoc.name ?? 'Parent').trim() || 'Parent';
 
-    if (verSt === 'suspended' || HARD_BLOCKED_STATUSES.has(verSt)) {
-      const check = isAccountLoginBlocked({ status: 'suspended', isActive: false });
+    if (verSt === 'suspended' || verSt === 'deactivated' || verSt === 'inactive' || HARD_BLOCKED_STATUSES.has(verSt)) {
+      const check = isAccountLoginBlocked({
+        status:
+          verSt === 'deactivated' || verSt === 'inactive'
+            ? 'deactivated'
+            : verSt === 'rejected'
+              ? 'rejected'
+              : 'suspended',
+        isActive: false,
+      });
       return {
         matched: true,
         blocked: true,
@@ -971,6 +983,7 @@ export function buildFirestoreSchoolPayload(school: SchoolRecord, ownerUid: stri
     fullAddress: clampBoundedText(school.fullAddress, 300, ''),
     addressSource: clampBoundedText(school.addressSource, 32, 'AUTOMATIC'),
     headTeacher: clampBoundedText(school.headTeacher, 120, ''),
+    ...(school.headTeacherGender ? { headTeacherGender: clampBoundedText(school.headTeacherGender, 16) } : {}),
     adminUsername: clampBoundedText(school.adminUsername, 80, ''),
     classRange: clampBoundedText(school.classRange, 80, ''),
     approvedClasses: Array.isArray(school.approvedClasses)
@@ -1143,6 +1156,63 @@ export function buildFirestoreStudentPayload(student: StudentRecord, ownerUid: s
   });
 }
 
+export function mapFirestoreParentToRecord(
+  rp: Record<string, unknown>,
+  existing?: ParentAccountRecord
+): ParentAccountRecord | null {
+  const id = pickStr(rp.parentId, pickStr(rp.id, pickStr(rp._docId, existing?.id ?? '')));
+  if (!id) return null;
+  const rawGender = pickStr(rp.gender, existing?.gender ?? 'Other');
+  const gender: ParentAccountRecord['gender'] =
+    rawGender === 'Female' || rawGender === 'Male' || rawGender === 'Other' ? rawGender : 'Other';
+  const mapped: ParentAccountRecord = {
+    id,
+    ownerUid: pickStr(rp.ownerUid, existing?.ownerUid ?? '') || undefined,
+    schoolId: pickStr(rp.schoolId, existing?.schoolId ?? '') || undefined,
+    name: pickStr(rp.name, existing?.name ?? 'Parent'),
+    username: pickStr(rp.username, existing?.username ?? id),
+    uniqueIdCode: pickStr(rp.uniqueIdCode, existing?.uniqueIdCode ?? id),
+    email: pickStr(rp.email, existing?.email ?? '') || undefined,
+    mobile: pickStr(rp.mobile, existing?.mobile ?? ''),
+    address: pickStr(rp.address, existing?.address ?? '') || undefined,
+    gender,
+    photoUrl: pickStr(rp.photoUrl, existing?.photoUrl ?? '') || undefined,
+    password: existing?.password ?? '',
+    linkedChildIds: Array.isArray(rp.linkedChildIds)
+      ? pickStrArr(rp.linkedChildIds)
+      : existing?.linkedChildIds ?? [],
+    verificationStatus: (pickStr(
+      rp.verificationStatus,
+      existing?.verificationStatus ?? 'pending'
+    ) as ParentAccountRecord['verificationStatus']),
+    suspensionReason: pickStr(rp.suspensionReason, existing?.suspensionReason ?? '') || undefined,
+    deactivationReason: pickStr(rp.deactivationReason, existing?.deactivationReason ?? '') || undefined,
+    rejectionReason: pickStr(rp.rejectionReason, existing?.rejectionReason ?? '') || undefined,
+    approvedBy: pickStr(rp.approvedBy, existing?.approvedBy ?? '') || undefined,
+    approvedAt: pickStr(rp.approvedAt, existing?.approvedAt ?? '') || undefined,
+    suspendedAt: pickStr(rp.suspendedAt, existing?.suspendedAt ?? '') || undefined,
+    deactivatedAt: pickStr(rp.deactivatedAt, existing?.deactivatedAt ?? '') || undefined,
+    rejectedAt: pickStr(rp.rejectedAt, existing?.rejectedAt ?? '') || undefined,
+    lastStatusReason: pickStr(rp.lastStatusReason, existing?.lastStatusReason ?? '') || undefined,
+    lastStatusAction: (pickStr(
+      rp.lastStatusAction,
+      existing?.lastStatusAction ?? ''
+    ) || undefined) as ParentAccountRecord['lastStatusAction'],
+    lastStatusUpdatedBy:
+      pickStr(rp.lastStatusUpdatedBy, existing?.lastStatusUpdatedBy ?? '') || undefined,
+    lastStatusUpdatedAt:
+      pickStr(rp.lastStatusUpdatedAt, existing?.lastStatusUpdatedAt ?? '') || undefined,
+    createdAt: pickStr(rp.createdAt, existing?.createdAt ?? '') || new Date().toISOString().slice(0, 10),
+    updatedAt: pickStr(rp.updatedAt, existing?.updatedAt ?? '') || undefined,
+  };
+  return existing
+    ? (nonDestructiveMergeRecord(
+        existing as unknown as Record<string, unknown>,
+        mapped as unknown as Record<string, unknown>
+      ) as unknown as ParentAccountRecord)
+    : mapped;
+}
+
 export function buildFirestoreParentPayload(
   parent: ParentAccountRecord,
   ownerUid: string,
@@ -1151,11 +1221,22 @@ export function buildFirestoreParentPayload(
   const parentId = sanitizeFirestoreId(parent.id, 'PAR').slice(0, 64);
   const verificationStatus =
     parent.verificationStatus === 'verified' ||
+    parent.verificationStatus === 'active' ||
+    parent.verificationStatus === 'approved' ||
     parent.verificationStatus === 'pending' ||
-    parent.verificationStatus === 'suspended'
+    parent.verificationStatus === 'suspended' ||
+    parent.verificationStatus === 'deactivated' ||
+    parent.verificationStatus === 'inactive' ||
+    parent.verificationStatus === 'rejected' ||
+    parent.verificationStatus === 'reverification_required'
       ? parent.verificationStatus
       : 'pending';
   const photoUrl = clampSafeImageUrl(parent.photoUrl);
+  const resolvedSchoolId = (schoolId ?? parent.schoolId ?? '').trim();
+  const gender: 'Male' | 'Female' | 'Other' =
+    parent.gender === 'Female' || parent.gender === 'Male' || parent.gender === 'Other'
+      ? parent.gender
+      : 'Other';
 
   return stripUndefinedDeep({
     parentId,
@@ -1163,14 +1244,51 @@ export function buildFirestoreParentPayload(
     name: clampBoundedText(parent.name, 120, 'Guardian'),
     username: clampBoundedText(parent.username, 80, parentId),
     uniqueIdCode: clampBoundedText(parent.uniqueIdCode, 64, parentId),
-    gender: parent.gender === 'Female' ? 'Female' : 'Male',
+    gender,
     mobile: clampBoundedText(parent.mobile, 24, ''),
     ...(parent.email?.trim() ? { email: clampBoundedText(parent.email, 254) } : {}),
-    ...(schoolId?.trim() ? { schoolId: sanitizeFirestoreId(schoolId, 'SCH').slice(0, 64) } : {}),
+    ...(parent.address?.trim() ? { address: clampBoundedText(parent.address, 300) } : {}),
+    ...(resolvedSchoolId ? { schoolId: sanitizeFirestoreId(resolvedSchoolId, 'SCH').slice(0, 64) } : {}),
     linkedChildIds: Array.isArray(parent.linkedChildIds)
       ? parent.linkedChildIds.slice(0, 25).map((id) => clampBoundedText(id, 64))
       : [],
     verificationStatus,
+    ...(parent.suspensionReason?.trim()
+      ? { suspensionReason: clampBoundedText(parent.suspensionReason, 300) }
+      : {}),
+    ...(parent.deactivationReason?.trim()
+      ? { deactivationReason: clampBoundedText(parent.deactivationReason, 300) }
+      : {}),
+    ...(parent.rejectionReason?.trim()
+      ? { rejectionReason: clampBoundedText(parent.rejectionReason, 300) }
+      : {}),
+    ...(parent.approvedBy?.trim()
+      ? { approvedBy: clampBoundedText(parent.approvedBy, 120) }
+      : {}),
+    ...(parent.approvedAt?.trim()
+      ? { approvedAt: clampBoundedText(parent.approvedAt, 64) }
+      : {}),
+    ...(parent.suspendedAt?.trim()
+      ? { suspendedAt: clampBoundedText(parent.suspendedAt, 64) }
+      : {}),
+    ...(parent.deactivatedAt?.trim()
+      ? { deactivatedAt: clampBoundedText(parent.deactivatedAt, 64) }
+      : {}),
+    ...(parent.rejectedAt?.trim()
+      ? { rejectedAt: clampBoundedText(parent.rejectedAt, 64) }
+      : {}),
+    ...(parent.lastStatusReason?.trim()
+      ? { lastStatusReason: clampBoundedText(parent.lastStatusReason, 300) }
+      : {}),
+    ...(parent.lastStatusAction?.trim()
+      ? { lastStatusAction: clampBoundedText(parent.lastStatusAction, 48) }
+      : {}),
+    ...(parent.lastStatusUpdatedBy?.trim()
+      ? { lastStatusUpdatedBy: clampBoundedText(parent.lastStatusUpdatedBy, 120) }
+      : {}),
+    ...(parent.lastStatusUpdatedAt?.trim()
+      ? { lastStatusUpdatedAt: clampBoundedText(parent.lastStatusUpdatedAt, 64) }
+      : {}),
     ...(photoUrl ? { photoUrl } : {}),
   });
 }

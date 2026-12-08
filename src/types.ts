@@ -245,6 +245,7 @@ export interface SchoolRecord {
   coverImageUrl?: string;
   loginPassword?: string;
   headTeacherPhotoUrl?: string;
+  headTeacherGender?: 'Male' | 'Female' | 'Other';
   uniqueIdCode?: string;
   ownerUid?: string;
 }
@@ -301,7 +302,7 @@ export interface AdminAccount {
   twoFactorEnabled: boolean;
   photoUrl?: string;
   uniqueIdCode?: string;
-  gender?: 'Male' | 'Female';
+  gender?: 'Male' | 'Female' | 'Other';
 }
 
 export interface ContactAdminMessage {
@@ -1596,7 +1597,16 @@ export interface ExamRoutineRecord {
 
 // === User Account Identity, Parent Linking, Operations, School Wizard, Subject Registry & Promotion ===
 
-export type ProfileVerificationStatus = 'verified' | 'pending' | 'reverification_required' | 'suspended';
+export type ProfileVerificationStatus =
+  | 'verified'
+  | 'active'
+  | 'approved'
+  | 'pending'
+  | 'reverification_required'
+  | 'suspended'
+  | 'deactivated'
+  | 'inactive'
+  | 'rejected';
 
 export interface UserProfileRecord {
   entityId: string;
@@ -1604,7 +1614,7 @@ export interface UserProfileRecord {
   displayName: string;
   username: string;
   uniqueIdCode: string;
-  gender: 'Male' | 'Female';
+  gender: 'Male' | 'Female' | 'Other';
   email: string;
   mobile: string;
   photoUrl?: string;
@@ -1622,11 +1632,33 @@ export interface ParentAccountRecord {
   uniqueIdCode: string;
   email?: string;
   mobile: string;
-  gender: 'Male' | 'Female';
+  address?: string;
+  gender: 'Male' | 'Female' | 'Other';
   photoUrl?: string;
   password: string;
   linkedChildIds: string[];
+  schoolId?: string;
   verificationStatus: ProfileVerificationStatus;
+  suspensionReason?: string;
+  deactivationReason?: string;
+  rejectionReason?: string;
+  approvedBy?: string;
+  approvedAt?: string;
+  suspendedAt?: string;
+  deactivatedAt?: string;
+  rejectedAt?: string;
+  lastStatusReason?: string;
+  lastStatusAction?:
+    | 'approved'
+    | 'rejected'
+    | 'suspended'
+    | 'unsuspended'
+    | 'deactivated'
+    | 'reactivated'
+    | 'edited'
+    | 'pending';
+  lastStatusUpdatedBy?: string;
+  lastStatusUpdatedAt?: string;
   createdAt: string;
   updatedAt?: string;
   ownerUid?: string;

@@ -47,7 +47,8 @@ export const ParentRegistrationModal: React.FC<ParentRegistrationModalProps> = (
   const [uniqueIdCode, setUniqueIdCode] = useState('');
   const [mobile, setMobile] = useState('');
   const [email, setEmail] = useState('');
-  const [gender, setGender] = useState<'Male' | 'Female'>('Male');
+  const [address, setAddress] = useState('');
+  const [gender, setGender] = useState<'Male' | 'Female' | 'Other'>('Male');
   const [password, setPassword] = useState('');
   const [initialSchoolQuery, setInitialSchoolQuery] = useState('');
   const [initialStudentQuery, setInitialStudentQuery] = useState('');
@@ -76,6 +77,7 @@ export const ParentRegistrationModal: React.FC<ParentRegistrationModalProps> = (
     setUniqueIdCode('');
     setMobile('');
     setEmail('');
+    setAddress('');
     setPassword('');
     setInitialSchoolQuery('');
     setInitialStudentQuery('');
@@ -148,6 +150,7 @@ export const ParentRegistrationModal: React.FC<ParentRegistrationModalProps> = (
       uniqueIdCode,
       mobile,
       email: cleanEmail,
+      address: address.trim() || undefined,
       gender,
       password,
       photoUrl: avatarPreview,
@@ -320,11 +323,12 @@ export const ParentRegistrationModal: React.FC<ParentRegistrationModalProps> = (
               <label className="block font-semibold mb-1">{b('লিঙ্গ *', 'Gender *', lang)}</label>
               <select
                 value={gender}
-                onChange={(e) => setGender(e.target.value as 'Male' | 'Female')}
+                onChange={(e) => setGender(e.target.value as 'Male' | 'Female' | 'Other')}
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
               >
                 <option value="Male">{b('পুরুষ (Male)', 'Male', lang)}</option>
                 <option value="Female">{b('নারী (Female)', 'Female', lang)}</option>
+                <option value="Other">{b('অন্যান্য (Other)', 'Other', lang)}</option>
               </select>
             </div>
 
@@ -390,6 +394,18 @@ export const ParentRegistrationModal: React.FC<ParentRegistrationModalProps> = (
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="parent@example.com"
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+            />
+          </div>
+
+          <div>
+            <label className="block font-semibold mb-1">{b('বর্তমান ঠিকানা', 'Residential Address', lang)}</label>
+            <input
+              type="text"
+              data-testid="parent-reg-address"
+              value={address}
+              onChange={(e) => setAddress(e.target.value)}
+              placeholder={b('গ্রাম/মহল্লা, উপজেলা, জেলা', 'Village/Area, Upazila, District', lang)}
               className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
             />
           </div>

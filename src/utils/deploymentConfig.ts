@@ -421,7 +421,9 @@ export function resolveApiUrl(apiPath: string, configuredBaseUrl?: string): stri
     );
   const isNativeProtocol =
     typeof window !== 'undefined' &&
-    (window.location.protocol === 'capacitor:' || window.location.protocol === 'file:');
+    (window.location.protocol === 'capacitor:' ||
+      window.location.protocol === 'file:' ||
+      (window.location.protocol === 'https:' && window.location.hostname === 'localhost'));
 
   if (!isCapacitorNative && !isNativeProtocol) {
     // Web browsers (localhost, AI Studio preview, Cloud Run) always call same-origin /api/*

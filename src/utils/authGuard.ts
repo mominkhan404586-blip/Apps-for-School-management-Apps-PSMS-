@@ -51,6 +51,7 @@ const ROLE_ALLOWED_TABS: Record<Role, readonly string[]> = {
     'class_promotion_release',
     'locations',
     'teachers',
+    'parents',
     'students',
     'academics',
     'exams',
@@ -79,6 +80,7 @@ const ROLE_ALLOWED_TABS: Record<Role, readonly string[]> = {
     'academics',
     'students',
     'teachers',
+    'parents',
     'school',
     'classes',
     'routine',
@@ -566,10 +568,16 @@ export function mapFirebaseAuthErrorMessage(error: unknown, lang: 'bn' | 'en'): 
       ? 'লগইন পপ-আপ বন্ধ বা ব্লক হয়েছে। ব্রাউজার পপ-আপ অনুমোদন দিন অথবা Email/Password দিয়ে লগইন করুন।'
       : 'Sign-in popup was closed or blocked. Allow popups or use Email/Password sign-in.';
   }
-  if (haystack.includes('auth/network-request-failed')) {
+  if (
+    haystack.includes('auth/network-request-failed') ||
+    haystack.includes('failed to fetch') ||
+    haystack.includes('networkerror') ||
+    haystack.includes('load failed') ||
+    haystack.includes('err_network')
+  ) {
     return lang === 'bn'
-      ? 'ইন্টারনেট বা সার্ভারের সাথে সংযোগ পাওয়া যাচ্ছে না।'
-      : 'Network error communicating with authentication server.';
+      ? 'ইন্টারনেট বা সার্ভারের সাথে সংযোগ স্থাপন করা যায়নি। অনুগ্রহ করে সংযোগ পরীক্ষা করে পুনরায় চেষ্টা করুন।'
+      : 'Unable to reach the authentication server. Please check your internet connection and try again.';
   }
   return lang === 'bn'
     ? `অ্যাকাউন্ট যাচাইকরণ ত্রুটি: ${rawMessage || 'অনুগ্রহ করে পুনরায় চেষ্টা করুন।'}`
