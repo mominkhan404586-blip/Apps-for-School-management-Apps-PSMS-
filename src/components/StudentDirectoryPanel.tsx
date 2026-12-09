@@ -30,6 +30,8 @@ import {
 } from 'lucide-react';
 import type {
   AuditLogEntry,
+  BdLocationDatabase,
+  BdPostcodeRecord,
   ExamRecord,
   GradingRuleItem,
   Language,
@@ -44,6 +46,11 @@ import type {
   StudentStatus,
 } from '../types';
 import { ALL_CLASSES, AVATARS } from '../config/systemDefaults';
+import {
+  getActiveDivisions,
+  getDistrictsByDivision,
+  getUpazilasByDistrict,
+} from '../utils/bdLocationEngine';
 import { studentsToCsv } from '../utils/rbacAndGrading';
 import { deriveVerificationStatus } from '../utils/governanceAndVerification';
 import {
@@ -103,6 +110,8 @@ interface StudentDirectoryPanelProps {
   attendanceHistory?: StudentAttendanceHistoryEntry[];
   registeredParents?: ParentAccountRecord[];
   onVisitParent?: (parent: ParentAccountRecord) => void;
+  locationDb?: BdLocationDatabase;
+  postcodes?: BdPostcodeRecord[];
 }
 
 export const StudentDirectoryPanel: React.FC<StudentDirectoryPanelProps> = ({
@@ -136,6 +145,8 @@ export const StudentDirectoryPanel: React.FC<StudentDirectoryPanelProps> = ({
   attendanceHistory = [],
   registeredParents = [],
   onVisitParent,
+  locationDb,
+  postcodes,
 }) => {
   const [subView, setSubView] = useState<'directory' | 'statistics' | 'requests'>('directory');
   const [visitingStudentId, setVisitingStudentId] = useState<string | null>(null);
@@ -230,6 +241,8 @@ export const StudentDirectoryPanel: React.FC<StudentDirectoryPanelProps> = ({
         <StudentEditModal
           student={editingStudent}
           lang={lang}
+          locationDb={locationDb}
+          postcodes={postcodes}
           onClose={() => setEditingStudent(null)}
           onSave={onEditStudent}
         />
@@ -315,43 +328,78 @@ export const StudentDirectoryPanel: React.FC<StudentDirectoryPanelProps> = ({
   const summary = computeStudentSummaryCounts(students, studentRequests);
   const effectiveSearch = localSearch.trim() ? localSearch : globalSearch;
 
-  const divisions = Array.from(new Set(schools.map((s) => s.division)));
-  const districts = Array.from(
-    new Set(
-      schools
-        .filter((s) => divFilter === 'ALL' || s.division === divFilter)
-        .map((s) => s.district)
-    )
-  );
-  const upazilas = Array.from(
-    new Set(
-      schools
-        .filter(
-          (s) =>
-            (divFilter === 'ALL' || s.division === divFilter) &&
-            (distFilter === 'ALL' || s.district === distFilter)
+  const divisionOptions = locationDb
+    ? getActiveDivisions(locationDb, lang).map((n) => ({
+        value: n.id,
+        label: lang === 'bn' ? `${n.nameBn} (${n.nameEn})` : `${n.nameEn} (${n.nameBn})`,
+      }))
+    : Array.from(new Set(schools.map((s) => s.division))).map((d) => ({ value: d, label: d }));
+
+  const districtOptions = locationDb
+    ? (divFilter === 'ALL'
+        ? locationDb.districts.filter((d) => d.isActive)
+        : getDistrictsByDivision(locationDb, divFilter, lang)
+      ).map((n) => ({
+        value: n.id,
+        label: lang === 'bn' ? `${n.nameBn} (${n.nameEn})` : `${n.nameEn} (${n.nameBn})`,
+      }))
+    : Array.from(
+        new Set(
+          schools
+            .filter((s) => divFilter === 'ALL' || s.division === divFilter)
+            .map((s) => s.district)
         )
-        .map((s) => s.upazila)
-    )
+      ).map((d) => ({ value: d, label: d }));
+
+  const upazilaOptions = locationDb
+    ? (distFilter !== 'ALL'
+        ? getUpazilasByDistrict(locationDb, distFilter, lang)
+        : divFilter !== 'ALL'
+          ? locationDb.upazilas.filter((u) => u.isActive && u.divisionId === divFilter)
+          : locationDb.upazilas.filter((u) => u.isActive)
+      ).map((n) => ({
+        value: n.id,
+        label: lang === 'bn' ? `${n.nameBn} (${n.nameEn})` : `${n.nameEn} (${n.nameBn})`,
+      }))
+    : Array.from(
+        new Set(
+          schools
+            .filter(
+              (s) =>
+                (divFilter === 'ALL' || s.division === divFilter) &&
+                (distFilter === 'ALL' || s.district === distFilter)
+            )
+            .map((s) => s.upazila)
+        )
+      ).map((u) => ({ value: u, label: u }));
+
+  const visibleStudents = filterAdminStudents(
+    students,
+    schools,
+    {
+      search: effectiveSearch,
+      division: actorRole === 'central_admin' ? divFilter : 'ALL',
+      district: actorRole === 'central_admin' ? distFilter : 'ALL',
+      upazila: actorRole === 'central_admin' ? upzFilter : 'ALL',
+      schoolId: actorRole === 'central_admin' ? schoolFilter : 'ALL',
+      className: classFilter,
+      gender: genderFilter,
+      status: statusFilter,
+    },
+    locationDb
   );
 
-  const visibleStudents = filterAdminStudents(students, schools, {
-    search: effectiveSearch,
-    division: actorRole === 'central_admin' ? divFilter : 'ALL',
-    district: actorRole === 'central_admin' ? distFilter : 'ALL',
-    upazila: actorRole === 'central_admin' ? upzFilter : 'ALL',
-    schoolId: actorRole === 'central_admin' ? schoolFilter : 'ALL',
-    className: classFilter,
-    gender: genderFilter,
-    status: statusFilter,
-  });
-
-  const classBreakdown = computeClassBreakdown(students, schools, {
-    division: actorRole === 'central_admin' ? divFilter : 'ALL',
-    district: actorRole === 'central_admin' ? distFilter : 'ALL',
-    upazila: actorRole === 'central_admin' ? upzFilter : 'ALL',
-    schoolId: actorRole === 'central_admin' ? schoolFilter : ownSchool?.id ?? 'ALL',
-  });
+  const classBreakdown = computeClassBreakdown(
+    students,
+    schools,
+    {
+      division: actorRole === 'central_admin' ? divFilter : 'ALL',
+      district: actorRole === 'central_admin' ? distFilter : 'ALL',
+      upazila: actorRole === 'central_admin' ? upzFilter : 'ALL',
+      schoolId: actorRole === 'central_admin' ? schoolFilter : ownSchool?.id ?? 'ALL',
+    },
+    locationDb
+  );
   const classTotals = classBreakdown.reduce(
     (acc, r) => ({
       boys: acc.boys + r.boys,
@@ -624,8 +672,8 @@ export const StudentDirectoryPanel: React.FC<StudentDirectoryPanelProps> = ({
                     className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 outline-none cursor-pointer"
                   >
                     <option value="ALL">{b('সকল বিভাগ (Division)', 'All Divisions', lang)}</option>
-                    {divisions.map((d) => (
-                      <option key={d} value={d}>{d}</option>
+                    {divisionOptions.map((d) => (
+                      <option key={d.value} value={d.value}>{d.label}</option>
                     ))}
                   </select>
                   <select
@@ -637,8 +685,8 @@ export const StudentDirectoryPanel: React.FC<StudentDirectoryPanelProps> = ({
                     className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 outline-none cursor-pointer"
                   >
                     <option value="ALL">{b('সকল জেলা (District)', 'All Districts', lang)}</option>
-                    {districts.map((d) => (
-                      <option key={d} value={d}>{d}</option>
+                    {districtOptions.map((d) => (
+                      <option key={d.value} value={d.value}>{d.label}</option>
                     ))}
                   </select>
                   <select
@@ -647,8 +695,8 @@ export const StudentDirectoryPanel: React.FC<StudentDirectoryPanelProps> = ({
                     className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 outline-none cursor-pointer"
                   >
                     <option value="ALL">{b('সকল উপজেলা (Upazila)', 'All Upazilas', lang)}</option>
-                    {upazilas.map((u) => (
-                      <option key={u} value={u}>{u}</option>
+                    {upazilaOptions.map((u) => (
+                      <option key={u.value} value={u.value}>{u.label}</option>
                     ))}
                   </select>
                   <select
@@ -1385,6 +1433,8 @@ export const StudentDirectoryPanel: React.FC<StudentDirectoryPanelProps> = ({
       <StudentEditModal
         student={editingStudent}
         lang={lang}
+        locationDb={locationDb}
+        postcodes={postcodes}
         onClose={() => setEditingStudent(null)}
         onSave={onEditStudent}
       />

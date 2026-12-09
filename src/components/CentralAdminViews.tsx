@@ -56,6 +56,7 @@ import type {
   AssignmentItem,
   AuditLogEntry,
   BdLocationDatabase,
+  BdPostcodeRecord,
   ClassSectionRoomConfig,
   ClassStreamGroup,
   ClassTestQuizItem,
@@ -74,6 +75,7 @@ import type {
   LeaveRequestItem,
   LessonPlanItem,
   LocationNode,
+  LocationValidationAuditReport,
   MasterRoutineRecord,
   MasterSubjectFrameworkItem,
   NoticeImageAttachment,
@@ -118,7 +120,13 @@ import type {
   TeacherSubjectPermissionConfig,
 } from '../types';
 import { CENTRAL_ADMIN_CREDENTIALS } from '../config/systemDefaults';
+import { LocationManagementDashboard } from './LocationManagementDashboard';
 import { resolveGenderAwareAvatar } from '../utils/userAccountProfileEngine';
+import {
+  getActiveDivisions,
+  getDistrictsByDivision,
+  getUpazilasByDistrict,
+} from '../utils/bdLocationEngine';
 import {
   getSchoolTypeConfig,
   SCHOOL_TYPE_OPTIONS,
@@ -222,6 +230,10 @@ interface CentralAdminViewsProps {
   notices: NoticeItem[];
   notifications: NotificationItem[];
   locationDb: BdLocationDatabase;
+  locationPostcodes?: BdPostcodeRecord[];
+  locationAuditReport?: LocationValidationAuditReport | null;
+  locationLoadedSource?: 'static_seed' | 'official_json' | 'indexeddb_cache' | 'firestore_merged';
+  onRefreshLocationBundle?: () => Promise<void>;
   onOpenConfirm: (cfg: Omit<ConfirmDialogState, 'open'>) => void;
   onOpenSchoolReg: (mode: 'ONLINE' | 'MANUAL') => void;
   onOpenAddAdmin: () => void;
@@ -410,6 +422,10 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
   notices,
   notifications,
   locationDb,
+  locationPostcodes = [],
+  locationAuditReport = null,
+  locationLoadedSource = 'official_json',
+  onRefreshLocationBundle,
   onOpenConfirm,
   onOpenSchoolReg,
   onOpenAddAdmin,
@@ -649,12 +665,6 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
   } | null>(null);
   const [inspectionSchool, setInspectionSchool] = useState<SchoolRecord | null>(null);
 
-  // Location Manager state
-  const [locLevel, setLocLevel] = useState<keyof BdLocationDatabase>('districts');
-  const [locParentId, setLocParentId] = useState('div-dhk');
-  const [locNameBn, setLocNameBn] = useState('');
-  const [locNameEn, setLocNameEn] = useState('');
-
   const visitingSchool = visitingSchoolId
     ? schools.find((s) => s.id === visitingSchoolId) ?? null
     : null;
@@ -671,29 +681,58 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
   const urgentReqs = pendingReqs.filter((r) => r.priority === 'urgent');
 
   const schoolSummary = useMemo(() => computeSchoolSummaryCounts(schools), [schools]);
-  const divisionOptions = useMemo(() => Array.from(new Set(schools.map((s) => s.division))), [schools]);
-  const districtOptions = useMemo(
-    () =>
-      Array.from(
-        new Set(schools.filter((s) => divFilter === 'ALL' || s.division === divFilter).map((s) => s.district))
-      ),
-    [schools, divFilter]
-  );
-  const upazilaOptions = useMemo(
-    () =>
-      Array.from(
-        new Set(
-          schools
-            .filter(
-              (s) =>
-                (divFilter === 'ALL' || s.division === divFilter) &&
-                (distFilter === 'ALL' || s.district === distFilter)
-            )
-            .map((s) => s.upazila)
-        )
-      ),
-    [schools, divFilter, distFilter]
-  );
+  const divisionOptions = useMemo(() => {
+    const activeDivs = getActiveDivisions(locationDb, lang);
+    if (activeDivs.length > 0) {
+      return activeDivs.map((n) => ({
+        value: n.id,
+        label: lang === 'bn' ? `${n.nameBn} (${n.nameEn})` : `${n.nameEn} (${n.nameBn})`,
+      }));
+    }
+    return Array.from(new Set(schools.map((s) => s.division))).map((d) => ({ value: d, label: d }));
+  }, [locationDb, lang, schools]);
+
+  const districtOptions = useMemo(() => {
+    if (locationDb.districts.length > 0) {
+      const pool =
+        divFilter === 'ALL'
+          ? locationDb.districts.filter((d) => d.isActive)
+          : getDistrictsByDivision(locationDb, divFilter, lang);
+      return pool.map((n) => ({
+        value: n.id,
+        label: lang === 'bn' ? `${n.nameBn} (${n.nameEn})` : `${n.nameEn} (${n.nameBn})`,
+      }));
+    }
+    return Array.from(
+      new Set(schools.filter((s) => divFilter === 'ALL' || s.division === divFilter).map((s) => s.district))
+    ).map((d) => ({ value: d, label: d }));
+  }, [locationDb, lang, schools, divFilter]);
+
+  const upazilaOptions = useMemo(() => {
+    if (locationDb.upazilas.length > 0) {
+      const pool =
+        distFilter !== 'ALL'
+          ? getUpazilasByDistrict(locationDb, distFilter, lang)
+          : divFilter !== 'ALL'
+            ? locationDb.upazilas.filter((u) => u.isActive && u.divisionId === divFilter)
+            : locationDb.upazilas.filter((u) => u.isActive);
+      return pool.map((n) => ({
+        value: n.id,
+        label: lang === 'bn' ? `${n.nameBn} (${n.nameEn})` : `${n.nameEn} (${n.nameBn})`,
+      }));
+    }
+    return Array.from(
+      new Set(
+        schools
+          .filter(
+            (s) =>
+              (divFilter === 'ALL' || s.division === divFilter) &&
+              (distFilter === 'ALL' || s.district === distFilter)
+          )
+          .map((s) => s.upazila)
+      )
+    ).map((u) => ({ value: u, label: u }));
+  }, [locationDb, lang, schools, divFilter, distFilter]);
 
   const statusTextClass = (status: string) => {
     switch (status) {
@@ -722,6 +761,8 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
       <EditSchoolModal
         school={editingSchool}
         lang={lang}
+        locationDb={locationDb}
+        postcodes={locationPostcodes}
         onClose={() => setEditingSchool(null)}
         onSave={onEditSchoolInfo}
       />
@@ -775,6 +816,8 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
         schools={schools}
         existingTeachers={teachers}
         lang={lang}
+        locationDb={locationDb}
+        postcodes={locationPostcodes}
         onClose={() => setNewTeacherModalOpen(false)}
         onRegister={onRegisterTeacher}
       />
@@ -1340,16 +1383,20 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
   // All Schools Dashboard / List
   if (activeTab === 'schools') {
     const effectiveSearch = schoolSearch.trim() ? schoolSearch : searchQuery;
-    const visibleSchools = filterSchools(schools, {
-      search: effectiveSearch,
-      division: divFilter,
-      district: distFilter,
-      upazila: upzFilter,
-      schoolType: schoolTypeFilter,
-      status: schoolStatusFilter,
-      approvalStatus: approvalStatusFilter,
-      registrationDate: regDateFilter,
-    });
+    const visibleSchools = filterSchools(
+      schools,
+      {
+        search: effectiveSearch,
+        division: divFilter,
+        district: distFilter,
+        upazila: upzFilter,
+        schoolType: schoolTypeFilter,
+        status: schoolStatusFilter,
+        approvalStatus: approvalStatusFilter,
+        registrationDate: regDateFilter,
+      },
+      locationDb
+    );
 
     const summaryCards = [
       {
@@ -1533,7 +1580,7 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
             >
               <option value="ALL">{b('সকল বিভাগ', 'All Divisions', lang)}</option>
               {divisionOptions.map((d) => (
-                <option key={d} value={d}>{d}</option>
+                <option key={d.value} value={d.value}>{d.label}</option>
               ))}
             </select>
 
@@ -1548,7 +1595,7 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
             >
               <option value="ALL">{b('সকল জেলা', 'All Districts', lang)}</option>
               {districtOptions.map((d) => (
-                <option key={d} value={d}>{d}</option>
+                <option key={d.value} value={d.value}>{d.label}</option>
               ))}
             </select>
 
@@ -1560,7 +1607,7 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
             >
               <option value="ALL">{b('সকল উপজেলা', 'All Upazilas', lang)}</option>
               {upazilaOptions.map((u) => (
-                <option key={u} value={u}>{u}</option>
+                <option key={u.value} value={u.value}>{u.label}</option>
               ))}
             </select>
 
@@ -1974,6 +2021,8 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
         onEditStudentPhoto={onEditStudentPhoto}
         registeredParents={registeredParents}
         onVisitParent={(parent) => openParentProfile(parent.id, 'overview')}
+        locationDb={locationDb}
+        postcodes={locationPostcodes}
       />
     );
   }
@@ -2069,6 +2118,8 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
           <ParentEditModal
             parent={editingParent}
             lang={lang}
+            locationDb={locationDb}
+            postcodes={locationPostcodes}
             onClose={() => setEditingParentId(null)}
             onSave={onEditParent}
           />
@@ -3957,171 +4008,19 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
     );
   }
 
-  // Location Database Manager (BD Divisions -> Districts -> Upazilas -> Unions -> Villages)
+  // Location Database Manager (Complete Official Bangladesh Hierarchy + Map + Audit + Firebase Batch Sync)
   if (activeTab === 'locations') {
-    const levelOptions: { id: keyof BdLocationDatabase; labelBn: string; labelEn: string; parentLevel?: keyof BdLocationDatabase }[] = [
-      { id: 'divisions', labelBn: 'বিভাগ (Divisions)', labelEn: 'Divisions' },
-      { id: 'districts', labelBn: 'জেলা (Districts)', labelEn: 'Districts', parentLevel: 'divisions' },
-      { id: 'upazilas', labelBn: 'উপজেলা (Upazilas)', labelEn: 'Upazilas', parentLevel: 'districts' },
-      { id: 'unions', labelBn: 'ইউনিয়ন / ওয়ার্ড (Unions)', labelEn: 'Unions', parentLevel: 'upazilas' },
-      { id: 'villages', labelBn: 'গ্রাম / এলাকা (Villages)', labelEn: 'Villages', parentLevel: 'unions' },
-    ];
-    const currentMeta = levelOptions.find((l) => l.id === locLevel)!;
-    const parentNodes = currentMeta.parentLevel ? locationDb[currentMeta.parentLevel] : [];
-    const currentNodes = locationDb[locLevel];
-
-    const handleAddLoc = (e: React.FormEvent) => {
-      e.preventDefault();
-      if (!locNameBn.trim() || !locNameEn.trim()) return;
-      if (currentMeta.parentLevel && !locParentId) return;
-      onAddLocationNode(locLevel, {
-        id: `${locLevel.slice(0, 3)}-${Date.now().toString().slice(-5)}`,
-        parentId: currentMeta.parentLevel ? locParentId : null,
-        nameBn: locNameBn.trim(),
-        nameEn: locNameEn.trim(),
-        isActive: true,
-      });
-      setLocNameBn('');
-      setLocNameEn('');
-    };
-
     return (
-      <div className="space-y-5">
-        <div>
-          <h1 className="text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2">
-            <MapPin className="w-5 h-5 text-emerald-700" />
-            {b('বাংলাদেশ প্রশাসনিক লোকেশন ডাটাবেজ ম্যানেজার', 'Central BD Location Database Manager', lang)}
-          </h1>
-          <p className="text-xs text-slate-500 mt-0.5">
-            {b(
-              'বিভাগ → জেলা → উপজেলা → ইউনিয়ন → গ্রাম প্যারেন্ট-চাইল্ড লিংকিং, সংযোজন এবং Active/Inactive নিয়ন্ত্রণ। অপ্রাপ্য ঠিকানা রেজিস্ট্রেশনে Manual Entry-তে সংরক্ষিত হয়।',
-              'Manage hierarchical Bangladesh locations with parent-child ID validation and Active/Inactive status.',
-              lang
-            )}
-          </p>
-        </div>
-
-        <div className="flex flex-wrap gap-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-2 text-xs">
-          {levelOptions.map((lvl) => (
-            <button
-              key={lvl.id}
-              type="button"
-              onClick={() => {
-                setLocLevel(lvl.id);
-                if (lvl.parentLevel) {
-                  setLocParentId(locationDb[lvl.parentLevel][0]?.id ?? '');
-                } else {
-                  setLocParentId('');
-                }
-              }}
-              className={`px-3 py-1.5 rounded-lg font-semibold cursor-pointer ${
-                locLevel === lvl.id
-                  ? 'bg-blue-700 text-white'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
-            >
-              {b(lvl.labelBn, lvl.labelEn, lang)} ({locationDb[lvl.id].length})
-            </button>
-          ))}
-        </div>
-
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          <form
-            onSubmit={handleAddLoc}
-            className="lg:col-span-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3 text-xs h-fit"
-          >
-            <h2 className="text-sm font-bold text-slate-900 dark:text-white">
-              {b('নতুন লোকেশন যুক্ত করুন', 'Add Location Entry', lang)}
-            </h2>
-            {currentMeta.parentLevel && (
-              <div>
-                <label className="block font-semibold mb-1">{b('Parent নির্বাচন করুন *', 'Select Parent *', lang)}</label>
-                <select
-                  value={locParentId}
-                  onChange={(e) => setLocParentId(e.target.value)}
-                  className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
-                >
-                  {parentNodes.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.nameBn} ({p.nameEn})
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-            <div>
-              <label className="block font-semibold mb-1">{b('বাংলা নাম *', 'Name (Bangla) *', lang)}</label>
-              <input
-                type="text"
-                value={locNameBn}
-                onChange={(e) => setLocNameBn(e.target.value)}
-                placeholder={b('বাংলা নাম লিখুন', 'Enter Bangla name', lang)}
-                className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold mb-1">{b('ইংরেজি নাম *', 'Name (English) *', lang)}</label>
-              <input
-                type="text"
-                value={locNameEn}
-                onChange={(e) => setLocNameEn(e.target.value)}
-                placeholder={b('ইংরেজি নাম লিখুন', 'Enter English name', lang)}
-                className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
-              />
-            </div>
-            <button type="submit" className="w-full py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-semibold cursor-pointer">
-              <Plus className="w-3.5 h-3.5 inline mr-1" />
-              {b('ডাটাবেজে যুক্ত করুন', 'Add to Location DB', lang)}
-            </button>
-          </form>
-
-          <div className="lg:col-span-8 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 text-slate-500">
-                    <th className="py-3 px-4 font-semibold">ID</th>
-                    <th className="py-3 px-3 font-semibold">{b('বাংলা ও ইংরেজি নাম', 'Location Name', lang)}</th>
-                    {currentMeta.parentLevel && <th className="py-3 px-3 font-semibold">Parent</th>}
-                    <th className="py-3 px-3 font-semibold">{b('অবস্থা', 'Active', lang)}</th>
-                    <th className="py-3 px-4 font-semibold text-right">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {currentNodes.map((node) => {
-                    const parentName = node.parentId
-                      ? parentNodes.find((p) => p.id === node.parentId)?.nameBn ?? node.parentId
-                      : '-';
-                    return (
-                      <tr key={node.id}>
-                        <td className="py-2.5 px-4 font-mono text-slate-500">{node.id}</td>
-                        <td className="py-2.5 px-3 font-semibold text-slate-900 dark:text-white">
-                          {node.nameBn} <span className="text-slate-500 font-normal">({node.nameEn})</span>
-                        </td>
-                        {currentMeta.parentLevel && <td className="py-2.5 px-3 text-slate-600 dark:text-slate-300">{parentName}</td>}
-                        <td className="py-2.5 px-3">
-                          <span className={`font-semibold ${node.isActive ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-600'}`}>
-                            {node.isActive ? 'Active' : 'Inactive'}
-                          </span>
-                        </td>
-                        <td className="py-2.5 px-4 text-right">
-                          <button
-                            type="button"
-                            onClick={() => onToggleLocationActive(locLevel, node.id)}
-                            className="px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 font-semibold cursor-pointer"
-                          >
-                            {node.isActive ? b('নিষ্ক্রিয় করুন', 'Deactivate', lang) : b('সক্রিয় করুন', 'Activate', lang)}
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      </div>
+      <LocationManagementDashboard
+        lang={lang}
+        locationDb={locationDb}
+        postcodes={locationPostcodes}
+        auditReport={locationAuditReport}
+        loadedSource={locationLoadedSource}
+        onAddLocationNode={onAddLocationNode}
+        onToggleLocationActive={onToggleLocationActive}
+        onRefreshLocationBundle={onRefreshLocationBundle}
+      />
     );
   }
 

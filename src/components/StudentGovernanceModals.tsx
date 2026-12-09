@@ -10,6 +10,9 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  AddressSelection,
+  BdLocationDatabase,
+  BdPostcodeRecord,
   Language,
   NoticeItem,
   SchoolRecord,
@@ -17,19 +20,27 @@ import type {
   StudentRecord,
 } from '../types';
 import { ALL_CLASSES } from '../config/systemDefaults';
+import { INITIAL_BD_LOCATIONS } from '../config/bdLocations';
+import {
+  createEmptyAddressSelection,
+  formatFullBdAddress,
+} from '../utils/bdLocationEngine';
 import {
   IMPORTANT_FIELD_LABELS,
   type StudentEditPatch,
 } from '../utils/studentLifecycle';
 import { b, tr } from '../i18n/translations';
+import { CascadingLocationSelector } from './CascadingLocationSelector';
 
 /* 1. Admin Student Edit Modal */
 export const StudentEditModal: React.FC<{
   student: StudentRecord | null;
   lang: Language;
+  locationDb?: BdLocationDatabase;
+  postcodes?: BdPostcodeRecord[];
   onClose: () => void;
   onSave: (studentId: string, patch: StudentEditPatch) => void;
-}> = ({ student, lang, onClose, onSave }) => {
+}> = ({ student, lang, locationDb = INITIAL_BD_LOCATIONS, postcodes = [], onClose, onSave }) => {
   const [nameBn, setNameBn] = useState('');
   const [nameEn, setNameEn] = useState('');
   const [gender, setGender] = useState<'Male' | 'Female'>('Male');
@@ -40,6 +51,10 @@ export const StudentEditModal: React.FC<{
   const [guardianMobile, setGuardianMobile] = useState('');
   const [emergencyContact, setEmergencyContact] = useState('');
   const [address, setAddress] = useState('');
+  const [showLocationPicker, setShowLocationPicker] = useState(false);
+  const [addressSel, setAddressSel] = useState<AddressSelection>(() =>
+    createEmptyAddressSelection()
+  );
   const [bloodGroup, setBloodGroup] = useState('O+');
   const [className, setClassName] = useState('Class 4');
   const [section, setSection] = useState('ক (A)');
@@ -261,7 +276,18 @@ export const StudentEditModal: React.FC<{
               />
             </div>
             <div>
-              <label className="block font-semibold mb-1">{b('ঠিকানা', 'Address', lang)}</label>
+              <div className="flex items-center justify-between mb-1">
+                <label className="font-semibold">{b('ঠিকানা', 'Address', lang)}</label>
+                <button
+                  type="button"
+                  onClick={() => setShowLocationPicker((v) => !v)}
+                  className="text-[11px] font-semibold text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
+                >
+                  {showLocationPicker
+                    ? b('ড্রপডাউন লুকান', 'Hide Location Picker', lang)
+                    : b('বিভাগ-জেলা থেকে বাছাই করুন', 'Pick from BD Locations', lang)}
+                </button>
+              </div>
               <input
                 type="text"
                 value={address}
@@ -270,6 +296,23 @@ export const StudentEditModal: React.FC<{
               />
             </div>
           </div>
+
+          {showLocationPicker && (
+            <CascadingLocationSelector
+              value={addressSel}
+              onChange={(next) => {
+                setAddressSel(next);
+                const formatted = formatFullBdAddress(next, lang);
+                if (formatted) setAddress(formatted);
+              }}
+              locationDb={locationDb}
+              postcodes={postcodes}
+              lang={lang}
+              compact={true}
+              allowManualFallback={true}
+              allowAreaModeSwitch={true}
+            />
+          )}
 
           <div>
             <label className="block font-semibold mb-1">{b('সম্পাদনার কারণ / মন্তব্য', 'Reason / Audit Note', lang)}</label>

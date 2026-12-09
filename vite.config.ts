@@ -103,6 +103,17 @@ export default defineConfig(() => {
               },
             },
             {
+              urlPattern: ({url}) => /\/data\/bd-locations\/.*\.(json|geojson)$/i.test(url.pathname),
+              handler: 'StaleWhileRevalidate',
+              options: {
+                cacheName: 'psms-bd-locations-v2024',
+                expiration: {
+                  maxEntries: 25,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+              },
+            },
+            {
               urlPattern: ({request}) => request.destination === 'image',
               handler: 'CacheFirst',
               options: {

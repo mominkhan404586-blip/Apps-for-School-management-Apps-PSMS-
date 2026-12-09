@@ -436,13 +436,22 @@ export const PortalLandingHub: React.FC<PortalLandingHubProps> = ({
               >
                 {b('স্কুল ম্যানেজমেন্ট অ্যাপ লগইন', 'School Management App Login', lang)}
               </h1>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                {b(
-                  'Super Central Admin · School Admin · Teacher · Parent — একক নিরাপদ প্রবেশ',
-                  'Super Central Admin · School Admin · Teacher · Parent — Unified Sign In',
-                  lang
-                )}
-              </p>
+              <div className="space-y-0.5">
+                <p className="text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-300">
+                  {b(
+                    'আপনার শিক্ষা, আপনার ব্যবস্থাপনা',
+                    'Your Education, Your Management',
+                    lang
+                  )}
+                </p>
+                <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
+                  {b(
+                    'এক প্ল্যাটফর্মে আধুনিক শিক্ষা ব্যবস্থাপনা',
+                    'Modern Education Management in One Platform',
+                    lang
+                  )}
+                </p>
+              </div>
 
               {/* 3 Clean Primary Navigation Tabs */}
               <div

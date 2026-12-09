@@ -6,13 +6,15 @@ import {
   Building2,
   CheckCircle2,
   ClipboardCheck,
-  MapPin,
   PauseCircle,
   ShieldAlert,
   UserCog,
   X,
 } from 'lucide-react';
 import type {
+  AddressSelection,
+  BdLocationDatabase,
+  BdPostcodeRecord,
   Language,
   NoticeItem,
   SchoolAdminMember,
@@ -24,13 +26,20 @@ import type {
   SchoolTypeCode,
 } from '../types';
 import { b } from '../i18n/translations';
+import { INITIAL_BD_LOCATIONS } from '../config/bdLocations';
 import { SCHOOL_TYPE_OPTIONS } from '../utils/schoolConfigAndAddress';
+import {
+  createEmptyAddressSelection,
+  formatFullBdAddress,
+  hydrateAddressSelectionFromRecord,
+} from '../utils/bdLocationEngine';
 import {
   isDeactivationChecklistValid,
   type AdminManagementMode,
   type AdminManagementPayload,
   type SchoolEditPatch,
 } from '../utils/schoolLifecycle';
+import { CascadingLocationSelector } from './CascadingLocationSelector';
 
 const CATEGORY_OPTIONS: SchoolCategory[] = [
   'Government',
@@ -55,9 +64,11 @@ const PERMISSION_OPTIONS = [
 export const EditSchoolModal: React.FC<{
   school: SchoolRecord | null;
   lang: Language;
+  locationDb?: BdLocationDatabase;
+  postcodes?: BdPostcodeRecord[];
   onClose: () => void;
   onSave: (schoolId: string, patch: SchoolEditPatch) => void;
-}> = ({ school, lang, onClose, onSave }) => {
+}> = ({ school, lang, locationDb = INITIAL_BD_LOCATIONS, postcodes = [], onClose, onSave }) => {
   const [form, setForm] = useState<SchoolEditPatch>({
     nameBn: '',
     nameEn: '',
@@ -82,6 +93,9 @@ export const EditSchoolModal: React.FC<{
     establishedYear: '',
     headTeacher: '',
   });
+  const [addressSel, setAddressSel] = useState<AddressSelection>(() =>
+    createEmptyAddressSelection()
+  );
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -110,9 +124,25 @@ export const EditSchoolModal: React.FC<{
         establishedYear: school.establishedYear ?? '2000',
         headTeacher: school.headTeacher,
       });
+      setAddressSel(
+        hydrateAddressSelectionFromRecord(locationDb, {
+          addressSource: school.addressSource,
+          divisionId: school.divisionId,
+          districtId: school.districtId,
+          upazilaId: school.upazilaId,
+          unionId: school.unionId,
+          villageId: school.villageId,
+          divisionName: school.division,
+          districtName: school.district,
+          upazilaName: school.upazila,
+          unionName: school.union,
+          villageName: school.village,
+          fullAddress: school.fullAddress,
+        })
+      );
       setError('');
     }
-  }, [school]);
+  }, [school, locationDb]);
 
   if (!school) return null;
 
@@ -302,56 +332,50 @@ export const EditSchoolModal: React.FC<{
 
             {/* Address & GPS */}
             <div className="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800">
-              <div className="font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-                <MapPin className="w-4 h-4 text-emerald-600" />
-                {b('ঠিকানা ও অবস্থান (Address & GPS Coordinates)', 'Address & GPS Coordinates', lang)}
-              </div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                <input
-                  type="text"
-                  value={form.division}
-                  onChange={(e) => setForm((p) => ({ ...p, division: e.target.value }))}
-                  placeholder={b('বিভাগ', 'Division', lang)}
-                  className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
-                />
-                <input
-                  type="text"
-                  value={form.district}
-                  onChange={(e) => setForm((p) => ({ ...p, district: e.target.value }))}
-                  placeholder={b('জেলা', 'District', lang)}
-                  className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
-                />
-                <input
-                  type="text"
-                  value={form.upazila}
-                  onChange={(e) => setForm((p) => ({ ...p, upazila: e.target.value }))}
-                  placeholder={b('উপজেলা / থানা', 'Upazila', lang)}
-                  className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
-                />
-                <input
-                  type="text"
-                  value={form.union}
-                  onChange={(e) => setForm((p) => ({ ...p, union: e.target.value }))}
-                  placeholder={b('ইউনিয়ন / ওয়ার্ড', 'Union / Ward', lang)}
-                  className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
-                />
-                <input
-                  type="text"
-                  value={form.village}
-                  onChange={(e) => setForm((p) => ({ ...p, village: e.target.value }))}
-                  placeholder={b('গ্রাম / মহল্লা', 'Village / Area', lang)}
-                  className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
-                />
-                <input
-                  type="text"
-                  value={form.cluster}
-                  onChange={(e) => setForm((p) => ({ ...p, cluster: e.target.value }))}
-                  placeholder={b('ক্লাস্টার / জোন', 'Cluster', lang)}
-                  className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
-                />
-              </div>
+              <CascadingLocationSelector
+                value={addressSel}
+                onChange={(next) => {
+                  setAddressSel(next);
+                  const upz =
+                    next.upazilaName ||
+                    next.metroThanaName ||
+                    next.cityCorporationName ||
+                    '';
+                  const uni =
+                    next.unionName ||
+                    next.paurashavaName ||
+                    next.wardName ||
+                    '-';
+                  const formatted = formatFullBdAddress(next, lang);
+                  setForm((p) => ({
+                    ...p,
+                    division: next.divisionName || p.division,
+                    district: next.districtName || p.district,
+                    upazila: upz || p.upazila,
+                    union: uni || p.union,
+                    village: next.villageName || p.village,
+                    fullAddress: formatted || p.fullAddress,
+                  }));
+                }}
+                locationDb={locationDb}
+                postcodes={postcodes}
+                lang={lang}
+                compact={true}
+                allowManualFallback={true}
+                allowAreaModeSwitch={true}
+              />
               <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
-                <div className="sm:col-span-2">
+                <div>
+                  <label className="block font-semibold mb-1">{b('ক্লাস্টার / জোন', 'Cluster', lang)}</label>
+                  <input
+                    type="text"
+                    value={form.cluster}
+                    onChange={(e) => setForm((p) => ({ ...p, cluster: e.target.value }))}
+                    placeholder={b('ক্লাস্টার / জোন', 'Cluster', lang)}
+                    className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                  />
+                </div>
+                <div>
                   <label className="block font-semibold mb-1">{b('বিস্তারিত ঠিকানা', 'Full Street Address', lang)}</label>
                   <input
                     type="text"

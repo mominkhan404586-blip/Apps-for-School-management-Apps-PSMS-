@@ -14,6 +14,8 @@ import type {
   AttendanceNotificationDedupRecord,
   AuditLogEntry,
   BdLocationDatabase,
+  BdLocationDatasetBundle,
+  BdPostcodeRecord,
   ClassSectionRoomConfig,
   ClassTestQuizItem,
   ClassworkItem,
@@ -34,6 +36,7 @@ import type {
   LeaveRequestItem,
   LessonPlanItem,
   LocationNode,
+  LocationValidationAuditReport,
   MasterRoutineRecord,
   MasterSubjectFrameworkItem,
   NoticeImageAttachment,
@@ -155,6 +158,10 @@ import {
   type CreateLocalExamPayload,
 } from './utils/examGovernanceEngine';
 import { INITIAL_BD_LOCATIONS } from './config/bdLocations';
+import {
+  loadCompleteBangladeshLocations,
+  saveLocationOverride,
+} from './utils/bdLocationEngine';
 import { canAccessSchoolData, canAccessStudentData } from './utils/rbacAndGrading';
 import { getSchoolTypeConfig } from './utils/schoolConfigAndAddress';
 import {
@@ -591,6 +598,37 @@ export default function App() {
     );
   });
   const [locationDb, setLocationDb] = useState<BdLocationDatabase>(INITIAL_BD_LOCATIONS);
+  const [locationPostcodes, setLocationPostcodes] = useState<BdPostcodeRecord[]>([]);
+  const [locationAuditReport, setLocationAuditReport] =
+    useState<LocationValidationAuditReport | null>(null);
+  const [locationLoadedSource, setLocationLoadedSource] =
+    useState<BdLocationDatasetBundle['loadedSource']>('static_seed');
+
+  useEffect(() => {
+    let active = true;
+    loadCompleteBangladeshLocations()
+      .then((bundle) => {
+        if (!active) return;
+        setLocationDb(bundle.db);
+        setLocationPostcodes(bundle.postcodes);
+        setLocationAuditReport(bundle.auditReport);
+        setLocationLoadedSource(bundle.loadedSource);
+      })
+      .catch(() => {
+        // Initial static seed stays active on network failure
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleRefreshLocationBundle = useCallback(async () => {
+    const bundle = await loadCompleteBangladeshLocations({ forceNetworkRefresh: true });
+    setLocationDb(bundle.db);
+    setLocationPostcodes(bundle.postcodes);
+    setLocationAuditReport(bundle.auditReport);
+    setLocationLoadedSource(bundle.loadedSource);
+  }, []);
   const [requests, setRequests] = useState<ApprovalRequest[]>(
     () => initialPersistedDomain?.requests ?? []
   );
@@ -6233,18 +6271,44 @@ export default function App() {
   };
 
   const handleAddLocationNode = (level: keyof BdLocationDatabase, node: LocationNode) => {
+    const stampedNode: LocationNode = {
+      ...node,
+      updatedAt: new Date().toISOString(),
+      createdAt: node.createdAt ?? new Date().toISOString(),
+    };
     setLocationDb((prev) => ({
       ...prev,
-      [level]: [node, ...prev[level]],
+      [level]: [stampedNode, ...(prev[level] || [])],
     }));
+    saveLocationOverride({
+      level,
+      node: stampedNode,
+      action: 'upsert',
+      updatedAt: new Date().toISOString(),
+      updatedBy: authenticatedSession?.displayName || 'Central Admin',
+    });
     showToast(b(`নতুন লোকেশন "${node.nameBn}" যুক্ত হয়েছে।`, `Added location "${node.nameEn}".`, lang));
   };
 
   const handleToggleLocationActive = (level: keyof BdLocationDatabase, nodeId: string) => {
+    let toggledNode: LocationNode | null = null;
     setLocationDb((prev) => ({
       ...prev,
-      [level]: prev[level].map((n) => (n.id === nodeId ? { ...n, isActive: !n.isActive } : n)),
+      [level]: (prev[level] || []).map((n) => {
+        if (n.id !== nodeId) return n;
+        toggledNode = { ...n, isActive: !n.isActive, updatedAt: new Date().toISOString() };
+        return toggledNode;
+      }),
     }));
+    if (toggledNode) {
+      saveLocationOverride({
+        level,
+        node: toggledNode,
+        action: 'toggle',
+        updatedAt: new Date().toISOString(),
+        updatedBy: authenticatedSession?.displayName || 'Central Admin',
+      });
+    }
   };
 
   const handleDeleteSchool = (schoolId: string, reason: string) => {
@@ -12048,6 +12112,10 @@ export default function App() {
               notices={notices}
               notifications={notifications}
               locationDb={locationDb}
+              locationPostcodes={locationPostcodes}
+              locationAuditReport={locationAuditReport}
+              locationLoadedSource={locationLoadedSource}
+              onRefreshLocationBundle={handleRefreshLocationBundle}
               onOpenConfirm={(cfg) => setConfirmState({ ...cfg, open: true })}
               onOpenSchoolReg={(mode) => setSchoolRegModal({ open: true, mode })}
               onOpenAddAdmin={() => setAddAdminOpen(true)}
@@ -12289,6 +12357,8 @@ export default function App() {
               searchQuery={searchQuery}
               ownSchool={schoolAdminOwnSchool}
               allSchools={schools}
+              locationDb={locationDb}
+              locationPostcodes={locationPostcodes}
               onSwitchActiveSchool={(id) => {
                 if (authenticatedSchoolLockId) {
                   showToast(
@@ -13087,6 +13157,8 @@ export default function App() {
                     : schoolAdminOwnSchool?.headTeacher ?? 'School Admin'
               }
               autoActivate={admissionActorRole !== 'teacher'}
+              locationDb={locationDb}
+              postcodes={locationPostcodes}
               onClose={() => setTeacherStudentAdmissionOpen(false)}
               onStudentAdmitted={handleAddStudent}
             />
@@ -13099,6 +13171,7 @@ export default function App() {
         mode={schoolRegModal.mode}
         lang={lang}
         locationDb={locationDb}
+        postcodes={locationPostcodes}
         existingSchools={schools}
         onClose={() => setSchoolRegModal((p) => ({ ...p, open: false }))}
         onRegisterSchool={handleRegisterSchool}
@@ -13246,6 +13319,8 @@ export default function App() {
         schools={schools}
         existingTeachers={teachers}
         lang={lang}
+        locationDb={locationDb}
+        postcodes={locationPostcodes}
         onClose={() => setPublicTeacherRegOpen(false)}
         onRegister={(newTeacher, password) => handleRegisterTeacher(newTeacher, password)}
       />
@@ -13342,6 +13417,8 @@ export default function App() {
         admins={authenticatedSession?.role === 'central_admin' ? adminAccounts : []}
         students={students}
         existingParents={registeredParents}
+        locationDb={locationDb}
+        postcodes={locationPostcodes}
         onRegistered={async (parent, updatedStudents, _autoLogin, rawPassword): Promise<PortalRegistrationOutcome> => {
           const prevParents = registeredParents;
           const prevStudents = students;

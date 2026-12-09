@@ -24,8 +24,11 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  AddressSelection,
   AssignmentItem,
   AuditLogEntry,
+  BdLocationDatabase,
+  BdPostcodeRecord,
   ClassworkItem,
   CurriculumUnit,
   DailyLessonHomeworkItem,
@@ -54,6 +57,8 @@ import type {
   TeacherRecord,
 } from '../types';
 import { b } from '../i18n/translations';
+import { INITIAL_BD_LOCATIONS } from '../config/bdLocations';
+import { createEmptyAddressSelection, formatFullBdAddress } from '../utils/bdLocationEngine';
 import { PARENT_NAV } from './Sidebar';
 import { GuardianViews } from './GuardianViews';
 import {
@@ -68,12 +73,15 @@ import {
 import { resolveGenderAwareAvatar } from '../utils/userAccountProfileEngine';
 import { DEFAULT_NOTIFICATION_PREFERENCES } from '../utils/notificationAndNoticeEngine';
 import type { ConfirmDialogState } from './Modals';
+import { CascadingLocationSelector } from './CascadingLocationSelector';
 
 export type ParentProfileSubTab = 'overview' | 'children' | 'dashboard_visit' | 'activity';
 
 interface ParentEditModalProps {
   parent: ParentAccountRecord | null;
   lang: Language;
+  locationDb?: BdLocationDatabase;
+  postcodes?: BdPostcodeRecord[];
   onClose: () => void;
   onSave: (parentId: string, patch: ParentProfileEditPatch) => void;
 }
@@ -81,6 +89,8 @@ interface ParentEditModalProps {
 export const ParentEditModal: React.FC<ParentEditModalProps> = ({
   parent,
   lang,
+  locationDb = INITIAL_BD_LOCATIONS,
+  postcodes = [],
   onClose,
   onSave,
 }) => {
@@ -88,6 +98,10 @@ export const ParentEditModal: React.FC<ParentEditModalProps> = ({
   const [mobile, setMobile] = useState(parent?.mobile ?? '');
   const [email, setEmail] = useState(parent?.email ?? '');
   const [address, setAddress] = useState(parent?.address ?? '');
+  const [showLocPicker, setShowLocPicker] = useState(false);
+  const [addressSel, setAddressSel] = useState<AddressSelection>(() =>
+    createEmptyAddressSelection()
+  );
   const [gender, setGender] = useState<'Male' | 'Female' | 'Other'>(
     parent?.gender === 'Female' || parent?.gender === 'Male' || parent?.gender === 'Other'
       ? parent.gender
@@ -237,8 +251,35 @@ export const ParentEditModal: React.FC<ParentEditModalProps> = ({
             </div>
           </div>
 
-          <div>
-            <label className="block font-semibold mb-1">{b('ঠিকানা', 'Address', lang)}</label>
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <label className="font-semibold">{b('ঠিকানা', 'Address', lang)}</label>
+              <button
+                type="button"
+                onClick={() => setShowLocPicker((v) => !v)}
+                className="text-[11px] font-semibold text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
+              >
+                {showLocPicker
+                  ? b('ড্রপডাউন লুকান', 'Hide BD Location Selector', lang)
+                  : b('BD বিভাগ-জেলা-উপজেলা থেকে বাছাই করুন', 'Select via BD Locations', lang)}
+              </button>
+            </div>
+            {showLocPicker && (
+              <CascadingLocationSelector
+                value={addressSel}
+                onChange={(next) => {
+                  setAddressSel(next);
+                  const formatted = formatFullBdAddress(next, lang);
+                  if (formatted) setAddress(formatted);
+                }}
+                locationDb={locationDb}
+                postcodes={postcodes}
+                lang={lang}
+                compact={true}
+                allowManualFallback={true}
+                allowAreaModeSwitch={true}
+              />
+            )}
             <input
               type="text"
               data-testid="parent-edit-address"

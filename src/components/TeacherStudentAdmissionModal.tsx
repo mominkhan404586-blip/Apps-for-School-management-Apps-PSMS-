@@ -8,6 +8,8 @@ import {
 } from 'lucide-react';
 import type {
   AddressSelection,
+  BdLocationDatabase,
+  BdPostcodeRecord,
   Language,
   SchoolRecord,
   StudentRecord,
@@ -18,12 +20,20 @@ import {
   admitStudent6Part,
   checkDuplicateStudent,
 } from '../utils/adminAndTeacherIdentityEngine';
+import { validateAddressHierarchy } from '../utils/schoolConfigAndAddress';
+import {
+  createEmptyAddressSelection,
+  formatFullBdAddress,
+} from '../utils/bdLocationEngine';
+import { CascadingLocationSelector } from './CascadingLocationSelector';
 
 interface TeacherStudentAdmissionModalProps {
   open: boolean;
   lang: Language;
   school: SchoolRecord;
   schools?: SchoolRecord[];
+  locationDb?: BdLocationDatabase;
+  postcodes?: BdPostcodeRecord[];
   allowSchoolSelection?: boolean;
   students: StudentRecord[];
   admittedByTeacherId?: string;
@@ -38,6 +48,8 @@ export const TeacherStudentAdmissionModal: React.FC<TeacherStudentAdmissionModal
   lang,
   school,
   schools,
+  locationDb = INITIAL_BD_LOCATIONS,
+  postcodes = [],
   allowSchoolSelection = false,
   students,
   admittedByTeacherId,
@@ -72,9 +84,9 @@ export const TeacherStudentAdmissionModal: React.FC<TeacherStudentAdmissionModal
   const [guardianMobile, setGuardianMobile] = useState('');
   const [emergencyContact, setEmergencyContact] = useState('');
 
-  const [addressSource, setAddressSource] = useState<'AUTOMATIC' | 'MANUAL'>('AUTOMATIC');
-  const [divisionId, setDivisionId] = useState(INITIAL_BD_LOCATIONS.divisions[0]?.id ?? 'div-dhk');
-  const [manualAddressText, setManualAddressText] = useState('');
+  const [addressSel, setAddressSel] = useState<AddressSelection>(() =>
+    createEmptyAddressSelection({ addressSource: 'AUTOMATIC', areaMode: 'rural' })
+  );
 
   const [prevNotApplicable, setPrevNotApplicable] = useState(true);
   const [prevSchoolName, setPrevSchoolName] = useState('');
@@ -105,29 +117,19 @@ export const TeacherStudentAdmissionModal: React.FC<TeacherStudentAdmissionModal
 
   if (!open) return null;
 
-  const selectedDiv = INITIAL_BD_LOCATIONS.divisions.find((d) => d.id === divisionId);
-  const selectedDist = INITIAL_BD_LOCATIONS.districts.find((d) => d.parentId === divisionId);
-  const selectedUpz = INITIAL_BD_LOCATIONS.upazilas.find((u) => u.parentId === selectedDist?.id);
-
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    const addrCheck = validateAddressHierarchy(addressSel, locationDb);
+    if (!addrCheck.valid) {
+      setError(b(addrCheck.errorBn ?? 'সঠিক ঠিকানা নির্বাচন করুন।', addrCheck.errorEn ?? 'Please select a valid address.', lang));
+      return;
+    }
+    const formattedAddress =
+      (addressSel.fullAddress || '').trim() || formatFullBdAddress(addressSel, lang);
     const addressObj: AddressSelection = {
-      addressSource,
-      divisionId: addressSource === 'AUTOMATIC' ? divisionId : '',
-      districtId: addressSource === 'AUTOMATIC' ? selectedDist?.id ?? '' : '',
-      upazilaId: addressSource === 'AUTOMATIC' ? selectedUpz?.id ?? '' : '',
-      unionId: '',
-      villageId: '',
-      divisionName: selectedDiv?.nameBn ?? 'ঢাকা',
-      districtName: selectedDist?.nameBn ?? 'ঢাকা',
-      upazilaName: selectedUpz?.nameBn ?? 'মিরপুর',
-      unionName: '',
-      villageName: '',
-      fullAddress:
-        addressSource === 'MANUAL'
-          ? manualAddressText.trim() || 'ম্যানুয়াল ঠিকানা'
-          : `${selectedUpz?.nameBn ?? ''}, ${selectedDist?.nameBn ?? ''}, ${selectedDiv?.nameBn ?? ''}`,
+      ...addressSel,
+      fullAddress: formattedAddress,
     };
 
     const docs: string[] = [];
@@ -355,22 +357,27 @@ export const TeacherStudentAdmissionModal: React.FC<TeacherStudentAdmissionModal
 
               {/* Part 4: Address */}
               <div className="space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <div className="font-bold text-sm text-blue-800 dark:text-blue-400">৪. ঠিকানা (Address)</div>
-                  <label className="inline-flex items-center gap-1.5 font-semibold cursor-pointer">
-                    <input type="checkbox" checked={addressSource === 'MANUAL'} onChange={(e) => setAddressSource(e.target.checked ? 'MANUAL' : 'AUTOMATIC')} />
-                    Manual Entry
-                  </label>
-                </div>
-                {addressSource === 'AUTOMATIC' ? (
-                  <select value={divisionId} onChange={(e) => setDivisionId(e.target.value)} className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
-                    {INITIAL_BD_LOCATIONS.divisions.map((d) => (
-                      <option key={d.id} value={d.id}>{d.nameBn} ({d.nameEn})</option>
-                    ))}
-                  </select>
-                ) : (
-                  <input type="text" value={manualAddressText} onChange={(e) => setManualAddressText(e.target.value)} placeholder="গ্রাম / রোড / ডাকঘর / উপজেলা / জেলা" className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
-                )}
+                <CascadingLocationSelector
+                  value={addressSel}
+                  onChange={(next) => {
+                    setAddressSel(next);
+                    setError('');
+                  }}
+                  locationDb={locationDb}
+                  postcodes={postcodes}
+                  lang={lang}
+                  compact={true}
+                  allowManualFallback={true}
+                  allowAreaModeSwitch={true}
+                  labelPrefix={b('৪. ', '4. ', lang)}
+                />
+                <input
+                  type="text"
+                  value={addressSel.fullAddress}
+                  onChange={(e) => setAddressSel((prev) => ({ ...prev, fullAddress: e.target.value }))}
+                  placeholder={b('বাড়ি/রোড নং বা অতিরিক্ত ঠিকানা (ঐচ্ছিক)', 'House / Road / Street detail (optional)', lang)}
+                  className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                />
               </div>
 
               {/* Part 5: Previous School */}

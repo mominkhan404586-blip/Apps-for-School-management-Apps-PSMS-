@@ -46,6 +46,8 @@ import type {
   AcademicYearRecord,
   AssignmentItem,
   AuditLogEntry,
+  BdLocationDatabase,
+  BdPostcodeRecord,
   ClassSectionRoomConfig,
   ClassTestQuizItem,
   ClassworkItem,
@@ -413,6 +415,8 @@ interface SchoolAdminViewsProps {
     student?: StudentRecord;
     parentNotified?: boolean;
   };
+  locationDb?: BdLocationDatabase;
+  locationPostcodes?: BdPostcodeRecord[];
 }
 
 export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
@@ -571,6 +575,8 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
   promotionHistory = [],
   onCommitPromotionOrRelease,
   onRecordEntryExitScan,
+  locationDb,
+  locationPostcodes,
 }) => {
   const [classFilter, setClassFilter] = useState('all');
   const [payMethod, setPayMethod] = useState<FeeRecord['method']>('bKash');
@@ -1631,6 +1637,8 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
         attendanceHistory={attendanceHistory}
         registeredParents={registeredParents}
         onVisitParent={(parent) => openParentProfile(parent.id, 'overview')}
+        locationDb={locationDb}
+        postcodes={locationPostcodes}
       />
     );
   }
@@ -1751,6 +1759,8 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
           <ParentEditModal
             parent={editingParent}
             lang={lang}
+            locationDb={locationDb}
+            postcodes={locationPostcodes}
             onClose={() => setEditingParentId(null)}
             onSave={onEditParent}
           />

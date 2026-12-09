@@ -2954,6 +2954,39 @@ async function startServer() {
     res.send(JSON.stringify(sanitizedExport, null, 2));
   });
 
+  app.get('/api/locations/status', (_req, res) => {
+    try {
+      const reportPath = path.resolve(process.cwd(), 'public/data/bd-locations/validation_audit_report.json');
+      if (!fs.existsSync(reportPath)) {
+        res.status(404).json({ ok: false, error: 'Location audit report not generated yet.' });
+        return;
+      }
+      const report = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
+      res.json({ ok: true, report });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/locations/pipeline/refresh', async (req, res) => {
+    const caller = await authenticateCaller(req);
+    if (!caller) {
+      res.status(401).json({ ok: false, error: 'Authentication required.' });
+      return;
+    }
+    if (!caller.isCentralAdmin) {
+      res.status(403).json({ ok: false, error: 'Only Super Central Admin can refresh the official location pipeline.' });
+      return;
+    }
+    try {
+      const { runBangladeshLocationPipeline } = await import('./scripts/bd-location-pipeline');
+      const result = await runBangladeshLocationPipeline();
+      res.json({ ok: true, auditReport: result.auditReport });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
   const isProduction = process.env.NODE_ENV === 'production';
   const httpServer = http.createServer(app);
   const enableHmr = process.env.ENABLE_HMR === 'true' && process.env.DISABLE_HMR !== 'true';

@@ -940,6 +940,59 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["subjectId", "institutionId", "schoolId", "yearId", "classId", "ownerUid", "code", "nameBn", "nameEn", "status", "createdAt", "updatedAt"]
+    },
+    "BdLocationRecord": {
+      "title": "BdLocationRecord",
+      "description": "Normalized official Bangladesh administrative and urban location node (BBS 2024 / UN OCHA COD-AB).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name_bn": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "name_en": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "location_type": {
+          "type": "string",
+          "enum": ["division", "district", "upazila", "union", "village", "city_corporation", "paurashava", "metro_thana", "ward"]
+        },
+        "parent_id": { "type": ["string", "null"], "maxLength": 128 },
+        "division_id": { "type": ["string", "null"], "maxLength": 128 },
+        "district_id": { "type": ["string", "null"], "maxLength": 128 },
+        "upazila_id": { "type": ["string", "null"], "maxLength": 128 },
+        "union_id": { "type": ["string", "null"], "maxLength": 128 },
+        "city_id": { "type": ["string", "null"], "maxLength": 128 },
+        "ward_id": { "type": ["string", "null"], "maxLength": 128 },
+        "official_code": { "type": ["string", "null"], "maxLength": 64 },
+        "postcode": { "type": ["string", "null"], "maxLength": 16 },
+        "lat": { "type": ["number", "null"] },
+        "lon": { "type": ["number", "null"] },
+        "area_sqkm": { "type": ["number", "null"] },
+        "source": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "source_year": { "type": "integer" },
+        "verification_status": { "type": "string", "enum": ["verified", "unverified"] },
+        "verification_note": { "type": ["string", "null"], "maxLength": 200 },
+        "is_active": { "type": "boolean" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" },
+        "synced_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name_bn", "name_en", "location_type", "source", "source_year", "verification_status", "is_active", "created_at", "updated_at", "synced_at"]
+    },
+    "LocationSyncMetaRecord": {
+      "title": "LocationSyncMetaRecord",
+      "description": "Batch import manifest, checksum, audit counts, and sync history for Bangladesh location collections.",
+      "type": "object",
+      "properties": {
+        "metaId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "pipelineVersion": { "type": "string", "minLength": 1, "maxLength": 48 },
+        "referenceStandard": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "sourceYear": { "type": "integer" },
+        "counts": { "type": "object" },
+        "verificationBreakdown": { "type": "object" },
+        "syncedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "status": { "type": "string", "enum": ["idle", "syncing", "completed", "partial"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["metaId", "pipelineVersion", "referenceStandard", "sourceYear", "counts", "syncedByUid", "status", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -1066,6 +1119,38 @@
     "/institutions/{institutionId}/academicYears/{yearId}/classes/{classId}/subjects/{subjectId}": {
       "schema": { "$ref": "#/entities/InstitutionSubjectRecord" },
       "description": "Unlimited class-scoped subject definitions under an academic year."
+    },
+    "/locations_divisions/{locId}": {
+      "schema": { "$ref": "#/entities/BdLocationRecord" },
+      "description": "All 8 official administrative divisions of Bangladesh."
+    },
+    "/locations_districts/{locId}": {
+      "schema": { "$ref": "#/entities/BdLocationRecord" },
+      "description": "All 64 official administrative districts (zilas) of Bangladesh."
+    },
+    "/locations_upazilas/{locId}": {
+      "schema": { "$ref": "#/entities/BdLocationRecord" },
+      "description": "All 495 official administrative upazilas of Bangladesh (strictly separated from metro thanas)."
+    },
+    "/locations_unions/{locId}": {
+      "schema": { "$ref": "#/entities/BdLocationRecord" },
+      "description": "Official BBS Union Parishads and legacy flagged entries linked to parent upazilas/metro areas."
+    },
+    "/locations_villages/{locId}": {
+      "schema": { "$ref": "#/entities/BdLocationRecord" },
+      "description": "Verified villages and urban residential areas linked to parent unions/wards/cities."
+    },
+    "/locations_cities/{locId}": {
+      "schema": { "$ref": "#/entities/BdLocationRecord" },
+      "description": "City Corporations, Paurashavas (municipalities), and Metropolitan Thanas."
+    },
+    "/locations_wards/{locId}": {
+      "schema": { "$ref": "#/entities/BdLocationRecord" },
+      "description": "Urban wards under City Corporations and Paurashavas."
+    },
+    "/locations_sync_meta/{metaId}": {
+      "schema": { "$ref": "#/entities/LocationSyncMetaRecord" },
+      "description": "Central Admin sync manifest, audit summary, and batch import history."
     }
   }
 }

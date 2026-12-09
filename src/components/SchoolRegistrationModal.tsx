@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import {
   ArrowRight,
   Building2,
@@ -6,7 +6,6 @@ import {
   FileText,
   Info,
   MailCheck,
-  MapPin,
   PenLine,
   RefreshCw,
   Search,
@@ -14,8 +13,9 @@ import {
   X,
 } from 'lucide-react';
 import type {
-  AddressSource,
+  AddressSelection,
   BdLocationDatabase,
+  BdPostcodeRecord,
   Language,
   SchoolRecord,
   SchoolTypeCode,
@@ -25,10 +25,15 @@ import {
   SCHOOL_TYPE_OPTIONS,
   validateAddressHierarchy,
 } from '../utils/schoolConfigAndAddress';
+import {
+  createEmptyAddressSelection,
+  formatFullBdAddress,
+} from '../utils/bdLocationEngine';
 import { generateStandardSchoolId } from '../utils/adminAndTeacherIdentityEngine';
 import { RECOMMENDED_SCHOOL_COVERS } from '../config/systemDefaults';
 import { resendVerificationWithCredentials } from '../firebase';
 import { b, tr } from '../i18n/translations';
+import { CascadingLocationSelector } from './CascadingLocationSelector';
 
 export interface PortalRegistrationOutcome {
   ok: boolean;
@@ -43,6 +48,7 @@ interface SchoolRegistrationModalProps {
   mode: 'ONLINE' | 'MANUAL';
   lang: Language;
   locationDb: BdLocationDatabase;
+  postcodes?: BdPostcodeRecord[];
   existingSchools?: SchoolRecord[];
   onClose: () => void;
   onRegisterSchool: (
@@ -55,6 +61,7 @@ export const SchoolRegistrationModal: React.FC<SchoolRegistrationModalProps> = (
   mode,
   lang,
   locationDb,
+  postcodes = [],
   existingSchools = [],
   onClose,
   onRegisterSchool,
@@ -77,19 +84,9 @@ export const SchoolRegistrationModal: React.FC<SchoolRegistrationModalProps> = (
   const [customSchoolType, setCustomSchoolType] = useState('');
 
   // Bangladesh Address Selection (Automatic Cascading vs Manual Entry Fallback)
-  const [addressSource, setAddressSource] = useState<AddressSource>('AUTOMATIC');
-  const [divisionId, setDivisionId] = useState('div-dhk');
-  const [districtId, setDistrictId] = useState('dist-dhk');
-  const [upazilaId, setUpazilaId] = useState('upz-mirpur');
-  const [unionId, setUnionId] = useState('uni-pallabi');
-  const [villageId, setVillageId] = useState('vil-mirpur10');
-
-  const [manualDivision, setManualDivision] = useState('');
-  const [manualDistrict, setManualDistrict] = useState('');
-  const [manualUpazila, setManualUpazila] = useState('');
-  const [manualUnion, setManualUnion] = useState('');
-  const [manualVillage, setManualVillage] = useState('');
-  const [fullAddress, setFullAddress] = useState('');
+  const [addressSel, setAddressSel] = useState<AddressSelection>(() =>
+    createEmptyAddressSelection({ addressSource: 'AUTOMATIC', areaMode: 'rural' })
+  );
   const [docName, setDocName] = useState('বিদ্যালয়_নিবন্ধন_ও_EIIN_সনদ.pdf');
   const [error, setError] = useState('');
   const [submittedReceipt, setSubmittedReceipt] = useState<{
@@ -102,27 +99,6 @@ export const SchoolRegistrationModal: React.FC<SchoolRegistrationModalProps> = (
   } | null>(null);
   const [resendBusy, setResendBusy] = useState(false);
   const [resendNotice, setResendNotice] = useState<string | null>(null);
-
-  const activeDivisions = useMemo(
-    () => locationDb.divisions.filter((d) => d.isActive),
-    [locationDb.divisions]
-  );
-  const activeDistricts = useMemo(
-    () => locationDb.districts.filter((d) => d.isActive && d.parentId === divisionId),
-    [locationDb.districts, divisionId]
-  );
-  const activeUpazilas = useMemo(
-    () => locationDb.upazilas.filter((u) => u.isActive && u.parentId === districtId),
-    [locationDb.upazilas, districtId]
-  );
-  const activeUnions = useMemo(
-    () => locationDb.unions.filter((u) => u.isActive && u.parentId === upazilaId),
-    [locationDb.unions, upazilaId]
-  );
-  const activeVillages = useMemo(
-    () => locationDb.villages.filter((v) => v.isActive && v.parentId === unionId),
-    [locationDb.villages, unionId]
-  );
 
   if (!open) return null;
 
@@ -138,6 +114,7 @@ export const SchoolRegistrationModal: React.FC<SchoolRegistrationModalProps> = (
     setEmail('');
     setSchoolPassword('');
     setHeadTeacher('');
+    setAddressSel(createEmptyAddressSelection({ addressSource: 'AUTOMATIC', areaMode: 'rural' }));
     setError('');
     onClose();
   };
@@ -187,37 +164,6 @@ export const SchoolRegistrationModal: React.FC<SchoolRegistrationModalProps> = (
   const effectiveType: SchoolTypeCode = manualSchoolTypeMode ? 'OTHER' : schoolType;
   const typePreview = getSchoolTypeConfig(effectiveType);
 
-  // Strict cascading resets when any parent changes
-  const handleDivisionChange = (newDivId: string) => {
-    setDivisionId(newDivId);
-    setDistrictId('');
-    setUpazilaId('');
-    setUnionId('');
-    setVillageId('');
-    setError('');
-  };
-
-  const handleDistrictChange = (newDistId: string) => {
-    setDistrictId(newDistId);
-    setUpazilaId('');
-    setUnionId('');
-    setVillageId('');
-    setError('');
-  };
-
-  const handleUpazilaChange = (newUpzId: string) => {
-    setUpazilaId(newUpzId);
-    setUnionId('');
-    setVillageId('');
-    setError('');
-  };
-
-  const handleUnionChange = (newUnionId: string) => {
-    setUnionId(newUnionId);
-    setVillageId('');
-    setError('');
-  };
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!nameBn.trim() || !code.trim() || !headTeacher.trim() || !mobile.trim()) {
@@ -259,29 +205,7 @@ export const SchoolRegistrationModal: React.FC<SchoolRegistrationModalProps> = (
       return;
     }
 
-    const divObj = locationDb.divisions.find((d) => d.id === divisionId);
-    const distObj = locationDb.districts.find((d) => d.id === districtId);
-    const upzObj = locationDb.upazilas.find((u) => u.id === upazilaId);
-    const uniObj = locationDb.unions.find((u) => u.id === unionId);
-    const vilObj = locationDb.villages.find((v) => v.id === villageId);
-
-    const addrValidation = validateAddressHierarchy(
-      {
-        addressSource,
-        divisionId,
-        districtId,
-        upazilaId,
-        unionId,
-        villageId,
-        divisionName: addressSource === 'MANUAL' ? manualDivision : divObj?.nameBn ?? '',
-        districtName: addressSource === 'MANUAL' ? manualDistrict : distObj?.nameBn ?? '',
-        upazilaName: addressSource === 'MANUAL' ? manualUpazila : upzObj?.nameBn ?? '',
-        unionName: addressSource === 'MANUAL' ? manualUnion : uniObj?.nameBn ?? '',
-        villageName: addressSource === 'MANUAL' ? manualVillage : vilObj?.nameBn ?? '',
-        fullAddress,
-      },
-      locationDb
-    );
+    const addrValidation = validateAddressHierarchy(addressSel, locationDb);
 
     if (!addrValidation.valid) {
       setError(b(addrValidation.errorBn ?? 'সঠিক ঠিকানা দিন।', addrValidation.errorEn ?? 'Invalid address.', lang));
@@ -300,6 +224,22 @@ export const SchoolRegistrationModal: React.FC<SchoolRegistrationModalProps> = (
             : 'Private';
     const classRangeStr = `${typePreview.defaultClasses[0]} – ${typePreview.defaultClasses[typePreview.defaultClasses.length - 1]}`;
     const adminUser = `head_${cleanCode.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
+    const isAuto = addressSel.addressSource === 'AUTOMATIC';
+    const resolvedUpazila = (
+      addressSel.upazilaName ||
+      addressSel.metroThanaName ||
+      addressSel.cityCorporationName ||
+      ''
+    ).trim();
+    const resolvedUnion = (
+      addressSel.unionName ||
+      addressSel.paurashavaName ||
+      addressSel.wardName ||
+      '-'
+    ).trim();
+    const resolvedVillage = (addressSel.villageName || '-').trim();
+    const formattedAddress =
+      (addressSel.fullAddress || '').trim() || formatFullBdAddress(addressSel, lang);
 
     const standardPublicId = generateStandardSchoolId(existingSchools);
     const newSchool: SchoolRecord = {
@@ -320,19 +260,23 @@ export const SchoolRegistrationModal: React.FC<SchoolRegistrationModalProps> = (
       mobile: mobile.trim(),
       email: cleanEmail,
       cluster: cluster.trim() || 'সাধারণ ক্লাস্টার',
-      division: addressSource === 'MANUAL' ? manualDivision.trim() : divObj?.nameBn ?? '',
-      district: addressSource === 'MANUAL' ? manualDistrict.trim() : distObj?.nameBn ?? '',
-      upazila: addressSource === 'MANUAL' ? manualUpazila.trim() : upzObj?.nameBn ?? '',
-      union: addressSource === 'MANUAL' ? manualUnion.trim() || '-' : uniObj?.nameBn ?? '-',
-      village: addressSource === 'MANUAL' ? manualVillage.trim() || '-' : vilObj?.nameBn ?? '-',
-      divisionId: addressSource === 'AUTOMATIC' ? divisionId : undefined,
-      districtId: addressSource === 'AUTOMATIC' ? districtId : undefined,
-      upazilaId: addressSource === 'AUTOMATIC' ? upazilaId : undefined,
-      unionId: addressSource === 'AUTOMATIC' ? unionId || undefined : undefined,
-      villageId: addressSource === 'AUTOMATIC' ? villageId || undefined : undefined,
-      fullAddress: fullAddress.trim() || `${addressSource === 'MANUAL' ? manualUpazila : upzObj?.nameBn}, ${addressSource === 'MANUAL' ? manualDistrict : distObj?.nameBn}`,
-      addressSource,
-      addressVerified: addressSource === 'AUTOMATIC',
+      division: addressSel.divisionName.trim(),
+      district: addressSel.districtName.trim(),
+      upazila: resolvedUpazila,
+      union: resolvedUnion || '-',
+      village: resolvedVillage || '-',
+      divisionId: isAuto ? addressSel.divisionId || undefined : undefined,
+      districtId: isAuto ? addressSel.districtId || undefined : undefined,
+      upazilaId: isAuto
+        ? addressSel.upazilaId || addressSel.metroThanaId || addressSel.cityCorporationId || undefined
+        : undefined,
+      unionId: isAuto
+        ? addressSel.unionId || addressSel.wardId || addressSel.paurashavaId || undefined
+        : undefined,
+      villageId: isAuto ? addressSel.villageId || undefined : undefined,
+      fullAddress: formattedAddress,
+      addressSource: addressSel.addressSource,
+      addressVerified: isAuto,
       headTeacher: headTeacher.trim(),
       headTeacherMobile: headTeacherMobile.trim() || mobile.trim(),
       adminUsername: adminUser,
@@ -370,7 +314,7 @@ export const SchoolRegistrationModal: React.FC<SchoolRegistrationModalProps> = (
           action: mode === 'MANUAL' ? 'Manual Registration Created' : 'Online Application Submitted',
           fromStatus: 'New',
           toStatus: 'pending',
-          note: `Method: ${mode}, Address: ${addressSource}`,
+          note: `Method: ${mode}, Address: ${addressSel.addressSource}`,
         },
       ],
     };
@@ -752,172 +696,29 @@ export const SchoolRegistrationModal: React.FC<SchoolRegistrationModalProps> = (
           </div>
 
           {/* C. Bangladesh Administrative Address (Automatic Cascading + Manual Entry Fallback) */}
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 font-bold text-sm text-slate-900 dark:text-white">
-                <MapPin className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
-                {b('৩. বাংলাদেশ প্রশাসনিক ঠিকানা (বিভাগ → জেলা → উপজেলা → ইউনিয়ন → গ্রাম)', '3. Bangladesh Address Hierarchy', lang)}
-              </div>
-              <button
-                type="button"
-                onClick={() => setAddressSource((s) => (s === 'AUTOMATIC' ? 'MANUAL' : 'AUTOMATIC'))}
-                className="px-3 py-1 rounded-lg border border-slate-200 dark:border-slate-700 font-semibold text-blue-700 dark:text-blue-400 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-              >
-                {addressSource === 'AUTOMATIC'
-                  ? b('তথ্য খুঁজে পাচ্ছেন না? → Manual Entry / নিজে লিখুন', "Location not listed? → Manual Entry", lang)
-                  : b('Verified Dropdown-এ ফিরে যান (Automatic)', 'Switch to Automatic Dropdown', lang)}
-              </button>
-            </div>
-
-            <div className="text-[11px] text-slate-500">
-              {addressSource === 'AUTOMATIC'
-                ? b(
-                    'address_source = AUTOMATIC · যাচাইকৃত ডাটাবেজ থেকে ধাপে ধাপে নির্বাচন করুন (উপরের স্তর পরিবর্তন করলে নিচের তালিকা স্বয়ংক্রিয়ভাবে রিসেট হবে)।',
-                    'address_source = AUTOMATIC · Cascading verified selection (changing parent automatically resets child levels).',
-                    lang
-                  )
-                : b(
-                    'address_source = MANUAL · ম্যানুয়াল ঠিকানা দিলে আবেদন আটকে থাকবে না; Central Admin রিভিউয়ের সময় যাচাই করবেন।',
-                    'address_source = MANUAL · Registration proceeds freely; flagged for Central Admin verification.',
-                    lang
-                  )}
-            </div>
-
-            {addressSource === 'AUTOMATIC' ? (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
-                <div>
-                  <label className="block font-semibold mb-1">{b('বিভাগ *', 'Division *', lang)}</label>
-                  <select
-                    value={divisionId}
-                    onChange={(e) => handleDivisionChange(e.target.value)}
-                    className="w-full h-9 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
-                  >
-                    <option value="">{b('নির্বাচন করুন', 'Select', lang)}</option>
-                    {activeDivisions.map((d) => (
-                      <option key={d.id} value={d.id}>{d.nameBn} ({d.nameEn})</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-semibold mb-1">{b('জেলা *', 'District *', lang)}</label>
-                  <select
-                    value={districtId}
-                    onChange={(e) => handleDistrictChange(e.target.value)}
-                    disabled={!divisionId}
-                    className="w-full h-9 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 disabled:opacity-50"
-                  >
-                    <option value="">{b('নির্বাচন করুন', 'Select', lang)}</option>
-                    {activeDistricts.map((d) => (
-                      <option key={d.id} value={d.id}>{d.nameBn} ({d.nameEn})</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-semibold mb-1">{b('উপজেলা *', 'Upazila *', lang)}</label>
-                  <select
-                    value={upazilaId}
-                    onChange={(e) => handleUpazilaChange(e.target.value)}
-                    disabled={!districtId}
-                    className="w-full h-9 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 disabled:opacity-50"
-                  >
-                    <option value="">{b('নির্বাচন করুন', 'Select', lang)}</option>
-                    {activeUpazilas.map((u) => (
-                      <option key={u.id} value={u.id}>{u.nameBn} ({u.nameEn})</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-semibold mb-1">{b('ইউনিয়ন / ওয়ার্ড', 'Union / Ward', lang)}</label>
-                  <select
-                    value={unionId}
-                    onChange={(e) => handleUnionChange(e.target.value)}
-                    disabled={!upazilaId}
-                    className="w-full h-9 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 disabled:opacity-50"
-                  >
-                    <option value="">{b('নির্বাচন করুন', 'Select', lang)}</option>
-                    {activeUnions.map((u) => (
-                      <option key={u.id} value={u.id}>{u.nameBn}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-semibold mb-1">{b('গ্রাম / এলাকা', 'Village / Area', lang)}</label>
-                  <select
-                    value={villageId}
-                    onChange={(e) => setVillageId(e.target.value)}
-                    disabled={!unionId}
-                    className="w-full h-9 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 disabled:opacity-50"
-                  >
-                    <option value="">{b('নির্বাচন করুন', 'Select', lang)}</option>
-                    {activeVillages.map((v) => (
-                      <option key={v.id} value={v.id}>{v.nameBn}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
-                <div>
-                  <label className="block font-semibold mb-1">{b('বিভাগ (নিজে লিখুন) *', 'Division *', lang)}</label>
-                  <input
-                    type="text"
-                    value={manualDivision}
-                    onChange={(e) => setManualDivision(e.target.value)}
-                    placeholder={b('বিভাগের নাম লিখুন', 'Division name', lang)}
-                    className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold mb-1">{b('জেলা (নিজে লিখুন) *', 'District *', lang)}</label>
-                  <input
-                    type="text"
-                    value={manualDistrict}
-                    onChange={(e) => setManualDistrict(e.target.value)}
-                    placeholder={b('জেলার নাম লিখুন', 'District name', lang)}
-                    className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold mb-1">{b('উপজেলা (নিজে লিখুন) *', 'Upazila *', lang)}</label>
-                  <input
-                    type="text"
-                    value={manualUpazila}
-                    onChange={(e) => setManualUpazila(e.target.value)}
-                    placeholder={b('উপজেলার নাম লিখুন', 'Upazila name', lang)}
-                    className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold mb-1">{b('ইউনিয়ন', 'Union', lang)}</label>
-                  <input
-                    type="text"
-                    value={manualUnion}
-                    onChange={(e) => setManualUnion(e.target.value)}
-                    placeholder={b('ইউনিয়ন / ওয়ার্ডের নাম', 'Union / Ward name', lang)}
-                    className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold mb-1">{b('গ্রাম', 'Village', lang)}</label>
-                  <input
-                    type="text"
-                    value={manualVillage}
-                    onChange={(e) => setManualVillage(e.target.value)}
-                    placeholder={b('গ্রাম / এলাকার নাম', 'Village / Area name', lang)}
-                    className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
-                  />
-                </div>
-              </div>
-            )}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3" data-testid="school-reg-location-section">
+            <CascadingLocationSelector
+              value={addressSel}
+              onChange={(next) => {
+                setAddressSel(next);
+                setError('');
+              }}
+              locationDb={locationDb}
+              postcodes={postcodes}
+              lang={lang}
+              allowManualFallback={true}
+              allowAreaModeSwitch={true}
+              labelPrefix={b('৩. ', '3. ', lang)}
+            />
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
               <div>
                 <label className="block font-semibold mb-1">{b('বিস্তারিত ঠিকানা (বাড়ি/রোড/পোস্ট)', 'Full Street Address', lang)}</label>
                 <input
                   type="text"
-                  value={fullAddress}
-                  onChange={(e) => setFullAddress(e.target.value)}
-                  placeholder="রোড নং ০৪, বাজার সংলগ্ন"
+                  value={addressSel.fullAddress}
+                  onChange={(e) => setAddressSel((prev) => ({ ...prev, fullAddress: e.target.value }))}
+                  placeholder={b('রোড নং ০৪, বাজার সংলগ্ন', 'Road / House / Landmark', lang)}
                   className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
                 />
               </div>

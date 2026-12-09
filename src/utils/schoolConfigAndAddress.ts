@@ -268,29 +268,50 @@ export interface AddressValidationResult {
 
 /**
  * Validates parent-child location hierarchy for AUTOMATIC address selection.
- * Never blocks registration when addressSource is MANUAL (fallback mode).
+ * Supports Rural (Division->District->Upazila->Union->Village), City Corporation,
+ * Paurashava, and backwards-compatible legacy IDs. Never blocks MANUAL fallback.
  */
 export function validateAddressHierarchy(
   selection: AddressSelection,
   db: BdLocationDatabase
 ): AddressValidationResult {
   if (selection.addressSource === 'MANUAL') {
-    if (!selection.divisionName.trim() || !selection.districtName.trim() || !selection.upazilaName.trim()) {
+    if (!selection.divisionName.trim() || !selection.districtName.trim() || !(selection.upazilaName.trim() || selection.cityCorporationName?.trim())) {
       return {
         valid: false,
-        errorBn: 'ম্যানুয়াল ঠিকানায় কমপক্ষে বিভাগ, জেলা ও উপজেলা লিখুন।',
-        errorEn: 'For manual address entry, please enter at least Division, District, and Upazila.',
+        errorBn: 'ম্যানুয়াল ঠিকানায় কমপক্ষে বিভাগ, জেলা ও উপজেলা/সিটি কর্পোরেশন লিখুন।',
+        errorEn: 'For manual address entry, please enter at least Division, District, and Upazila/City Corporation.',
       };
     }
     return { valid: true };
   }
 
-  const div = db.divisions.find((d) => d.id === selection.divisionId && d.isActive);
+  const findByIdOrLegacy = (list: BdLocationDatabase[keyof BdLocationDatabase], rawId?: string) => {
+    if (!rawId) return undefined;
+    return list.find((item) => item.id === rawId && item.isActive);
+  };
+
+  const div =
+    findByIdOrLegacy(db.divisions, selection.divisionId) ||
+    db.divisions.find(
+      (d) =>
+        d.isActive &&
+        (d.nameEn.toLowerCase() === selection.divisionName.trim().toLowerCase() ||
+          d.nameBn === selection.divisionName.trim())
+    );
   if (!div) {
     return { valid: false, errorBn: 'একটি বৈধ বিভাগ নির্বাচন করুন।', errorEn: 'Select a valid Division.' };
   }
 
-  const dist = db.districts.find((d) => d.id === selection.districtId && d.isActive);
+  const dist =
+    findByIdOrLegacy(db.districts, selection.districtId) ||
+    db.districts.find(
+      (d) =>
+        d.isActive &&
+        d.parentId === div.id &&
+        (d.nameEn.toLowerCase() === selection.districtName.trim().toLowerCase() ||
+          d.nameBn === selection.districtName.trim())
+    );
   if (!dist || dist.parentId !== div.id) {
     return {
       valid: false,
@@ -299,7 +320,49 @@ export function validateAddressHierarchy(
     };
   }
 
-  const upz = db.upazilas.find((u) => u.id === selection.upazilaId && u.isActive);
+  const areaMode = selection.areaMode || 'rural';
+  if (areaMode === 'city_corporation') {
+    const cities = db.cities || [];
+    const cc = findByIdOrLegacy(cities, selection.cityCorporationId);
+    if (!cc || cc.locationType !== 'city_corporation' || (cc.districtId !== dist.id && cc.parentId !== dist.id)) {
+      return {
+        valid: false,
+        errorBn: 'নির্বাচিত সিটি কর্পোরেশন নির্বাচিত জেলার অধীনে নয়।',
+        errorEn: 'Selected City Corporation does not belong to the selected District.',
+      };
+    }
+    if (selection.metroThanaId) {
+      const thana = findByIdOrLegacy(cities, selection.metroThanaId);
+      if (!thana || thana.locationType !== 'metro_thana' || thana.parentId !== cc.id) {
+        return {
+          valid: false,
+          errorBn: 'নির্বাচিত মেট্রোপলিটন থানা সিটি কর্পোরেশনের অধীনে নয়।',
+          errorEn: 'Selected Metropolitan Thana does not belong to the selected City Corporation.',
+        };
+      }
+      if (selection.wardId) {
+        const ward = findByIdOrLegacy(db.wards || [], selection.wardId);
+        if (!ward || (ward.parentId !== thana.id && ward.parentId !== cc.id)) {
+          return {
+            valid: false,
+            errorBn: 'নির্বাচিত ওয়ার্ড নির্বাচিত থানার অধীনে নয়।',
+            errorEn: 'Selected Ward does not belong to the selected Thana.',
+          };
+        }
+      }
+    }
+    return { valid: true };
+  }
+
+  const upz =
+    findByIdOrLegacy(db.upazilas, selection.upazilaId) ||
+    db.upazilas.find(
+      (u) =>
+        u.isActive &&
+        u.parentId === dist.id &&
+        (u.nameEn.toLowerCase() === selection.upazilaName.trim().toLowerCase() ||
+          u.nameBn === selection.upazilaName.trim())
+    );
   if (!upz || upz.parentId !== dist.id) {
     return {
       valid: false,
@@ -308,8 +371,20 @@ export function validateAddressHierarchy(
     };
   }
 
+  if (areaMode === 'paurashava' && selection.paurashavaId) {
+    const pau = findByIdOrLegacy(db.cities || [], selection.paurashavaId);
+    if (!pau || pau.locationType !== 'paurashava' || (pau.parentId !== upz.id && pau.districtId !== dist.id)) {
+      return {
+        valid: false,
+        errorBn: 'নির্বাচিত পৌরসভা নির্বাচিত উপজেলার অধীনে নয়।',
+        errorEn: 'Selected Paurashava does not belong to the selected Upazila.',
+      };
+    }
+    return { valid: true };
+  }
+
   if (selection.unionId) {
-    const uni = db.unions.find((u) => u.id === selection.unionId && u.isActive);
+    const uni = findByIdOrLegacy(db.unions, selection.unionId);
     if (!uni || uni.parentId !== upz.id) {
       return {
         valid: false,
@@ -318,7 +393,7 @@ export function validateAddressHierarchy(
       };
     }
     if (selection.villageId) {
-      const vil = db.villages.find((v) => v.id === selection.villageId && v.isActive);
+      const vil = findByIdOrLegacy(db.villages, selection.villageId);
       if (!vil || vil.parentId !== uni.id) {
         return {
           valid: false,

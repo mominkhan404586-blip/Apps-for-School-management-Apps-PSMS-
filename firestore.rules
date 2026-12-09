@@ -957,6 +957,69 @@ service cloud.firestore {
         || exists(/databases/$(database)/documents/schools/$(institutionId));
     }
 
+    function isOptionalNullableString(data, field, maxLen) {
+      return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidBdLocationRecord(data, expectedTypes) {
+      return data.keys().hasAll([
+          'id', 'name_bn', 'name_en', 'location_type', 'source', 'source_year',
+          'verification_status', 'is_active', 'created_at', 'updated_at', 'synced_at'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name_bn', 'name_en', 'location_type', 'parent_id', 'division_id', 'district_id',
+          'upazila_id', 'union_id', 'city_id', 'ward_id', 'official_code', 'postcode',
+          'lat', 'lon', 'area_sqkm', 'source', 'source_year', 'verification_status',
+          'verification_note', 'is_active', 'created_at', 'updated_at', 'synced_at'
+        ])
+        && isValidId(data.id)
+        && data.name_bn is string && data.name_bn.size() >= 1 && data.name_bn.size() <= 200
+        && data.name_en is string && data.name_en.size() >= 1 && data.name_en.size() <= 200
+        && data.location_type in expectedTypes
+        && isOptionalNullableString(data, 'parent_id', 128)
+        && isOptionalNullableString(data, 'division_id', 128)
+        && isOptionalNullableString(data, 'district_id', 128)
+        && isOptionalNullableString(data, 'upazila_id', 128)
+        && isOptionalNullableString(data, 'union_id', 128)
+        && isOptionalNullableString(data, 'city_id', 128)
+        && isOptionalNullableString(data, 'ward_id', 128)
+        && isOptionalNullableString(data, 'official_code', 64)
+        && isOptionalNullableString(data, 'postcode', 16)
+        && (!('lat' in data) || data.lat == null || data.lat is number)
+        && (!('lon' in data) || data.lon == null || data.lon is number)
+        && (!('area_sqkm' in data) || data.area_sqkm == null || data.area_sqkm is number)
+        && data.source is string && data.source.size() >= 1 && data.source.size() <= 200
+        && data.source_year is int && data.source_year >= 2000 && data.source_year <= 2100
+        && data.verification_status in ['verified', 'unverified']
+        && isOptionalNullableString(data, 'verification_note', 200)
+        && data.is_active is bool
+        && data.created_at is string && data.created_at.size() >= 10 && data.created_at.size() <= 64
+        && data.updated_at is string && data.updated_at.size() >= 10 && data.updated_at.size() <= 64
+        && data.synced_at is timestamp;
+    }
+
+    function isValidLocationSyncMetaRecord(data) {
+      return data.keys().hasAll([
+          'metaId', 'pipelineVersion', 'referenceStandard', 'sourceYear', 'counts',
+          'syncedByUid', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'metaId', 'pipelineVersion', 'referenceStandard', 'sourceYear', 'counts',
+          'verificationBreakdown', 'syncedByUid', 'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.metaId) && data.metaId.size() <= 64
+        && data.pipelineVersion is string && data.pipelineVersion.size() >= 1 && data.pipelineVersion.size() <= 48
+        && data.referenceStandard is string && data.referenceStandard.size() >= 1 && data.referenceStandard.size() <= 160
+        && data.sourceYear is int && data.sourceYear >= 2000 && data.sourceYear <= 2100
+        && data.counts is map
+        && (!('verificationBreakdown' in data) || data.verificationBreakdown is map)
+        && isValidId(data.syncedByUid)
+        && data.syncedByUid == request.auth.uid
+        && data.status in ['idle', 'syncing', 'completed', 'partial']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // 4. Collection Rules
     match /users/{userId} {
       allow get: if isValidId(userId) && ((isSignedIn() && isOwner(userId)) || (isVerifiedUser() && (isSuperCentralAdmin() || isReviewerAdmin() || ('schoolId' in existing() && isActiveSchoolAdminOf(existing().schoolId)))));
@@ -1849,6 +1912,160 @@ service cloud.firestore {
           }
         }
       }
+    }
+
+    match /locations_divisions/{locId} {
+      allow get: if isValidId(locId) && (existing().is_active == true || isReviewerAdmin() || isSuperCentralAdmin());
+      allow list: if existing().is_active == true || isReviewerAdmin() || isSuperCentralAdmin();
+
+      allow create: if isValidId(locId)
+        && isSuperCentralAdmin()
+        && isValidBdLocationRecord(incoming(), ['division'])
+        && incoming().id == locId
+        && incoming().synced_at == request.time;
+
+      allow update: if isValidId(locId)
+        && isSuperCentralAdmin()
+        && isValidBdLocationRecord(incoming(), ['division'])
+        && incoming().id == existing().id
+        && incoming().synced_at == request.time;
+
+      allow delete: if isValidId(locId) && isSuperCentralAdmin();
+    }
+
+    match /locations_districts/{locId} {
+      allow get: if isValidId(locId) && (existing().is_active == true || isReviewerAdmin() || isSuperCentralAdmin());
+      allow list: if existing().is_active == true || isReviewerAdmin() || isSuperCentralAdmin();
+
+      allow create: if isValidId(locId)
+        && isSuperCentralAdmin()
+        && isValidBdLocationRecord(incoming(), ['district'])
+        && incoming().id == locId
+        && incoming().synced_at == request.time;
+
+      allow update: if isValidId(locId)
+        && isSuperCentralAdmin()
+        && isValidBdLocationRecord(incoming(), ['district'])
+        && incoming().id == existing().id
+        && incoming().synced_at == request.time;
+
+      allow delete: if isValidId(locId) && isSuperCentralAdmin();
+    }
+
+    match /locations_upazilas/{locId} {
+      allow get: if isValidId(locId) && (existing().is_active == true || isReviewerAdmin() || isSuperCentralAdmin());
+      allow list: if existing().is_active == true || isReviewerAdmin() || isSuperCentralAdmin();
+
+      allow create: if isValidId(locId)
+        && isSuperCentralAdmin()
+        && isValidBdLocationRecord(incoming(), ['upazila'])
+        && incoming().id == locId
+        && incoming().synced_at == request.time;
+
+      allow update: if isValidId(locId)
+        && isSuperCentralAdmin()
+        && isValidBdLocationRecord(incoming(), ['upazila'])
+        && incoming().id == existing().id
+        && incoming().synced_at == request.time;
+
+      allow delete: if isValidId(locId) && isSuperCentralAdmin();
+    }
+
+    match /locations_unions/{locId} {
+      allow get: if isValidId(locId) && (existing().is_active == true || isReviewerAdmin() || isSuperCentralAdmin());
+      allow list: if existing().is_active == true || isReviewerAdmin() || isSuperCentralAdmin();
+
+      allow create: if isValidId(locId)
+        && isSuperCentralAdmin()
+        && isValidBdLocationRecord(incoming(), ['union'])
+        && incoming().id == locId
+        && incoming().synced_at == request.time;
+
+      allow update: if isValidId(locId)
+        && isSuperCentralAdmin()
+        && isValidBdLocationRecord(incoming(), ['union'])
+        && incoming().id == existing().id
+        && incoming().synced_at == request.time;
+
+      allow delete: if isValidId(locId) && isSuperCentralAdmin();
+    }
+
+    match /locations_villages/{locId} {
+      allow get: if isValidId(locId) && (existing().is_active == true || isReviewerAdmin() || isSuperCentralAdmin());
+      allow list: if existing().is_active == true || isReviewerAdmin() || isSuperCentralAdmin();
+
+      allow create: if isValidId(locId)
+        && isSuperCentralAdmin()
+        && isValidBdLocationRecord(incoming(), ['village'])
+        && incoming().id == locId
+        && incoming().synced_at == request.time;
+
+      allow update: if isValidId(locId)
+        && isSuperCentralAdmin()
+        && isValidBdLocationRecord(incoming(), ['village'])
+        && incoming().id == existing().id
+        && incoming().synced_at == request.time;
+
+      allow delete: if isValidId(locId) && isSuperCentralAdmin();
+    }
+
+    match /locations_cities/{locId} {
+      allow get: if isValidId(locId) && (existing().is_active == true || isReviewerAdmin() || isSuperCentralAdmin());
+      allow list: if existing().is_active == true || isReviewerAdmin() || isSuperCentralAdmin();
+
+      allow create: if isValidId(locId)
+        && isSuperCentralAdmin()
+        && isValidBdLocationRecord(incoming(), ['city_corporation', 'paurashava', 'metro_thana'])
+        && incoming().id == locId
+        && incoming().synced_at == request.time;
+
+      allow update: if isValidId(locId)
+        && isSuperCentralAdmin()
+        && isValidBdLocationRecord(incoming(), ['city_corporation', 'paurashava', 'metro_thana'])
+        && incoming().id == existing().id
+        && incoming().synced_at == request.time;
+
+      allow delete: if isValidId(locId) && isSuperCentralAdmin();
+    }
+
+    match /locations_wards/{locId} {
+      allow get: if isValidId(locId) && (existing().is_active == true || isReviewerAdmin() || isSuperCentralAdmin());
+      allow list: if existing().is_active == true || isReviewerAdmin() || isSuperCentralAdmin();
+
+      allow create: if isValidId(locId)
+        && isSuperCentralAdmin()
+        && isValidBdLocationRecord(incoming(), ['ward'])
+        && incoming().id == locId
+        && incoming().synced_at == request.time;
+
+      allow update: if isValidId(locId)
+        && isSuperCentralAdmin()
+        && isValidBdLocationRecord(incoming(), ['ward'])
+        && incoming().id == existing().id
+        && incoming().synced_at == request.time;
+
+      allow delete: if isValidId(locId) && isSuperCentralAdmin();
+    }
+
+    match /locations_sync_meta/{metaId} {
+      allow get: if isValidId(metaId) && (isReviewerAdmin() || isSuperCentralAdmin() || isVerifiedUser());
+      allow list: if isReviewerAdmin() || isSuperCentralAdmin();
+
+      allow create: if isValidId(metaId)
+        && isSuperCentralAdmin()
+        && isValidLocationSyncMetaRecord(incoming())
+        && incoming().metaId == metaId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(metaId)
+        && isSuperCentralAdmin()
+        && isValidLocationSyncMetaRecord(incoming())
+        && incoming().metaId == existing().metaId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isValidId(metaId) && isSuperCentralAdmin();
     }
   }
 }

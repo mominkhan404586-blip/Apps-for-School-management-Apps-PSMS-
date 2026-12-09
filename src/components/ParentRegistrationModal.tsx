@@ -1,7 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import { CheckCircle2, MailCheck, RefreshCw, UserPlus, Users, X } from 'lucide-react';
 import type {
+  AddressSelection,
   AdminAccount,
+  BdLocationDatabase,
+  BdPostcodeRecord,
   Language,
   ParentAccountRecord,
   SchoolRecord,
@@ -9,10 +12,13 @@ import type {
   TeacherRecord,
 } from '../types';
 import { b } from '../i18n/translations';
+import { INITIAL_BD_LOCATIONS } from '../config/bdLocations';
+import { createEmptyAddressSelection, formatFullBdAddress } from '../utils/bdLocationEngine';
 import { registerParentAccount } from '../utils/parentLinkingEngine';
 import { getSuggestedAvatarsByGender } from '../utils/userAccountProfileEngine';
 import { resendVerificationWithCredentials } from '../firebase';
 import type { PortalRegistrationOutcome } from './SchoolRegistrationModal';
+import { CascadingLocationSelector } from './CascadingLocationSelector';
 
 export interface ParentRegistrationModalProps {
   open: boolean;
@@ -23,6 +29,8 @@ export interface ParentRegistrationModalProps {
   admins: AdminAccount[];
   students: StudentRecord[];
   existingParents: ParentAccountRecord[];
+  locationDb?: BdLocationDatabase;
+  postcodes?: BdPostcodeRecord[];
   onRegistered: (
     parent: ParentAccountRecord,
     updatedStudents: StudentRecord[],
@@ -40,6 +48,8 @@ export const ParentRegistrationModal: React.FC<ParentRegistrationModalProps> = (
   admins,
   students,
   existingParents,
+  locationDb = INITIAL_BD_LOCATIONS,
+  postcodes = [],
   onRegistered,
 }) => {
   const [name, setName] = useState('');
@@ -48,6 +58,9 @@ export const ParentRegistrationModal: React.FC<ParentRegistrationModalProps> = (
   const [mobile, setMobile] = useState('');
   const [email, setEmail] = useState('');
   const [address, setAddress] = useState('');
+  const [addressSel, setAddressSel] = useState<AddressSelection>(() =>
+    createEmptyAddressSelection({ addressSource: 'AUTOMATIC', areaMode: 'rural' })
+  );
   const [gender, setGender] = useState<'Male' | 'Female' | 'Other'>('Male');
   const [password, setPassword] = useState('');
   const [initialSchoolQuery, setInitialSchoolQuery] = useState('');
@@ -78,6 +91,7 @@ export const ParentRegistrationModal: React.FC<ParentRegistrationModalProps> = (
     setMobile('');
     setEmail('');
     setAddress('');
+    setAddressSel(createEmptyAddressSelection({ addressSource: 'AUTOMATIC', areaMode: 'rural' }));
     setPassword('');
     setInitialSchoolQuery('');
     setInitialStudentQuery('');
@@ -398,14 +412,28 @@ export const ParentRegistrationModal: React.FC<ParentRegistrationModalProps> = (
             />
           </div>
 
-          <div>
-            <label className="block font-semibold mb-1">{b('বর্তমান ঠিকানা', 'Residential Address', lang)}</label>
+          <div className="space-y-2">
+            <CascadingLocationSelector
+              value={addressSel}
+              onChange={(next) => {
+                setAddressSel(next);
+                const formatted = formatFullBdAddress(next, lang);
+                if (formatted) setAddress(formatted);
+              }}
+              locationDb={locationDb}
+              postcodes={postcodes}
+              lang={lang}
+              compact={true}
+              allowManualFallback={true}
+              allowAreaModeSwitch={true}
+            />
+            <label className="block font-semibold mb-1">{b('বর্তমান ঠিকানা (সমন্বিত)', 'Residential Address (Formatted)', lang)}</label>
             <input
               type="text"
               data-testid="parent-reg-address"
               value={address}
               onChange={(e) => setAddress(e.target.value)}
-              placeholder={b('গ্রাম/মহল্লা, উপজেলা, জেলা', 'Village/Area, Upazila, District', lang)}
+              placeholder={b('গ্রাম/মহল্লা, ইউনিয়ন/ওয়ার্ড, উপজেলা, জেলা', 'Village/Area, Union/Ward, Upazila, District', lang)}
               className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
             />
           </div>

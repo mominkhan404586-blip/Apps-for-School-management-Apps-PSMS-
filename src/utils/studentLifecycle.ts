@@ -1,4 +1,5 @@
 import type {
+  BdLocationDatabase,
   Role,
   SchoolRecord,
   StudentApprovalHistoryItem,
@@ -7,6 +8,7 @@ import type {
   StudentRecord,
   StudentStatus,
 } from '../types';
+import { matchesLocationFilter } from './bdLocationEngine';
 
 export const STANDARD_CLASSES = [
   'Pre-Primary',
@@ -114,20 +116,42 @@ export interface StudentFilterCriteria {
 export function filterAdminStudents(
   students: StudentRecord[],
   schools: SchoolRecord[],
-  filters: StudentFilterCriteria
+  filters: StudentFilterCriteria,
+  locationDb?: BdLocationDatabase
 ): StudentRecord[] {
   const schoolById = new Map(schools.map((s) => [s.id, s]));
   const q = (filters.search ?? '').trim().toLowerCase();
 
   return students.filter((st) => {
     const school = schoolById.get(st.schoolId);
-    if (filters.division && filters.division !== 'ALL' && school?.division !== filters.division) {
+    if (
+      filters.division &&
+      filters.division !== 'ALL' &&
+      (locationDb
+        ? !matchesLocationFilter(filters.division, school?.division, school?.divisionId, locationDb.divisions)
+        : school?.division !== filters.division)
+    ) {
       return false;
     }
-    if (filters.district && filters.district !== 'ALL' && school?.district !== filters.district) {
+    if (
+      filters.district &&
+      filters.district !== 'ALL' &&
+      (locationDb
+        ? !matchesLocationFilter(filters.district, school?.district, school?.districtId, locationDb.districts)
+        : school?.district !== filters.district)
+    ) {
       return false;
     }
-    if (filters.upazila && filters.upazila !== 'ALL' && school?.upazila !== filters.upazila) {
+    if (
+      filters.upazila &&
+      filters.upazila !== 'ALL' &&
+      (locationDb
+        ? !matchesLocationFilter(filters.upazila, school?.upazila, school?.upazilaId, [
+            ...locationDb.upazilas,
+            ...(locationDb.cities || []),
+          ])
+        : school?.upazila !== filters.upazila)
+    ) {
       return false;
     }
     if (filters.schoolId && filters.schoolId !== 'ALL' && st.schoolId !== filters.schoolId) {
@@ -153,9 +177,10 @@ export function filterAdminStudents(
 export function computeClassBreakdown(
   students: StudentRecord[],
   schools: SchoolRecord[],
-  filters: Pick<StudentFilterCriteria, 'division' | 'district' | 'upazila' | 'schoolId'> = {}
+  filters: Pick<StudentFilterCriteria, 'division' | 'district' | 'upazila' | 'schoolId'> = {},
+  locationDb?: BdLocationDatabase
 ): ClassGenderBreakdownRow[] {
-  const scoped = filterAdminStudents(students, schools, filters).filter(
+  const scoped = filterAdminStudents(students, schools, filters, locationDb).filter(
     (s) => s.status !== 'deactivated' && s.status !== 'rejected'
   );
 

@@ -62,4 +62,6 @@ export const INITIAL_BD_LOCATIONS: BdLocationDatabase = {
     { id: 'vil-shib-bari', parentId: 'uni-sonadanga-1', nameBn: 'শিববাড়ী', nameEn: 'Shib Bari', isActive: true },
     { id: 'vil-shahparan', parentId: 'uni-khadimnagar', nameBn: 'শাহপরান গেট', nameEn: 'Shahparan Gate', isActive: true },
   ],
+  cities: [],
+  wards: [],
 };

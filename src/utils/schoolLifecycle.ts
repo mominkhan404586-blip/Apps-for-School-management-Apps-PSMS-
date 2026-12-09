@@ -1,5 +1,6 @@
 import type {
   ApprovalStatus,
+  BdLocationDatabase,
   SchoolAdminHandoverRecord,
   SchoolAdminMember,
   SchoolCategory,
@@ -8,6 +9,7 @@ import type {
   SchoolTypeCode,
 } from '../types';
 import { getSchoolTypeConfig } from './schoolConfigAndAddress';
+import { matchesLocationFilter } from './bdLocationEngine';
 
 export interface SchoolSummaryCounts {
   total: number;
@@ -77,7 +79,8 @@ export function computeSchoolSummaryCounts(schools: SchoolRecord[]): SchoolSumma
 
 export function filterSchools(
   schools: SchoolRecord[],
-  criteria: SchoolFilterCriteria
+  criteria: SchoolFilterCriteria,
+  locationDb?: BdLocationDatabase
 ): SchoolRecord[] {
   const q = criteria.search.trim().toLowerCase();
   return schools.filter((s) => {
@@ -93,9 +96,24 @@ export function filterSchools(
       s.adminUsername.toLowerCase().includes(q) ||
       s.district.toLowerCase().includes(q);
 
-    const matchesDiv = criteria.division === 'ALL' || s.division === criteria.division;
-    const matchesDist = criteria.district === 'ALL' || s.district === criteria.district;
-    const matchesUpz = criteria.upazila === 'ALL' || s.upazila === criteria.upazila;
+    const matchesDiv =
+      criteria.division === 'ALL' ||
+      (locationDb
+        ? matchesLocationFilter(criteria.division, s.division, s.divisionId, locationDb.divisions)
+        : s.division === criteria.division);
+    const matchesDist =
+      criteria.district === 'ALL' ||
+      (locationDb
+        ? matchesLocationFilter(criteria.district, s.district, s.districtId, locationDb.districts)
+        : s.district === criteria.district);
+    const matchesUpz =
+      criteria.upazila === 'ALL' ||
+      (locationDb
+        ? matchesLocationFilter(criteria.upazila, s.upazila, s.upazilaId, [
+            ...locationDb.upazilas,
+            ...(locationDb.cities || []),
+          ])
+        : s.upazila === criteria.upazila);
     const matchesType = criteria.schoolType === 'ALL' || s.schoolType === criteria.schoolType;
 
     const matchesStatus =

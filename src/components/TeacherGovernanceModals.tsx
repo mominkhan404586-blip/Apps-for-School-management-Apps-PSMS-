@@ -10,6 +10,9 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  AddressSelection,
+  BdLocationDatabase,
+  BdPostcodeRecord,
   Language,
   NoticeItem,
   SchoolRecord,
@@ -17,13 +20,19 @@ import type {
   TeacherRecord,
 } from '../types';
 import { ALL_CLASSES } from '../config/systemDefaults';
+import { INITIAL_BD_LOCATIONS } from '../config/bdLocations';
 import { b } from '../i18n/translations';
+import {
+  createEmptyAddressSelection,
+  formatFullBdAddress,
+} from '../utils/bdLocationEngine';
 import {
   getTeacherCategoryMeta,
   TEACHER_APPROVAL_CATEGORIES,
   type TeacherEditPatch,
   type TeacherWorkflowActionPayload,
 } from '../utils/teacherLifecycle';
+import { CascadingLocationSelector } from './CascadingLocationSelector';
 
 // 1. Edit Teacher Information Modal
 export const TeacherEditModal: React.FC<{
@@ -719,13 +728,15 @@ export const NewTeacherRegistrationModal: React.FC<{
   open: boolean;
   schools?: SchoolRecord[];
   existingTeachers?: TeacherRecord[];
+  locationDb?: BdLocationDatabase;
+  postcodes?: BdPostcodeRecord[];
   lang: Language;
   onClose: () => void;
   onRegister: (
     teacher: TeacherRecord,
     password?: string
   ) => Promise<PortalRegistrationOutcome | void> | PortalRegistrationOutcome | void;
-}> = ({ open, existingTeachers = [], lang, onClose, onRegister }) => {
+}> = ({ open, existingTeachers = [], locationDb = INITIAL_BD_LOCATIONS, postcodes = [], lang, onClose, onRegister }) => {
   const [nameBn, setNameBn] = useState('');
   const [nameEn, setNameEn] = useState('');
   const [dob, setDob] = useState('1994-03-15');
@@ -737,6 +748,10 @@ export const NewTeacherRegistrationModal: React.FC<{
   const [password, setPassword] = useState('');
   const [presentAddress, setPresentAddress] = useState('');
   const [permanentAddress, setPermanentAddress] = useState('');
+  const [samePermanentAsPresent, setSamePermanentAsPresent] = useState(true);
+  const [addressSel, setAddressSel] = useState<AddressSelection>(() =>
+    createEmptyAddressSelection({ addressSource: 'AUTOMATIC', areaMode: 'rural' })
+  );
   const [docNid, setDocNid] = useState(true);
   const [docCert, setDocCert] = useState(true);
   const [docPhoto, setDocPhoto] = useState(true);
@@ -766,6 +781,8 @@ export const NewTeacherRegistrationModal: React.FC<{
     setPassword('');
     setPresentAddress('');
     setPermanentAddress('');
+    setSamePermanentAsPresent(true);
+    setAddressSel(createEmptyAddressSelection({ addressSource: 'AUTOMATIC', areaMode: 'rural' }));
     setError('');
     setSubmitting(false);
     onClose();
@@ -1084,23 +1101,65 @@ export const NewTeacherRegistrationModal: React.FC<{
                     className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
                   />
                 </div>
-                <div>
-                  <label className="block font-semibold mb-1">{b('বর্তমান ঠিকানা', 'Present Address', lang)}</label>
-                  <input
-                    type="text"
-                    value={presentAddress}
-                    onChange={(e) => setPresentAddress(e.target.value)}
-                    className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                <div className="sm:col-span-2 space-y-2.5 pt-1">
+                  <CascadingLocationSelector
+                    value={addressSel}
+                    onChange={(next) => {
+                      setAddressSel(next);
+                      const formatted = formatFullBdAddress(next, lang);
+                      if (formatted) {
+                        setPresentAddress(formatted);
+                        if (samePermanentAsPresent) setPermanentAddress(formatted);
+                      }
+                    }}
+                    locationDb={locationDb}
+                    postcodes={postcodes}
+                    lang={lang}
+                    compact={true}
+                    allowManualFallback={true}
+                    allowAreaModeSwitch={true}
                   />
-                </div>
-                <div>
-                  <label className="block font-semibold mb-1">{b('স্থায়ী ঠিকানা', 'Permanent Address', lang)}</label>
-                  <input
-                    type="text"
-                    value={permanentAddress}
-                    onChange={(e) => setPermanentAddress(e.target.value)}
-                    className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
-                  />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-semibold mb-1">{b('বর্তমান ঠিকানা', 'Present Address', lang)}</label>
+                      <input
+                        type="text"
+                        value={presentAddress}
+                        onChange={(e) => {
+                          setPresentAddress(e.target.value);
+                          if (samePermanentAsPresent) setPermanentAddress(e.target.value);
+                        }}
+                        placeholder={b('গ্রাম/মহল্লা, ইউনিয়ন/ওয়ার্ড, উপজেলা, জেলা', 'Village/Area, Union/Ward, Upazila, District', lang)}
+                        className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                      />
+                    </div>
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="font-semibold">{b('স্থায়ী ঠিকানা', 'Permanent Address', lang)}</label>
+                        <label className="inline-flex items-center gap-1 text-[11px] cursor-pointer text-slate-500">
+                          <input
+                            type="checkbox"
+                            checked={samePermanentAsPresent}
+                            onChange={(e) => {
+                              setSamePermanentAsPresent(e.target.checked);
+                              if (e.target.checked) setPermanentAddress(presentAddress);
+                            }}
+                          />
+                          {b('একই', 'Same', lang)}
+                        </label>
+                      </div>
+                      <input
+                        type="text"
+                        value={permanentAddress}
+                        onChange={(e) => {
+                          setSamePermanentAsPresent(false);
+                          setPermanentAddress(e.target.value);
+                        }}
+                        placeholder={b('স্থায়ী ঠিকানা লিখুন', 'Permanent address', lang)}
+                        className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                      />
+                    </div>
+                  </div>
                 </div>
               </div>
 

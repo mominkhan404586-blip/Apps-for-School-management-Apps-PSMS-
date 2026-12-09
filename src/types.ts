@@ -82,6 +82,17 @@ export type SchoolCategory =
   | 'NGO';
 
 export type AddressSource = 'AUTOMATIC' | 'MANUAL';
+export type AddressAreaMode = 'rural' | 'city_corporation' | 'paurashava';
+export type BdLocationType =
+  | 'division'
+  | 'district'
+  | 'upazila'
+  | 'union'
+  | 'village'
+  | 'city_corporation'
+  | 'metro_thana'
+  | 'paurashava'
+  | 'ward';
 
 export interface LocationNode {
   id: string;
@@ -89,6 +100,133 @@ export interface LocationNode {
   nameBn: string;
   nameEn: string;
   isActive: boolean;
+  locationType?: BdLocationType;
+  officialCode?: string;
+  divisionId?: string;
+  districtId?: string | null;
+  upazilaId?: string | null;
+  unionId?: string | null;
+  cityId?: string | null;
+  wardId?: string | null;
+  postcode?: string;
+  lat?: number;
+  lon?: number;
+  areaSqkm?: number;
+  source?: string;
+  sourceYear?: number;
+  verificationStatus?: 'verified' | 'unverified';
+  verificationNote?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface BdPostcodeRecord {
+  id: string;
+  postcode: string;
+  post_office: string;
+  thana?: string;
+  division_id: string;
+  district_id: string;
+  upazila_id: string | null;
+  city_id: string | null;
+  lat?: number;
+  lon?: number;
+}
+
+export interface LocationValidationAuditReport {
+  generated_at: string;
+  pipeline_version: string;
+  reference_standard: string;
+  sources: Array<{
+    name: string;
+    url: string;
+    status: 'fetched' | 'cached_fallback' | 'unavailable';
+    sha256?: string;
+  }>;
+  reference_counts: {
+    divisions: number;
+    districts: number;
+    upazilas: number;
+    unions_bbs_2024_dec: number;
+    city_corporations: number;
+  };
+  actual_counts: {
+    divisions: number;
+    districts: number;
+    upazilas: number;
+    unions_total: number;
+    unions_verified_bbs: number;
+    unions_legacy_unmatched: number;
+    city_corporations: number;
+    paurashavas: number;
+    metro_thanas: number;
+    wards: number;
+    villages_and_areas: number;
+    postcodes: number;
+  };
+  verification_breakdown: {
+    verified_total: number;
+    unverified_total: number;
+    missing_bn_label_count: number;
+    duplicate_id_count: number;
+    duplicate_official_code_count: number;
+    orphan_parent_count: number;
+    encoding_error_count: number;
+  };
+  coverage_gaps: {
+    unions_delta_vs_bbs_2024: number;
+    unions_without_bangla_label: number;
+    unions_without_verified_villages: number;
+    villages_without_bangla_label: number;
+    notes: string[];
+    affected_divisions_summary: Array<{
+      division_id: string;
+      division_name_en: string;
+      division_name_bn: string;
+      districts: number;
+      upazilas: number;
+      unions_verified: number;
+      unions_unverified: number;
+      cities_and_paurashavas: number;
+      wards: number;
+      villages: number;
+      unions_without_villages: number;
+    }>;
+  };
+  issues_sample: Array<{
+    code: string;
+    severity: 'info' | 'warning' | 'error';
+    level: string;
+    message: string;
+  }>;
+}
+
+export interface LocationSyncHistoryEntry {
+  id: string;
+  timestamp?: string;
+  syncedAt?: string;
+  actor?: string;
+  actorUid?: string;
+  actorEmail?: string;
+  action?: 'pipeline_refresh' | 'firestore_batch_import' | 'backup_export' | 'manual_override';
+  mode?: 'full_batch_sync' | 'resume_batch_sync' | 'pipeline_refresh' | 'backup_export' | 'manual_override';
+  pipelineVersion?: string;
+  status?: 'completed' | 'error' | 'paused' | 'partial';
+  summary?: string;
+  note?: string;
+  counts?: Record<string, number>;
+}
+
+export interface LocationSyncMetaRecord {
+  id: string;
+  version: string;
+  source: string;
+  sourceYear: number;
+  lastSyncedAt: string;
+  lastSyncedBy: string;
+  counts: Record<string, number>;
+  firestoreCounts?: Record<string, number>;
+  history?: LocationSyncHistoryEntry[];
 }
 
 export interface BdLocationDatabase {
@@ -97,15 +235,37 @@ export interface BdLocationDatabase {
   upazilas: LocationNode[];
   unions: LocationNode[];
   villages: LocationNode[];
+  cities: LocationNode[];
+  wards: LocationNode[];
+}
+
+export type LocationLevelKey = keyof BdLocationDatabase;
+
+export interface BdLocationDatasetBundle {
+  db: BdLocationDatabase;
+  postcodes: BdPostcodeRecord[];
+  auditReport: LocationValidationAuditReport | null;
+  loadedSource: 'static_seed' | 'official_json' | 'indexeddb_cache' | 'firestore_merged';
+  loadedAt: string;
 }
 
 export interface AddressSelection {
   addressSource: AddressSource;
+  areaMode?: AddressAreaMode;
   divisionId: string;
   districtId: string;
   upazilaId: string;
   unionId: string;
   villageId: string;
+  cityCorporationId?: string;
+  cityCorporationName?: string;
+  metroThanaId?: string;
+  metroThanaName?: string;
+  paurashavaId?: string;
+  paurashavaName?: string;
+  wardId?: string;
+  wardName?: string;
+  postcode?: string;
   divisionName: string;
   districtName: string;
   upazilaName: string;
