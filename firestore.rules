@@ -59,7 +59,8 @@ service cloud.firestore {
     function isActiveUserDoc() {
       return userDocExists()
         && userDocData().status == 'active'
-        && (!('isActive' in userDocData()) || userDocData().isActive == true);
+        && (!('isActive' in userDocData()) || userDocData().isActive == true)
+        && (!('accountLifecycleStatus' in userDocData()) || userDocData().accountLifecycleStatus in ['active', 'deletion_cancelled']);
     }
 
     function isActiveSchoolAdminOf(schoolId) {
@@ -88,17 +89,40 @@ service cloud.firestore {
     // 3. Entity Validators (Zero DB Reads — Static Validation Blueprints)
     function isValidUserProfile(data) {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'status', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'email', 'displayName', 'phone', 'role', 'requestedRole', 'username', 'uniqueIdCode', 'registrationDate', 'schoolId', 'teacherId', 'studentId', 'parentId', 'status', 'isActive', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'phone', 'fatherName', 'motherName', 'dob', 'gender',
+          'presentAddress', 'permanentAddress', 'emergencyContact', 'photoUrl',
+          'role', 'requestedRole', 'username', 'uniqueIdCode', 'registrationDate',
+          'schoolId', 'teacherId', 'studentId', 'parentId', 'status',
+          'accountLifecycleStatus', 'deletionRequestedAt', 'deletionScheduledAt',
+          'deletionCancelledAt', 'sessionEpoch', 'mobileVerified', 'twoFactorEnabled',
+          'isActive', 'createdAt', 'updatedAt'
+        ])
         && isValidId(data.uid)
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
         && (!('phone' in data) || (data.phone is string && data.phone.size() <= 24))
+        && (!('fatherName' in data) || (data.fatherName is string && data.fatherName.size() <= 120))
+        && (!('motherName' in data) || (data.motherName is string && data.motherName.size() <= 120))
+        && (!('dob' in data) || (data.dob is string && data.dob.size() <= 24))
+        && (!('gender' in data) || data.gender in ['Male', 'Female', 'Other'])
+        && (!('presentAddress' in data) || (data.presentAddress is string && data.presentAddress.size() <= 240))
+        && (!('permanentAddress' in data) || (data.permanentAddress is string && data.permanentAddress.size() <= 240))
+        && (!('emergencyContact' in data) || (data.emergencyContact is string && data.emergencyContact.size() <= 64))
+        && (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 2048))
         && data.role in ['central_admin', 'school_admin', 'teacher', 'guardian', 'pending']
         && (!('requestedRole' in data) || data.requestedRole in ['school_admin', 'teacher', 'guardian', 'pending'])
         && (!('username' in data) || (data.username is string && data.username.size() <= 80))
         && (!('uniqueIdCode' in data) || (data.uniqueIdCode is string && data.uniqueIdCode.size() <= 64))
         && (!('registrationDate' in data) || (data.registrationDate is string && data.registrationDate.size() <= 32))
         && data.status in ['active', 'pending', 'suspended', 'rejected', 'deactivated']
+        && (!('accountLifecycleStatus' in data) || data.accountLifecycleStatus in ['active', 'temporarily_deactivated', 'deletion_requested', 'pending_deletion', 'deletion_cancelled', 'permanently_deleted'])
+        && (!('deletionRequestedAt' in data) || (data.deletionRequestedAt is string && data.deletionRequestedAt.size() <= 48))
+        && (!('deletionScheduledAt' in data) || (data.deletionScheduledAt is string && data.deletionScheduledAt.size() <= 48))
+        && (!('deletionCancelledAt' in data) || (data.deletionCancelledAt is string && data.deletionCancelledAt.size() <= 48))
+        && (!('sessionEpoch' in data) || (data.sessionEpoch is int && data.sessionEpoch >= 1 && data.sessionEpoch <= 1000000))
+        && (!('mobileVerified' in data) || data.mobileVerified is bool)
+        && (!('twoFactorEnabled' in data) || data.twoFactorEnabled is bool)
         && (!('isActive' in data) || data.isActive is bool)
         && (!('schoolId' in data) || (data.schoolId is string && data.schoolId.size() <= 64))
         && (!('teacherId' in data) || (data.teacherId is string && data.teacherId.size() <= 64))
@@ -1020,6 +1044,111 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidUserOnboardingRecord(data) {
+      return data.keys().hasAll([
+          'userId', 'userRole', 'onboardingCompleted', 'tutorialSkipped',
+          'hideFutureIntroduction', 'currentTutorialStep', 'completedTutorials',
+          'seenUpdateIds', 'tutorialVersion', 'lastUpdated', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'userRole', 'onboardingCompleted', 'tutorialSkipped',
+          'hideFutureIntroduction', 'currentTutorialStep', 'completedTutorials',
+          'lastTutorialViewed', 'seenUpdateIds', 'tutorialVersion', 'lastUpdated', 'updatedAt'
+        ])
+        && isValidId(data.userId)
+        && data.userRole in ['central_admin', 'school_admin', 'teacher', 'guardian']
+        && data.onboardingCompleted is bool
+        && data.tutorialSkipped is bool
+        && data.hideFutureIntroduction is bool
+        && data.currentTutorialStep is int && data.currentTutorialStep >= 0 && data.currentTutorialStep <= 100
+        && data.completedTutorials is list && data.completedTutorials.size() <= 100
+        && (!('lastTutorialViewed' in data) || data.lastTutorialViewed == null || (data.lastTutorialViewed is string && data.lastTutorialViewed.size() <= 64))
+        && data.seenUpdateIds is list && data.seenUpdateIds.size() <= 100
+        && data.tutorialVersion is string && data.tutorialVersion.size() >= 1 && data.tutorialVersion.size() <= 32
+        && data.lastUpdated is string && data.lastUpdated.size() >= 8 && data.lastUpdated.size() <= 48
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserAccountLifecycleRecord(data) {
+      return data.keys().hasAll(['userId', 'email', 'role', 'status', 'sessionEpoch', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'userId', 'email', 'role', 'schoolId', 'status', 'deactivatedAt', 'reactivatedAt',
+          'deletionRequestedAt', 'deletionScheduledAt', 'deletionCancelledAt', 'reason',
+          'replacementAdminEmail', 'sessionEpoch', 'twoFactorEnabled', 'mobileVerified',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.userId)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.role in ['central_admin', 'school_admin', 'teacher', 'guardian']
+        && (!('schoolId' in data) || (data.schoolId is string && data.schoolId.size() <= 64))
+        && data.status in ['active', 'temporarily_deactivated', 'deletion_requested', 'pending_deletion', 'deletion_cancelled', 'permanently_deleted']
+        && isOptionalNullableString(data, 'deactivatedAt', 48)
+        && isOptionalNullableString(data, 'reactivatedAt', 48)
+        && isOptionalNullableString(data, 'deletionRequestedAt', 48)
+        && isOptionalNullableString(data, 'deletionScheduledAt', 48)
+        && isOptionalNullableString(data, 'deletionCancelledAt', 48)
+        && isOptionalNullableString(data, 'reason', 300)
+        && isOptionalNullableString(data, 'replacementAdminEmail', 254)
+        && data.sessionEpoch is int && data.sessionEpoch >= 1 && data.sessionEpoch <= 1000000
+        && (!('twoFactorEnabled' in data) || data.twoFactorEnabled is bool)
+        && (!('mobileVerified' in data) || data.mobileVerified is bool)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserSecuritySessionRoot(data) {
+      return data.keys().hasAll(['userId', 'sessionEpoch', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'sessionEpoch', 'lastLogoutAllAt', 'updatedAt'])
+        && isValidId(data.userId)
+        && data.sessionEpoch is int && data.sessionEpoch >= 1 && data.sessionEpoch <= 1000000
+        && isOptionalNullableString(data, 'lastLogoutAllAt', 48)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserSecurityDeviceRecord(data) {
+      return data.keys().hasAll([
+          'deviceId', 'userId', 'deviceName', 'browser', 'os', 'status',
+          'sessionEpoch', 'lastActiveAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'deviceId', 'userId', 'deviceName', 'browser', 'os', 'ipAddress',
+          'locationLabel', 'status', 'sessionEpoch', 'lastActiveAt', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.deviceId)
+        && isValidId(data.userId)
+        && data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 120
+        && data.browser is string && data.browser.size() >= 1 && data.browser.size() <= 80
+        && data.os is string && data.os.size() >= 1 && data.os.size() <= 80
+        && (!('ipAddress' in data) || (data.ipAddress is string && data.ipAddress.size() <= 80))
+        && (!('locationLabel' in data) || (data.locationLabel is string && data.locationLabel.size() <= 120))
+        && data.status in ['active', 'revoked']
+        && data.sessionEpoch is int && data.sessionEpoch >= 1 && data.sessionEpoch <= 1000000
+        && data.lastActiveAt is string && data.lastActiveAt.size() >= 8 && data.lastActiveAt.size() <= 48
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserLoginEventRecord(data) {
+      return data.keys().hasAll([
+          'eventId', 'userId', 'eventType', 'deviceName', 'browser', 'status', 'timestamp', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'eventId', 'userId', 'eventType', 'deviceName', 'browser', 'ipAddress',
+          'status', 'isUnknownDevice', 'note', 'timestamp', 'createdAt'
+        ])
+        && isValidId(data.eventId)
+        && isValidId(data.userId)
+        && data.eventType is string && data.eventType.size() >= 1 && data.eventType.size() <= 64
+        && data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 120
+        && data.browser is string && data.browser.size() >= 1 && data.browser.size() <= 80
+        && (!('ipAddress' in data) || (data.ipAddress is string && data.ipAddress.size() <= 80))
+        && data.status in ['success', 'blocked', 'warning']
+        && (!('isUnknownDevice' in data) || data.isUnknownDevice is bool)
+        && (!('note' in data) || (data.note is string && data.note.size() <= 240))
+        && data.timestamp is string && data.timestamp.size() >= 8 && data.timestamp.size() <= 48
+        && data.createdAt is timestamp;
+    }
+
     // 4. Collection Rules
     match /users/{userId} {
       allow get: if isValidId(userId) && ((isSignedIn() && isOwner(userId)) || (isVerifiedUser() && (isSuperCentralAdmin() || isReviewerAdmin() || ('schoolId' in existing() && isActiveSchoolAdminOf(existing().schoolId)))));
@@ -1065,7 +1194,12 @@ service cloud.firestore {
             && incoming().role == existing().role
             && incoming().status == existing().status
             && existing().status == 'active'
-            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'updatedAt']))
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'phone', 'fatherName', 'motherName', 'dob', 'gender',
+              'presentAddress', 'permanentAddress', 'emergencyContact', 'photoUrl',
+              'accountLifecycleStatus', 'deletionRequestedAt', 'deletionScheduledAt',
+              'deletionCancelledAt', 'sessionEpoch', 'mobileVerified', 'twoFactorEnabled', 'updatedAt'
+            ]))
         );
 
       allow delete: if isValidId(userId) && (
@@ -2066,6 +2200,116 @@ service cloud.firestore {
         && incoming().updatedAt == request.time;
 
       allow delete: if isValidId(metaId) && isSuperCentralAdmin();
+    }
+
+    match /user_onboarding/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isSuperCentralAdmin());
+      allow list: if isBootstrappedAdmin() || isSuperCentralAdmin();
+
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserOnboardingRecord(incoming())
+        && incoming().userId == userId
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserOnboardingRecord(incoming())
+        && incoming().userId == existing().userId
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isValidId(userId) && (isOwner(userId) || isSuperCentralAdmin());
+    }
+
+    match /user_account_lifecycle/{userId} {
+      allow get: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isSuperCentralAdmin() || isReviewerAdmin());
+      allow list: if isBootstrappedAdmin() || isSuperCentralAdmin();
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && (isOwner(userId) || isSuperCentralAdmin())
+        && isValidUserAccountLifecycleRecord(incoming())
+        && incoming().userId == userId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && (isOwner(userId) || isSuperCentralAdmin())
+        && isValidUserAccountLifecycleRecord(incoming())
+        && incoming().userId == existing().userId
+        && incoming().role == existing().role
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isValidId(userId) && isSuperCentralAdmin();
+    }
+
+    match /user_security_sessions/{userId} {
+      allow get: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isSuperCentralAdmin());
+      allow list: if isBootstrappedAdmin() || isSuperCentralAdmin();
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserSecuritySessionRoot(incoming())
+        && incoming().userId == userId
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && (isOwner(userId) || isSuperCentralAdmin())
+        && isValidUserSecuritySessionRoot(incoming())
+        && incoming().userId == existing().userId
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isValidId(userId) && isSuperCentralAdmin();
+
+      match /devices/{deviceId} {
+        allow get: if isVerifiedUser() && isValidId(userId) && isValidId(deviceId) && (isOwner(userId) || isSuperCentralAdmin());
+        allow list: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isSuperCentralAdmin());
+
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(deviceId)
+          && isOwner(userId)
+          && isValidUserSecurityDeviceRecord(incoming())
+          && incoming().deviceId == deviceId
+          && incoming().userId == userId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(deviceId)
+          && (isOwner(userId) || isSuperCentralAdmin())
+          && isValidUserSecurityDeviceRecord(incoming())
+          && incoming().deviceId == existing().deviceId
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time;
+
+        allow delete: if isValidId(userId) && isValidId(deviceId) && (isOwner(userId) || isSuperCentralAdmin());
+      }
+
+      match /login_events/{eventId} {
+        allow get: if isVerifiedUser() && isValidId(userId) && isValidId(eventId) && (isOwner(userId) || isSuperCentralAdmin());
+        allow list: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isSuperCentralAdmin());
+
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(eventId)
+          && isOwner(userId)
+          && isValidUserLoginEventRecord(incoming())
+          && incoming().eventId == eventId
+          && incoming().userId == userId
+          && incoming().createdAt == request.time;
+
+        allow update: if false;
+        allow delete: if false;
+      }
     }
   }
 }

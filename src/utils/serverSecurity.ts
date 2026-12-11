@@ -22,6 +22,7 @@ export interface PortalTokenPayload {
   parentId?: string;
   guardianMobile?: string;
   linkedStudentIds?: string[];
+  sessionEpoch?: number;
   iat: number;
   exp: number;
 }
@@ -33,6 +34,7 @@ export interface VerifiedCaller extends VerifiedFirebaseCaller {
   guardianMobile?: string;
   linkedStudentIds?: string[];
   displayName?: string;
+  sessionEpoch?: number;
 }
 
 let ephemeralProcessSecret: string | null = null;
@@ -65,6 +67,7 @@ export function signPortalBearerToken(
     ...(claims.parentId ? { parentId: claims.parentId } : {}),
     ...(claims.guardianMobile ? { guardianMobile: claims.guardianMobile } : {}),
     ...(Array.isArray(claims.linkedStudentIds) ? { linkedStudentIds: claims.linkedStudentIds } : {}),
+    ...(typeof claims.sessionEpoch === 'number' ? { sessionEpoch: claims.sessionEpoch } : {}),
     iat: now,
     exp: now + ttlMs,
   };

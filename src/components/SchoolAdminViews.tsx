@@ -173,6 +173,7 @@ import {
   type ParentStatusFilter,
 } from '../utils/parentLifecycle';
 import { resolveGenderAwareAvatar } from '../utils/userAccountProfileEngine';
+import { ContextualHelpButton } from './ContextualHelpButton';
 
 interface SchoolAdminViewsProps {
   activeTab: string;
@@ -1607,7 +1608,11 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
   // Students View (Own School Isolated + Admission Approval + Document Verification + Action Bar)
   if (activeTab === 'students') {
     return (
-      <StudentDirectoryPanel
+      <div className="space-y-2">
+        <div className="flex justify-end no-print">
+          <ContextualHelpButton topicId="student_admission" lang={lang} />
+        </div>
+        <StudentDirectoryPanel
         actorRole="school_admin"
         lang={lang}
         globalSearch={searchQuery}
@@ -1640,6 +1645,7 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
         locationDb={locationDb}
         postcodes={locationPostcodes}
       />
+      </div>
     );
   }
 
@@ -2170,6 +2176,9 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
   if (activeTab === 'routine') {
     return (
       <div className="space-y-6">
+        <div className="flex justify-end no-print">
+          <ContextualHelpButton topicId="routine" lang={lang} />
+        </div>
         <RoutineManagementSystem
           lang={lang}
           role="school_admin"
@@ -2404,6 +2413,7 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
               <Printer className="w-3.5 h-3.5" />
               {tr('print', lang)}
             </button>
+            <ContextualHelpButton topicId="attendance" lang={lang} />
           </div>
         </div>
         <AttendanceTrendsD3Chart
@@ -2456,6 +2466,9 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
 
     return (
       <div className="space-y-6">
+        <div className="flex justify-end no-print">
+          <ContextualHelpButton topicId="exams_results" lang={lang} />
+        </div>
         <ExaminationManagementPanel
           lang={lang}
           role="school_admin"
@@ -2708,9 +2721,12 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
     return (
       <div className="space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h1 className="text-xl font-bold text-slate-900 dark:text-white">
-            {b('আর্থিক ও ফি ব্যবস্থাপনা (Fee Ledger)', 'Fee & Financial Management', lang)}
-          </h1>
+          <div className="flex items-center gap-2">
+            <h1 className="text-xl font-bold text-slate-900 dark:text-white">
+              {b('আর্থিক ও ফি ব্যবস্থাপনা (Fee Ledger)', 'Fee & Financial Management', lang)}
+            </h1>
+            <ContextualHelpButton topicId="fees_notices" lang={lang} />
+          </div>
           <div className="flex flex-wrap items-center gap-3 text-xs">
             {onAddFeeRecord && (
               <button
@@ -3433,21 +3449,24 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
           <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
             {b('দ্রুত অভিভাবক ও শিক্ষকদের বাল্ক SMS পাঠাতে মডাল খুলুন', 'Open quick batch SMS modal for parents & teachers', lang)}
           </div>
-          <button
-            type="button"
-            data-testid="open-notices-bulk-sms-modal-btn"
-            onClick={() =>
-              setBulkSmsModalState({
-                open: true,
-                audience: 'all_guardians',
-                classFilter: 'all',
-              })
-            }
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold cursor-pointer"
-          >
-            <MessageSquare className="w-3.5 h-3.5" />
-            {b('বাল্ক SMS মডাল খুলুন', 'Open Bulk SMS Modal', lang)}
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              data-testid="open-notices-bulk-sms-modal-btn"
+              onClick={() =>
+                setBulkSmsModalState({
+                  open: true,
+                  audience: 'all_guardians',
+                  classFilter: 'all',
+                })
+              }
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold cursor-pointer"
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+              {b('বাল্ক SMS মডাল খুলুন', 'Open Bulk SMS Modal', lang)}
+            </button>
+            <ContextualHelpButton topicId="fees_notices" lang={lang} />
+          </div>
         </div>
         <NoticeCommunicationCenter
           lang={lang}

@@ -7,22 +7,33 @@ import {
 import {
   EmailAuthProvider,
   GoogleAuthProvider,
+  PhoneAuthProvider,
+  PhoneMultiFactorGenerator,
+  RecaptchaVerifier,
   browserLocalPersistence,
   createUserWithEmailAndPassword,
   getAuth,
   getRedirectResult,
   inMemoryPersistence,
+  linkWithPhoneNumber,
+  multiFactor,
   reauthenticateWithCredential,
+  reauthenticateWithPopup,
   sendEmailVerification,
   sendPasswordResetEmail,
   setPersistence,
   signInWithEmailAndPassword,
+  signInWithPhoneNumber,
   signInWithPopup,
   signInWithRedirect,
   signOut,
   updatePassword,
+  updatePhoneNumber,
   updateProfile,
+  verifyBeforeUpdateEmail,
   type ActionCodeSettings,
+  type ConfirmationResult,
+  type MultiFactorInfo,
   type User,
 } from 'firebase/auth';
 import {
@@ -249,6 +260,14 @@ export interface FirestoreUserProfile {
   email: string;
   displayName: string;
   phone?: string;
+  fatherName?: string;
+  motherName?: string;
+  dob?: string;
+  gender?: 'Male' | 'Female' | 'Other';
+  presentAddress?: string;
+  permanentAddress?: string;
+  emergencyContact?: string;
+  photoUrl?: string;
   role: Role | 'pending';
   requestedRole?: Role;
   username?: string;
@@ -259,7 +278,36 @@ export interface FirestoreUserProfile {
   parentId?: string;
   studentId?: string;
   status: 'active' | 'pending' | 'suspended' | 'rejected' | 'deactivated';
+  accountLifecycleStatus?:
+    | 'active'
+    | 'temporarily_deactivated'
+    | 'deletion_requested'
+    | 'pending_deletion'
+    | 'deletion_cancelled'
+    | 'permanently_deleted';
+  deletionRequestedAt?: string;
+  deletionScheduledAt?: string;
+  deletionCancelledAt?: string;
+  sessionEpoch?: number;
+  mobileVerified?: boolean;
+  twoFactorEnabled?: boolean;
   isActive?: boolean;
+}
+
+export interface FirebaseLifecycleGateInfo {
+  status:
+    | 'temporarily_deactivated'
+    | 'deletion_requested'
+    | 'pending_deletion'
+    | 'permanently_deleted';
+  uid: string;
+  email: string;
+  displayName: string;
+  role: Role;
+  schoolId?: string;
+  provider: 'firebase_google' | 'firebase_email';
+  deletionRequestedAt?: string;
+  deletionScheduledAt?: string;
 }
 
 export async function signInWithFirebaseGoogle(): Promise<User | null> {
@@ -981,6 +1029,7 @@ export async function resolveAndSyncFirebaseUser(
   unverifiedEmail?: boolean;
   blockedReasonBn?: string;
   blockedReasonEn?: string;
+  lifecycleGate?: FirebaseLifecycleGateInfo;
 }> {
   if (!firebaseUser.emailVerified) {
     return {
@@ -993,17 +1042,22 @@ export async function resolveAndSyncFirebaseUser(
   const userPath = `users/${firebaseUser.uid}`;
   let existingData: FirestoreUserProfile | null = null;
   let hasAdminDoc = false;
+  let lifecycleDoc: Record<string, unknown> | null = null;
 
   try {
-    const [userSnap, adminSnap] = await Promise.all([
+    const [userSnap, adminSnap, lcSnap] = await Promise.all([
       getDoc(doc(db, 'users', firebaseUser.uid)),
       getDoc(doc(db, 'admins', firebaseUser.uid)).catch(() => null),
+      getDoc(doc(db, 'user_account_lifecycle', firebaseUser.uid)).catch(() => null),
     ]);
     if (userSnap.exists()) {
       existingData = userSnap.data() as FirestoreUserProfile;
     }
     if (adminSnap && adminSnap.exists()) {
       hasAdminDoc = true;
+    }
+    if (lcSnap && lcSnap.exists()) {
+      lifecycleDoc = lcSnap.data() as Record<string, unknown>;
     }
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
@@ -1332,6 +1386,68 @@ export async function resolveAndSyncFirebaseUser(
   }
 
   const isGoogle = firebaseUser.providerData?.some((p) => p.providerId === 'google.com');
+
+  const rawLifecycleStatus = String(
+    lifecycleDoc?.status ?? existingData?.accountLifecycleStatus ?? 'active'
+  );
+  const scheduledDeletionIso =
+    typeof (lifecycleDoc?.deletionScheduledAt ?? existingData?.deletionScheduledAt) === 'string'
+      ? String(lifecycleDoc?.deletionScheduledAt ?? existingData?.deletionScheduledAt)
+      : undefined;
+  const requestedDeletionIso =
+    typeof (lifecycleDoc?.deletionRequestedAt ?? existingData?.deletionRequestedAt) === 'string'
+      ? String(lifecycleDoc?.deletionRequestedAt ?? existingData?.deletionRequestedAt)
+      : undefined;
+
+  if (
+    rawLifecycleStatus === 'temporarily_deactivated' ||
+    rawLifecycleStatus === 'deletion_requested' ||
+    rawLifecycleStatus === 'pending_deletion' ||
+    rawLifecycleStatus === 'permanently_deleted'
+  ) {
+    const graceExpired =
+      (rawLifecycleStatus === 'deletion_requested' || rawLifecycleStatus === 'pending_deletion') &&
+      Boolean(scheduledDeletionIso) &&
+      Date.now() >= new Date(scheduledDeletionIso!).getTime();
+
+    if (rawLifecycleStatus === 'permanently_deleted' || graceExpired) {
+      return {
+        session: null,
+        pendingRoleSelection: false,
+        blockedReasonBn:
+          'আপনার অ্যাকাউন্টটির স্থায়ীভাবে মুছে ফেলার ৩০ দিনের সময়সীমা শেষ হয়ে গেছে। নতুন করে অ্যাকাউন্ট তৈরি করতে হবে।',
+        blockedReasonEn:
+          'This account has passed its 30-day permanent deletion window and can no longer be restored.',
+        lifecycleGate: {
+          status: 'permanently_deleted',
+          uid: firebaseUser.uid,
+          email: firebaseUser.email ?? existingData?.email ?? '',
+          displayName: effectiveDisplayName,
+          role: resolvedRole,
+          schoolId: effectiveSchoolId,
+          provider: isGoogle ? 'firebase_google' : 'firebase_email',
+          deletionRequestedAt: requestedDeletionIso,
+          deletionScheduledAt: scheduledDeletionIso,
+        },
+      };
+    }
+
+    return {
+      session: null,
+      pendingRoleSelection: false,
+      lifecycleGate: {
+        status: rawLifecycleStatus,
+        uid: firebaseUser.uid,
+        email: firebaseUser.email ?? existingData?.email ?? '',
+        displayName: effectiveDisplayName,
+        role: resolvedRole,
+        schoolId: effectiveSchoolId,
+        provider: isGoogle ? 'firebase_google' : 'firebase_email',
+        deletionRequestedAt: requestedDeletionIso,
+        deletionScheduledAt: scheduledDeletionIso,
+      },
+    };
+  }
 
   return {
     pendingRoleSelection: false,
@@ -1863,6 +1979,14 @@ export async function loadRtdbAccountSnapshot(uid?: string): Promise<RtdbAccount
 export async function syncOwnFirebaseProfile(patch: {
   displayName: string;
   phone?: string;
+  fatherName?: string;
+  motherName?: string;
+  dob?: string;
+  gender?: 'Male' | 'Female' | 'Other';
+  presentAddress?: string;
+  permanentAddress?: string;
+  emergencyContact?: string;
+  photoUrl?: string;
 }): Promise<{ ok: boolean; syncedCloud: boolean; rtdbOk: boolean; errorCode?: 'PERMISSION_DENIED' | 'WRITE_FAILED' }> {
   const user = auth.currentUser;
   if (!user || !user.emailVerified) {
@@ -1874,13 +1998,28 @@ export async function syncOwnFirebaseProfile(patch: {
     return { ok: false, syncedCloud: false, rtdbOk: false };
   }
 
-  await updateProfile(user, { displayName: cleanName }).catch(() => {});
+  await updateProfile(user, {
+    displayName: cleanName,
+    ...(patch.photoUrl ? { photoURL: patch.photoUrl.trim().slice(0, 2048) } : {}),
+  }).catch(() => {});
 
-  const fsOk = await updateDoc(doc(db, 'users', user.uid), {
+  const safeUpdate: Record<string, unknown> = {
     displayName: cleanName,
     phone: cleanPhone,
     updatedAt: serverTimestamp(),
-  })
+  };
+  if (patch.fatherName !== undefined) safeUpdate.fatherName = patch.fatherName.trim().slice(0, 120);
+  if (patch.motherName !== undefined) safeUpdate.motherName = patch.motherName.trim().slice(0, 120);
+  if (patch.dob !== undefined) safeUpdate.dob = patch.dob.trim().slice(0, 24);
+  if (patch.gender !== undefined) safeUpdate.gender = patch.gender;
+  if (patch.presentAddress !== undefined) safeUpdate.presentAddress = patch.presentAddress.trim().slice(0, 240);
+  if (patch.permanentAddress !== undefined) safeUpdate.permanentAddress = patch.permanentAddress.trim().slice(0, 240);
+  if (patch.emergencyContact !== undefined) safeUpdate.emergencyContact = patch.emergencyContact.trim().slice(0, 64);
+  if (patch.photoUrl !== undefined && patch.photoUrl.trim()) {
+    safeUpdate.photoUrl = patch.photoUrl.trim().slice(0, 2048);
+  }
+
+  const fsOk = await updateDoc(doc(db, 'users', user.uid), safeUpdate)
     .then(() => true)
     .catch(() => false);
 
@@ -1906,6 +2045,390 @@ export async function syncOwnFirebaseProfile(patch: {
     });
 
   return { ok: fsOk || rtdbOk, syncedCloud: fsOk || rtdbOk, rtdbOk, errorCode };
+}
+
+export async function reauthenticateCurrentFirebaseUser(
+  currentPassword?: string
+): Promise<{ ok: boolean; errorBn?: string; errorEn?: string }> {
+  const user = auth.currentUser;
+  if (!user) {
+    return {
+      ok: false,
+      errorBn: 'বর্তমান Firebase সেশন সক্রিয় নেই।',
+      errorEn: 'No active Firebase authentication session found.',
+    };
+  }
+  const hasPasswordProvider = user.providerData?.some((p) => p.providerId === 'password');
+  const hasGoogleProvider = user.providerData?.some((p) => p.providerId === 'google.com');
+
+  try {
+    if (hasPasswordProvider && user.email) {
+      if (!currentPassword || !currentPassword.trim()) {
+        return {
+          ok: false,
+          errorBn: 'নিরাপত্তা যাচাইয়ের জন্য বর্তমান পাসওয়ার্ড লিখুন।',
+          errorEn: 'Enter your current password to verify identity.',
+        };
+      }
+      const cred = EmailAuthProvider.credential(user.email, currentPassword);
+      await reauthenticateWithCredential(user, cred);
+      return { ok: true };
+    }
+    if (hasGoogleProvider) {
+      await reauthenticateWithPopup(user, googleProvider);
+      return { ok: true };
+    }
+    return {
+      ok: false,
+      errorBn: 'পুনরায় যাচাই সমর্থিত নয়; পুনরায় লগইন করুন।',
+      errorEn: 'Re-authentication required; please sign in again.',
+    };
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: string }).code ?? '')
+        : '';
+    if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
+      return {
+        ok: false,
+        errorBn: 'বর্তমান পাসওয়ার্ডটি সঠিক নয়।',
+        errorEn: 'The current password you entered is incorrect.',
+      };
+    }
+    if (code === 'auth/too-many-requests') {
+      return {
+        ok: false,
+        errorBn: 'অতিরিক্ত চেষ্টা করা হয়েছে। অনুগ্রহ করে কিছুক্ষণ পর চেষ্টা করুন।',
+        errorEn: 'Too many attempts. Please wait a moment and try again.',
+      };
+    }
+    if (code === 'auth/popup-closed-by-user') {
+      return {
+        ok: false,
+        errorBn: 'Google যাচাই পপ-আপ বাতিল করা হয়েছে।',
+        errorEn: 'Google verification popup was closed.',
+      };
+    }
+    return {
+      ok: false,
+      errorBn: err instanceof Error ? err.message : 'পরিচয় যাচাই করা যায়নি।',
+      errorEn: err instanceof Error ? err.message : 'Identity verification failed.',
+    };
+  }
+}
+
+export async function updateFirebasePasswordSafely(
+  currentPassword: string,
+  newPassword: string
+): Promise<{ ok: boolean; errorBn?: string; errorEn?: string }> {
+  const user = auth.currentUser;
+  if (!user) {
+    return {
+      ok: false,
+      errorBn: 'Firebase পাসওয়ার্ড পরিবর্তন করতে ইমেইল-পাসওয়ার্ড সেশন প্রয়োজন।',
+      errorEn: 'An active email/password Firebase session is required.',
+    };
+  }
+  const reauth = await reauthenticateCurrentFirebaseUser(currentPassword);
+  if (!reauth.ok) return reauth;
+  try {
+    await updatePassword(user, newPassword);
+    return { ok: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      errorBn: `পাসওয়ার্ড আপডেট ব্যর্থ হয়েছে: ${msg}`,
+      errorEn: `Password update failed: ${msg}`,
+    };
+  }
+}
+
+export async function requestFirebaseEmailChangeSafely(
+  newEmail: string,
+  currentPassword?: string
+): Promise<{ ok: boolean; errorBn?: string; errorEn?: string }> {
+  const user = auth.currentUser;
+  const cleanNewEmail = newEmail.trim().toLowerCase();
+  if (!user) {
+    return {
+      ok: false,
+      errorBn: 'ইমেইল পরিবর্তনের জন্য সক্রিয় Firebase লগইন প্রয়োজন।',
+      errorEn: 'Active Firebase sign-in is required to update email.',
+    };
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanNewEmail)) {
+    return {
+      ok: false,
+      errorBn: 'সঠিক নতুন ইমেইল ঠিকানা দিন।',
+      errorEn: 'Provide a valid new email address.',
+    };
+  }
+  const reauth = await reauthenticateCurrentFirebaseUser(currentPassword);
+  if (!reauth.ok) return reauth;
+  try {
+    await verifyBeforeUpdateEmail(user, cleanNewEmail, getVerificationActionCodeSettings());
+    return { ok: true };
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: string }).code ?? '')
+        : '';
+    if (code === 'auth/email-already-in-use') {
+      return {
+        ok: false,
+        errorBn: 'এই ইমেইলটি ইতিমধ্যে অন্য একটি অ্যাকাউন্টে ব্যবহৃত হচ্ছে।',
+        errorEn: 'This email is already in use by another account.',
+      };
+    }
+    if (code === 'auth/operation-not-allowed') {
+      return {
+        ok: false,
+        errorBn: 'Firebase Console-এ verifyBeforeUpdateEmail বা ইমেইল পরিবর্তন সক্রিয় করতে হবে।',
+        errorEn: 'Email change verification must be enabled in Firebase Authentication settings.',
+      };
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, errorBn: msg, errorEn: msg };
+  }
+}
+
+export function normalizeBdPhoneToE164(phoneRaw: string): string | null {
+  const digits = phoneRaw.replace(/[^\d+]/g, '');
+  if (/^\+8801[3-9]\d{8}$/.test(digits)) return digits;
+  if (/^8801[3-9]\d{8}$/.test(digits)) return `+${digits}`;
+  if (/^01[3-9]\d{8}$/.test(digits)) return `+88${digits}`;
+  if (/^\+[1-9]\d{7,14}$/.test(digits)) return digits;
+  return null;
+}
+
+export async function sendFirebasePhoneOtpVerification(
+  containerOrId: string | HTMLElement,
+  phoneRaw: string
+): Promise<{
+  ok: boolean;
+  confirmationResult?: ConfirmationResult;
+  e164Phone?: string;
+  errorBn?: string;
+  errorEn?: string;
+}> {
+  const user = auth.currentUser;
+  if (!user) {
+    return {
+      ok: false,
+      errorBn: 'Firebase SMS OTP যাচাইয়ের জন্য সক্রিয় লগইন প্রয়োজন।',
+      errorEn: 'Active Firebase sign-in is required for SMS OTP verification.',
+    };
+  }
+  const e164 = normalizeBdPhoneToE164(phoneRaw);
+  if (!e164) {
+    return {
+      ok: false,
+      errorBn: 'সঠিক মোবাইল নম্বর দিন (যেমন: 017XXXXXXXX বা +88017XXXXXXXX)।',
+      errorEn: 'Enter a valid mobile number (e.g., 017XXXXXXXX or +88017XXXXXXXX).',
+    };
+  }
+  let verifier: RecaptchaVerifier | null = null;
+  try {
+    verifier = new RecaptchaVerifier(auth, containerOrId, { size: 'invisible' });
+    const confirmationResult = await linkWithPhoneNumber(user, e164, verifier);
+    return { ok: true, confirmationResult, e164Phone: e164 };
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: string }).code ?? '')
+        : '';
+    if (code === 'auth/provider-already-linked' && verifier) {
+      try {
+        const confirmationResult = await signInWithPhoneNumber(auth, e164, verifier);
+        return { ok: true, confirmationResult, e164Phone: e164 };
+      } catch (innerErr) {
+        const msg = innerErr instanceof Error ? innerErr.message : String(innerErr);
+        return { ok: false, errorBn: msg, errorEn: msg };
+      }
+    }
+    if (
+      code === 'auth/billing-not-enabled' ||
+      code === 'auth/operation-not-allowed' ||
+      code === 'auth/quota-exceeded'
+    ) {
+      return {
+        ok: false,
+        errorBn:
+          'Firebase Console-এ Phone Authentication (SMS OTP) সক্রিয়/বিলিং কনফিগার করা নেই। ভুয়া OTP ব্যবহার করা হয় না—অনুগ্রহ করে Firebase Console থেকে Phone provider সক্রিয় করুন।',
+        errorEn:
+          'Firebase Phone Authentication (SMS OTP) is not enabled or requires SMS quota in Firebase Console. Configure Phone provider to send live OTP.',
+      };
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, errorBn: msg, errorEn: msg };
+  } finally {
+    try {
+      verifier?.clear();
+    } catch {
+      // ignore cleanup error
+    }
+  }
+}
+
+export async function confirmFirebasePhoneOtpVerification(
+  confirmationResult: ConfirmationResult,
+  otpCode: string,
+  e164Phone: string
+): Promise<{ ok: boolean; errorBn?: string; errorEn?: string }> {
+  const user = auth.currentUser;
+  if (!user) {
+    return {
+      ok: false,
+      errorBn: 'সক্রিয় ব্যবহারকারী পাওয়া যায়নি।',
+      errorEn: 'No signed-in Firebase user.',
+    };
+  }
+  try {
+    await confirmationResult.confirm(otpCode.trim());
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: string }).code ?? '')
+        : '';
+    if (code === 'auth/invalid-verification-code') {
+      return {
+        ok: false,
+        errorBn: 'প্রদত্ত ৬ সংখ্যার OTP কোডটি সঠিক নয়।',
+        errorEn: 'The verification OTP code is invalid.',
+      };
+    }
+    if (code === 'auth/credential-already-in-use') {
+      try {
+        const cred = PhoneAuthProvider.credential(confirmationResult.verificationId, otpCode.trim());
+        await updatePhoneNumber(user, cred);
+      } catch (innerErr) {
+        const msg = innerErr instanceof Error ? innerErr.message : String(innerErr);
+        return { ok: false, errorBn: msg, errorEn: msg };
+      }
+    } else {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { ok: false, errorBn: msg, errorEn: msg };
+    }
+  }
+
+  await updateDoc(doc(db, 'users', user.uid), {
+    phone: e164Phone,
+    mobileVerified: true,
+    updatedAt: serverTimestamp(),
+  }).catch(() => {});
+  return { ok: true };
+}
+
+export function getFirebaseEnrolledMfaFactors(): MultiFactorInfo[] {
+  const user = auth.currentUser;
+  if (!user) return [];
+  try {
+    return multiFactor(user).enrolledFactors ?? [];
+  } catch {
+    return [];
+  }
+}
+
+export async function startFirebasePhoneMfaEnrollment(
+  phoneRaw: string,
+  containerOrId: string | HTMLElement
+): Promise<{ ok: boolean; verificationId?: string; errorBn?: string; errorEn?: string }> {
+  const user = auth.currentUser;
+  if (!user) {
+    return {
+      ok: false,
+      errorBn: '2FA চালু করতে সক্রিয় Firebase লগইন প্রয়োজন।',
+      errorEn: 'Active Firebase sign-in is required to enroll 2FA.',
+    };
+  }
+  const e164 = normalizeBdPhoneToE164(phoneRaw);
+  if (!e164) {
+    return {
+      ok: false,
+      errorBn: 'সঠিক মোবাইল নম্বর দিন।',
+      errorEn: 'Enter a valid mobile number.',
+    };
+  }
+  let verifier: RecaptchaVerifier | null = null;
+  try {
+    verifier = new RecaptchaVerifier(auth, containerOrId, { size: 'invisible' });
+    const session = await multiFactor(user).getSession();
+    const provider = new PhoneAuthProvider(auth);
+    const verificationId = await provider.verifyPhoneNumber({ phoneNumber: e164, session }, verifier);
+    return { ok: true, verificationId };
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: string }).code ?? '')
+        : '';
+    if (
+      code === 'auth/operation-not-allowed' ||
+      code === 'auth/unsupported-first-factor' ||
+      code === 'auth/billing-not-enabled'
+    ) {
+      return {
+        ok: false,
+        errorBn:
+          'Firebase Multi-Factor Authentication (SMS 2FA) চালু করতে Firebase Console-এ Identity Platform / SMS MFA সক্রিয় করতে হবে।',
+        errorEn:
+          'Firebase SMS 2FA requires Identity Platform / Multi-Factor Authentication to be enabled in Firebase Console.',
+      };
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, errorBn: msg, errorEn: msg };
+  } finally {
+    try {
+      verifier?.clear();
+    } catch {
+      // ignore cleanup error
+    }
+  }
+}
+
+export async function finishFirebasePhoneMfaEnrollment(
+  verificationId: string,
+  otpCode: string,
+  displayName = 'Primary Mobile'
+): Promise<{ ok: boolean; errorBn?: string; errorEn?: string }> {
+  const user = auth.currentUser;
+  if (!user) {
+    return { ok: false, errorBn: 'লগইন সেশন নেই।', errorEn: 'Not signed in.' };
+  }
+  try {
+    const cred = PhoneAuthProvider.credential(verificationId, otpCode.trim());
+    const assertion = PhoneMultiFactorGenerator.assertion(cred);
+    await multiFactor(user).enroll(assertion, displayName);
+    await updateDoc(doc(db, 'users', user.uid), {
+      twoFactorEnabled: true,
+      updatedAt: serverTimestamp(),
+    }).catch(() => {});
+    return { ok: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, errorBn: msg, errorEn: msg };
+  }
+}
+
+export async function unenrollFirebaseMfaFactor(
+  factorUid: string
+): Promise<{ ok: boolean; errorBn?: string; errorEn?: string }> {
+  const user = auth.currentUser;
+  if (!user) {
+    return { ok: false, errorBn: 'লগইন সেশন নেই।', errorEn: 'Not signed in.' };
+  }
+  try {
+    await multiFactor(user).unenroll(factorUid);
+    const remaining = multiFactor(user).enrolledFactors ?? [];
+    await updateDoc(doc(db, 'users', user.uid), {
+      twoFactorEnabled: remaining.length > 0,
+      updatedAt: serverTimestamp(),
+    }).catch(() => {});
+    return { ok: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, errorBn: msg, errorEn: msg };
+  }
 }
 
 export interface RtdbSchoolProfilePatch {

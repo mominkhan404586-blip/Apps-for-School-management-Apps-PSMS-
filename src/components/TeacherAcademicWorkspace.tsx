@@ -104,6 +104,7 @@ import { SchoolClassSubjectWorkspace } from './SchoolClassSubjectWorkspace';
 import { ClassPromotionReleasePanel } from './ClassPromotionReleasePanel';
 import { StudentAttendanceQr } from './StudentAttendanceQr';
 import { ComprehensiveResultsView } from './ComprehensiveResultsView';
+import { ContextualHelpButton } from './ContextualHelpButton';
 
 interface TeacherAcademicWorkspaceProps {
   activeTab: string;
@@ -625,7 +626,11 @@ export const TeacherAcademicWorkspace: React.FC<TeacherAcademicWorkspaceProps> =
   // Tab: Notices & Communication Center
   if (activeTab === 'notices') {
     return (
-      <NoticeCommunicationCenter
+      <div className="space-y-2">
+        <div className="flex justify-end no-print">
+          <ContextualHelpButton topicId="fees_notices" lang={lang} />
+        </div>
+        <NoticeCommunicationCenter
         lang={lang}
         role="teacher"
         userId={teacher.id}
@@ -642,13 +647,18 @@ export const TeacherAcademicWorkspace: React.FC<TeacherAcademicWorkspaceProps> =
         onTransitionNoticeStatus={onTransitionNoticeStatus ?? (() => {})}
         onMarkNoticeRead={onMarkNoticeRead ?? (() => {})}
       />
+      </div>
     );
   }
 
   // Tab: Daily Auto ID Card Attendance Scanner
   if (activeTab === 'attendance') {
     return (
-      <AutoIdAttendanceScanner
+      <div className="space-y-2">
+        <div className="flex justify-end no-print">
+          <ContextualHelpButton topicId="attendance" lang={lang} />
+        </div>
+        <AutoIdAttendanceScanner
         lang={lang}
         school={activeSchool}
         schoolId={scopedSchoolId}
@@ -669,6 +679,7 @@ export const TeacherAcademicWorkspace: React.FC<TeacherAcademicWorkspaceProps> =
         onManualAttendanceMark={onManualAttendanceMark ?? (() => {})}
         onNotifyAllAbsentGuardians={onNotifyAllAbsentGuardians ?? (() => {})}
       />
+      </div>
     );
   }
 
@@ -680,7 +691,8 @@ export const TeacherAcademicWorkspace: React.FC<TeacherAcademicWorkspaceProps> =
           <div>
             <h1 className="text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2">
               <GraduationCap className="w-5 h-5 text-emerald-700" />
-              {b(`আমার শিক্ষার্থী ও ভর্তি (${scopedSchoolNameBn})`, `My Students & Admission (${scopedSchoolNameBn})`, lang)}
+              <span>{b(`আমার শিক্ষার্থী ও ভর্তি (${scopedSchoolNameBn})`, `My Students & Admission (${scopedSchoolNameBn})`, lang)}</span>
+              <ContextualHelpButton topicId="student_admission" lang={lang} />
             </h1>
             <p className="text-slate-500 mt-0.5">
               {b(
@@ -981,6 +993,9 @@ export const TeacherAcademicWorkspace: React.FC<TeacherAcademicWorkspaceProps> =
   if (activeTab === 'assessment' || activeTab === 'marks') {
     return (
       <div className="space-y-6">
+        <div className="flex justify-end no-print">
+          <ContextualHelpButton topicId="exams_results" lang={lang} />
+        </div>
         <ExaminationManagementPanel
           lang={lang}
           role="teacher"
@@ -1231,6 +1246,9 @@ export const TeacherAcademicWorkspace: React.FC<TeacherAcademicWorkspaceProps> =
   if (activeTab === 'routine' || activeTab === 'my_routine') {
     return (
       <div className="space-y-5 text-xs">
+        <div className="flex justify-end no-print">
+          <ContextualHelpButton topicId="routine" lang={lang} />
+        </div>
         <RoutineManagementSystem
           lang={lang}
           role="teacher"
@@ -1340,10 +1358,10 @@ export const TeacherAcademicWorkspace: React.FC<TeacherAcademicWorkspaceProps> =
                 if (!cwTitle.trim()) return;
                 onCreateClasswork({
                   date: todayIso,
-                  className: teacher.assignedClasses[0] ?? 'Class 1',
+                  className: teacher.assignedClasses?.[0] ?? 'Class 1',
                   section: 'ক (A)',
-                  subjectBn: teacher.subjects[0] ?? 'সাধারণ',
-                  subjectEn: teacher.subjects[0] ?? 'General',
+                  subjectBn: teacher.subjects?.[0] ?? 'সাধারণ',
+                  subjectEn: teacher.subjects?.[0] ?? 'General',
                   teacherId: teacher.id,
                   teacherName: teacher.nameBn,
                   titleBn: cwTitle.trim(),

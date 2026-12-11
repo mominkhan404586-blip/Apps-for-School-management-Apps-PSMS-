@@ -67,7 +67,7 @@ export const ExamRoutineSystem: React.FC<ExamRoutineSystemProps> = ({
     schoolRoutines.find((r) => r.id === activeRoutineId) ?? schoolRoutines[0];
 
   // New routine draft controls
-  const [newClass, setNewClass] = useState(school.approvedClasses[0] ?? 'Class 4');
+  const [newClass, setNewClass] = useState(school?.approvedClasses?.[0] ?? 'Class 4');
   const [newSection, setNewSection] = useState('ক (A)');
   const [newExamId, setNewExamId] = useState(exams[0]?.id ?? 'exm-2026-t3');
 

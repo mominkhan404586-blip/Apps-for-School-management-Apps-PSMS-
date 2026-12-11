@@ -234,6 +234,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <button
         key={item.id}
         type="button"
+        data-tour={`sidebar-nav-${item.id}`}
         onClick={() => {
           onSelectTab(item.id);
           if (isMobile) onCloseMobile();

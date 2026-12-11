@@ -54,6 +54,9 @@ import type {
   TeacherSchoolAssignment,
   TeacherSubjectAssignment,
   TeacherSubjectPermissionConfig,
+  UserAccountLifecycleRecord,
+  UserLoginEventRecord,
+  UserSecurityDeviceRecord,
 } from './src/types';
 import {
   createDefaultSettingsState,
@@ -87,6 +90,7 @@ import {
   hashPortalSecret,
   isDefaultFactoryPortalPassword,
   isSaltedPortalSecretHash,
+  verifyPortalSecret,
 } from './src/utils/portalCrypto';
 import {
   buildPasswordOverrideKey,
@@ -98,6 +102,19 @@ import {
   reconcileApprovedPortalEntity,
 } from './src/utils/firebaseDataSync';
 import { evaluateParentAccountAccess } from './src/utils/parentLifecycle';
+import {
+  canLoginWithLifecycleStatus,
+  computeGraceDeletionDates,
+  evaluatePasswordStrength,
+  evaluateSelfDeactivationOrDeletionGuard,
+  parseDeviceLabelFromUserAgent,
+  validatePersonalProfilePatch,
+} from './src/utils/accountLifecycleEngine';
+import {
+  createDefaultOnboardingProgress,
+  sanitizeOnboardingProgress,
+  type OnboardingProgressRecord,
+} from './src/utils/onboardingEngine';
 import {
   maskPhoneNumber,
   normalizeBangladeshMobile,
@@ -164,6 +181,13 @@ interface SharedDatabaseSchema {
   passwordOverrides: Record<string, string>;
   deletedStudentIds: string[];
   deletedTeacherIds: string[];
+  accountLifecycles?: Record<string, UserAccountLifecycleRecord>;
+  onboardingStates?: Record<string, OnboardingProgressRecord>;
+  securityDevices?: Record<string, UserSecurityDeviceRecord[]>;
+  loginHistory?: Record<string, UserLoginEventRecord[]>;
+  sessionEpochs?: Record<string, number>;
+  lastLogoutAllMs?: Record<string, number>;
+  personalProfiles?: Record<string, Record<string, unknown>>;
 }
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -267,6 +291,13 @@ function createEmptySharedDb(): SharedDatabaseSchema {
     passwordOverrides: {},
     deletedStudentIds: [],
     deletedTeacherIds: [],
+    accountLifecycles: {},
+    onboardingStates: {},
+    securityDevices: {},
+    loginHistory: {},
+    sessionEpochs: {},
+    lastLogoutAllMs: {},
+    personalProfiles: {},
   };
 }
 
@@ -370,6 +401,13 @@ function ensureDbFile(): SharedDatabaseSchema {
       passwordOverrides: objOrEmpty(parsed.passwordOverrides),
       deletedStudentIds: arrOrEmpty(parsed.deletedStudentIds),
       deletedTeacherIds: arrOrEmpty(parsed.deletedTeacherIds),
+      accountLifecycles: objOrEmpty(parsed.accountLifecycles),
+      onboardingStates: objOrEmpty(parsed.onboardingStates),
+      securityDevices: objOrEmpty(parsed.securityDevices),
+      loginHistory: objOrEmpty(parsed.loginHistory),
+      sessionEpochs: objOrEmpty(parsed.sessionEpochs),
+      lastLogoutAllMs: objOrEmpty(parsed.lastLogoutAllMs),
+      personalProfiles: objOrEmpty(parsed.personalProfiles),
     };
   } catch {
     const fallback = createEmptySharedDb();
@@ -588,6 +626,20 @@ async function startServer() {
       const payload = verifyPortalBearerToken(token, resolvePortalSigningKey());
       if (!payload) return null;
       const db = ensureDbFile();
+      const activeEpoch = Number(db.sessionEpochs?.[payload.uid] ?? 1);
+      if ((payload.sessionEpoch ?? 1) < activeEpoch) {
+        return null;
+      }
+      const lifecycle = db.accountLifecycles?.[payload.uid];
+      if (
+        lifecycle &&
+        (lifecycle.status === 'temporarily_deactivated' ||
+          lifecycle.status === 'deletion_requested' ||
+          lifecycle.status === 'pending_deletion' ||
+          lifecycle.status === 'permanently_deleted')
+      ) {
+        return null;
+      }
       if (payload.role === 'school_admin' && payload.schoolId) {
         const sch = db.schools.find((s) => s.id === payload.schoolId);
         if (
@@ -629,6 +681,7 @@ async function startServer() {
         parentId: payload.parentId,
         guardianMobile: payload.guardianMobile,
         linkedStudentIds: payload.linkedStudentIds,
+        sessionEpoch: activeEpoch,
       };
     }
 
@@ -638,6 +691,12 @@ async function startServer() {
       const email = (decoded.email ?? '').trim();
       const emailVerified = Boolean(decoded.email_verified);
       if (!emailVerified) return null;
+      const db = ensureDbFile();
+      const lastRevokeMs = Number(db.lastLogoutAllMs?.[decoded.uid] ?? 0);
+      const authTimeMs = Number(decoded.auth_time ?? 0) * 1000;
+      if (lastRevokeMs > 0 && authTimeMs > 0 && authTimeMs < lastRevokeMs - 2000) {
+        return null;
+      }
 
       if (isCentralAdminEmail(email)) {
         return {
@@ -649,11 +708,22 @@ async function startServer() {
           isCentralAdmin: true,
           role: 'central_admin',
           displayName: typeof decoded.name === 'string' ? decoded.name : 'Super Central Admin',
+          sessionEpoch: Number(db.sessionEpochs?.[decoded.uid] ?? 1),
         };
       }
 
+      const lifecycle = db.accountLifecycles?.[decoded.uid];
+      if (
+        lifecycle &&
+        (lifecycle.status === 'temporarily_deactivated' ||
+          lifecycle.status === 'deletion_requested' ||
+          lifecycle.status === 'pending_deletion' ||
+          lifecycle.status === 'permanently_deleted')
+      ) {
+        return null;
+      }
+
       const resolved = await resolveAuthoritativeFirestoreUserRole(decoded.uid, token);
-      const db = ensureDbFile();
       const dbMatch =
         resolved.role === 'authenticated_user'
           ? enrichCallerFromDbByEmailOrId(email, db)
@@ -675,6 +745,7 @@ async function startServer() {
         parentId: dbMatch.parentId,
         guardianMobile: dbMatch.guardianMobile,
         linkedStudentIds: dbMatch.linkedStudentIds,
+        sessionEpoch: Number(db.sessionEpochs?.[decoded.uid] ?? 1),
       };
     } catch {
       return null;
@@ -784,8 +855,8 @@ async function startServer() {
     // Explicitly block Student login with HTTP 403
     const matchedStudent = db.students.find(
       (s) =>
-        s.permanentId.toLowerCase() === idLower ||
-        s.id.toLowerCase() === idLower ||
+        (s.permanentId ?? '').toLowerCase() === idLower ||
+        (s.id ?? '').toLowerCase() === idLower ||
         (s.digitalIdSerial ?? '').toLowerCase() === idLower
     );
     if (matchedStudent) {
@@ -922,6 +993,85 @@ async function startServer() {
             ? `portal-parent-${outcome.parentId}`
             : `portal-guardian-${(outcome.guardianMobile || identifier).replace(/[^a-zA-Z0-9_-]/g, '')}`;
 
+    const existingLifecycle = db.accountLifecycles?.[uid];
+    if (existingLifecycle) {
+      const loginGate = canLoginWithLifecycleStatus(
+        existingLifecycle.status,
+        existingLifecycle.deletionScheduledAt
+      );
+      if (loginGate.decision !== 'allow') {
+        if (
+          loginGate.decision === 'reactivation_required' ||
+          loginGate.decision === 'deletion_grace_pending'
+        ) {
+          res.status(403).json({
+            ok: false,
+            errorCode: 'LIFECYCLE_RECOVERY_REQUIRED',
+            errorBn: loginGate.messageBn,
+            errorEn: loginGate.messageEn,
+            lifecycleGate: {
+              status: existingLifecycle.status,
+              uid,
+              email: resolvedEmail || '',
+              displayName: outcome.displayName,
+              role,
+              schoolId: resolvedSchoolId,
+              provider: 'institutional_portal',
+              deletionRequestedAt: existingLifecycle.deletionRequestedAt,
+              deletionScheduledAt: existingLifecycle.deletionScheduledAt,
+            },
+          });
+          return;
+        }
+        res.status(403).json({
+          ok: false,
+          errorCode: 'ACCOUNT_PERMANENTLY_DELETED',
+          errorBn: loginGate.messageBn,
+          errorEn: loginGate.messageEn,
+        });
+        return;
+      }
+    }
+
+    const activeEpoch = Number(db.sessionEpochs?.[uid] ?? 1);
+    const parsedDevice = parseDeviceLabelFromUserAgent(String(req.headers['user-agent'] ?? ''));
+    const existingDevices = db.securityDevices?.[uid] ?? [];
+    const deviceId = `dev_${parsedDevice.browser}_${parsedDevice.os}`.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const isUnknownDevice = existingDevices.length > 0 && !existingDevices.some((d) => d.deviceId === deviceId);
+    const nowIso = new Date().toISOString();
+    const updatedDevice: UserSecurityDeviceRecord = {
+      deviceId,
+      userId: uid,
+      deviceName: parsedDevice.deviceName,
+      browser: parsedDevice.browser,
+      os: parsedDevice.os,
+      ipAddress: String(req.ip || req.socket?.remoteAddress || 'Web Client').slice(0, 64),
+      status: 'active',
+      sessionEpoch: activeEpoch,
+      lastActiveAt: nowIso,
+      createdAt: existingDevices.find((d) => d.deviceId === deviceId)?.createdAt ?? nowIso,
+    };
+    db.securityDevices = db.securityDevices ?? {};
+    db.securityDevices[uid] = [
+      updatedDevice,
+      ...existingDevices.filter((d) => d.deviceId !== deviceId),
+    ].slice(0, 20);
+    const loginEvt: UserLoginEventRecord = {
+      eventId: `evt_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      userId: uid,
+      eventType: 'login_success',
+      deviceName: parsedDevice.deviceName,
+      browser: parsedDevice.browser,
+      ipAddress: updatedDevice.ipAddress,
+      status: isUnknownDevice ? 'warning' : 'success',
+      isUnknownDevice,
+      note: isUnknownDevice ? 'Signed in from a newly observed browser/device' : undefined,
+      timestamp: nowIso,
+    };
+    db.loginHistory = db.loginHistory ?? {};
+    db.loginHistory[uid] = [loginEvt, ...(db.loginHistory[uid] ?? [])].slice(0, 40);
+    saveDbFile(db);
+
     const portalToken = signPortalBearerToken(
       {
         uid,
@@ -933,6 +1083,7 @@ async function startServer() {
         parentId: outcome.parentId,
         guardianMobile: outcome.guardianMobile,
         linkedStudentIds: outcome.linkedStudentIds,
+        sessionEpoch: activeEpoch,
       },
       resolvePortalSigningKey()
     );
@@ -955,7 +1106,7 @@ async function startServer() {
         guardianMobile: outcome.guardianMobile,
         studentId: outcome.studentId ?? outcome.linkedStudentIds?.[0],
         linkedStudentIds: outcome.linkedStudentIds,
-        signedInAtIso: new Date().toISOString(),
+        signedInAtIso: nowIso,
       },
     });
   });
@@ -2985,6 +3136,779 @@ async function startServer() {
     } catch (err) {
       res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
     }
+  });
+
+  // === Account Security, Onboarding, Profile & Lifecycle Routes ===
+
+  app.get('/api/account/overview', async (req, res) => {
+    const caller = await authenticateCaller(req);
+    if (!caller) {
+      res.status(401).json({ ok: false, error: 'Authentication required.' });
+      return;
+    }
+    const db = ensureDbFile();
+    const roleForOnboarding: Role =
+      caller.role === 'central_admin' ||
+      caller.role === 'school_admin' ||
+      caller.role === 'teacher'
+        ? caller.role
+        : 'guardian';
+    const rawOnboarding = db.onboardingStates?.[caller.uid];
+    const onboarding = rawOnboarding
+      ? sanitizeOnboardingProgress(rawOnboarding, caller.uid, roleForOnboarding)
+      : createDefaultOnboardingProgress(caller.uid, roleForOnboarding);
+
+    res.json({
+      ok: true,
+      uid: caller.uid,
+      profileExtras: db.personalProfiles?.[caller.uid] ?? {},
+      lifecycle: db.accountLifecycles?.[caller.uid] ?? {
+        userId: caller.uid,
+        email: caller.email,
+        role: roleForOnboarding,
+        schoolId: caller.schoolId,
+        status: 'active',
+        sessionEpoch: Number(db.sessionEpochs?.[caller.uid] ?? 1),
+        updatedAt: new Date().toISOString(),
+      },
+      sessionEpoch: Number(db.sessionEpochs?.[caller.uid] ?? 1),
+      devices: db.securityDevices?.[caller.uid] ?? [],
+      loginEvents: db.loginHistory?.[caller.uid] ?? [],
+      onboarding,
+    });
+  });
+
+  app.get('/api/account/onboarding', async (req, res) => {
+    const caller = await authenticateCaller(req);
+    if (!caller) {
+      res.status(401).json({ ok: false, error: 'Authentication required.' });
+      return;
+    }
+    const db = ensureDbFile();
+    const roleForOnboarding: Role =
+      caller.role === 'central_admin' ||
+      caller.role === 'school_admin' ||
+      caller.role === 'teacher'
+        ? caller.role
+        : 'guardian';
+    const existing = db.onboardingStates?.[caller.uid];
+    const progress = existing
+      ? sanitizeOnboardingProgress(existing, caller.uid, roleForOnboarding)
+      : createDefaultOnboardingProgress(caller.uid, roleForOnboarding);
+    res.json({ ok: true, progress });
+  });
+
+  app.post('/api/account/onboarding', async (req, res) => {
+    const caller = await authenticateCaller(req);
+    if (!caller) {
+      res.status(401).json({ ok: false, error: 'Authentication required.' });
+      return;
+    }
+    const roleForOnboarding: Role =
+      caller.role === 'central_admin' ||
+      caller.role === 'school_admin' ||
+      caller.role === 'teacher'
+        ? caller.role
+        : 'guardian';
+    const sanitized = sanitizeOnboardingProgress(
+      (req.body ?? {}) as Partial<OnboardingProgressRecord>,
+      caller.uid,
+      roleForOnboarding
+    );
+    const db = ensureDbFile();
+    db.onboardingStates = db.onboardingStates ?? {};
+    db.onboardingStates[caller.uid] = sanitized;
+    saveDbFile(db);
+    res.json({ ok: true, progress: sanitized });
+  });
+
+  app.post('/api/account/profile', async (req, res) => {
+    const caller = await authenticateCaller(req);
+    if (!caller) {
+      res.status(401).json({ ok: false, error: 'Authentication required.' });
+      return;
+    }
+    const role: Role =
+      caller.role === 'central_admin' ||
+      caller.role === 'school_admin' ||
+      caller.role === 'teacher'
+        ? caller.role
+        : 'guardian';
+    const validation = validatePersonalProfilePatch(role, (req.body ?? {}) as Record<string, unknown>);
+    if (!validation.valid) {
+      res.status(400).json({
+        ok: false,
+        errorBn: validation.errorBn,
+        errorEn: validation.errorEn,
+      });
+      return;
+    }
+
+    const db = ensureDbFile();
+    db.personalProfiles = db.personalProfiles ?? {};
+    const prev = db.personalProfiles[caller.uid] ?? {};
+    db.personalProfiles[caller.uid] = {
+      ...prev,
+      ...validation.sanitized,
+      updatedAt: new Date().toISOString(),
+    };
+
+    if (role === 'school_admin' && caller.schoolId) {
+      const idx = db.schools.findIndex((s) => s.id === caller.schoolId);
+      if (idx !== -1) {
+        db.schools[idx] = {
+          ...db.schools[idx],
+          headTeacher: validation.sanitized.displayName || db.schools[idx].headTeacher,
+          mobile: validation.sanitized.phone || db.schools[idx].mobile,
+          ...(validation.sanitized.photoUrl
+            ? { headTeacherPhotoUrl: validation.sanitized.photoUrl }
+            : {}),
+        };
+      }
+    } else if (role === 'teacher' && caller.teacherId) {
+      const idx = db.teachers.findIndex((t) => t.id === caller.teacherId);
+      if (idx !== -1) {
+        db.teachers[idx] = {
+          ...db.teachers[idx],
+          nameBn: validation.sanitized.displayName || db.teachers[idx].nameBn,
+          mobile: validation.sanitized.phone || db.teachers[idx].mobile,
+          presentAddress: validation.sanitized.presentAddress || db.teachers[idx].presentAddress,
+          ...(validation.sanitized.photoUrl ? { photoUrl: validation.sanitized.photoUrl } : {}),
+        };
+      }
+    } else if (role === 'guardian' && caller.parentId) {
+      const idx = db.parents.findIndex((p) => p.id === caller.parentId);
+      if (idx !== -1) {
+        db.parents[idx] = {
+          ...db.parents[idx],
+          name: validation.sanitized.displayName || db.parents[idx].name,
+          mobile: validation.sanitized.phone || db.parents[idx].mobile,
+          address: validation.sanitized.presentAddress || db.parents[idx].address,
+          ...(validation.sanitized.photoUrl ? { photoUrl: validation.sanitized.photoUrl } : {}),
+          updatedAt: new Date().toISOString(),
+        };
+      }
+    }
+
+    saveDbFile(db);
+    res.json({
+      ok: true,
+      profileExtras: db.personalProfiles[caller.uid],
+      blockedLockedFieldsAttempted: validation.blockedLockedFieldsAttempted,
+    });
+  });
+
+  app.post('/api/account/change-password', async (req, res) => {
+    const rate = authRateLimiter.check(req.ip || 'unknown');
+    if (!rate.allowed) {
+      res.status(429).json({ ok: false, errorBn: 'কিছুক্ষণ পর আবার চেষ্টা করুন।', errorEn: 'Rate limited.' });
+      return;
+    }
+    const caller = await authenticateCaller(req);
+    if (!caller) {
+      res.status(401).json({ ok: false, errorBn: 'লগইন প্রয়োজন।', errorEn: 'Authentication required.' });
+      return;
+    }
+    const body = (req.body ?? {}) as { currentPassword?: string; newPassword?: string };
+    const currentPassword = String(body.currentPassword ?? '').trim();
+    const newPassword = String(body.newPassword ?? '').trim();
+    const strength = evaluatePasswordStrength(newPassword);
+    if (!strength.meetsMinimum) {
+      res.status(400).json({
+        ok: false,
+        errorBn: 'নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।',
+        errorEn: 'New password must be at least 6 characters long.',
+      });
+      return;
+    }
+
+    const db = ensureDbFile();
+    if (caller.authKind === 'portal_token') {
+      let storedSecret: string | undefined;
+      let overrideKey = '';
+      if (caller.role === 'school_admin' && caller.schoolId) {
+        overrideKey = buildPasswordOverrideKey('school_admin', caller.schoolId);
+        const sch = db.schools.find((s) => s.id === caller.schoolId);
+        storedSecret = db.passwordOverrides[overrideKey] || sch?.loginPassword || 'school@123';
+      } else if (caller.role === 'teacher' && caller.teacherId) {
+        overrideKey = buildPasswordOverrideKey('teacher', caller.teacherId);
+        storedSecret = db.passwordOverrides[overrideKey] || 'teacher@123';
+      } else if (caller.role === 'guardian' && caller.parentId) {
+        overrideKey = buildPasswordOverrideKey('guardian', caller.parentId);
+        const par = db.parents.find((p) => p.id === caller.parentId);
+        storedSecret = db.passwordOverrides[overrideKey] || par?.password;
+      } else if (caller.role === 'guardian' && caller.guardianMobile) {
+        overrideKey = buildPasswordOverrideKey('guardian', caller.guardianMobile);
+        storedSecret = db.passwordOverrides[overrideKey] || 'parent@123';
+      }
+      if (!verifyPortalSecret(currentPassword, storedSecret)) {
+        res.status(403).json({
+          ok: false,
+          errorBn: 'বর্তমান পাসওয়ার্ডটি সঠিক নয়।',
+          errorEn: 'Current password verification failed.',
+        });
+        return;
+      }
+      const hashed = hashPortalSecret(newPassword);
+      if (overrideKey) {
+        db.passwordOverrides[overrideKey] = hashed;
+      }
+      if (caller.role === 'guardian' && caller.parentId) {
+        const idx = db.parents.findIndex((p) => p.id === caller.parentId);
+        if (idx !== -1) {
+          db.parents[idx] = { ...db.parents[idx], password: hashed, updatedAt: new Date().toISOString() };
+        }
+      }
+    }
+
+    const parsedDevice = parseDeviceLabelFromUserAgent(String(req.headers['user-agent'] ?? ''));
+    const nowIso = new Date().toISOString();
+    const pwEvt: UserLoginEventRecord = {
+      eventId: `evt_${Date.now()}_pw`,
+      userId: caller.uid,
+      eventType: 'password_changed',
+      deviceName: parsedDevice.deviceName,
+      browser: parsedDevice.browser,
+      ipAddress: String(req.ip || 'Web Client').slice(0, 64),
+      status: 'success',
+      note: 'Password updated securely',
+      timestamp: nowIso,
+    };
+    db.loginHistory = db.loginHistory ?? {};
+    db.loginHistory[caller.uid] = [pwEvt, ...(db.loginHistory[caller.uid] ?? [])].slice(0, 40);
+    const auditRole: Role =
+      caller.role === 'central_admin' ||
+      caller.role === 'school_admin' ||
+      caller.role === 'teacher'
+        ? caller.role
+        : 'guardian';
+    const pwAudit: AuditLogEntry = {
+      id: `AUD-PW-${Date.now()}`,
+      when: nowIso,
+      who: caller.displayName || caller.email || caller.uid,
+      role: auditRole,
+      what: 'Account Password Changed',
+      targetName: caller.email || caller.uid,
+      requestId: `PW-${Date.now()}`,
+      oldValue: 'Active Credential',
+      newValue: 'Updated Securely',
+    };
+    db.auditLogs = [pwAudit, ...db.auditLogs].slice(0, 400);
+    saveDbFile(db);
+
+    res.json({
+      ok: true,
+      messageBn: 'পাসওয়ার্ড সফলভাবে পরিবর্তন করা হয়েছে।',
+      messageEn: 'Password updated successfully.',
+    });
+  });
+
+  app.post('/api/account/record-security-event', async (req, res) => {
+    const caller = await authenticateCaller(req);
+    if (!caller) {
+      res.status(401).json({ ok: false, error: 'Authentication required.' });
+      return;
+    }
+    const body = (req.body ?? {}) as {
+      eventType?: UserLoginEventRecord['eventType'];
+      status?: 'success' | 'blocked' | 'warning';
+      note?: string;
+      deviceId?: string;
+      twoFactorEnabled?: boolean;
+      mobileVerified?: boolean;
+    };
+    const db = ensureDbFile();
+    const parsedDevice = parseDeviceLabelFromUserAgent(String(req.headers['user-agent'] ?? ''));
+    const nowIso = new Date().toISOString();
+    const deviceId =
+      typeof body.deviceId === 'string' && body.deviceId.trim()
+        ? body.deviceId.trim().slice(0, 120)
+        : `dev_${parsedDevice.browser}_${parsedDevice.os}`.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const existingDevices = db.securityDevices?.[caller.uid] ?? [];
+    const isUnknownDevice =
+      existingDevices.length > 0 && !existingDevices.some((d) => d.deviceId === deviceId);
+    const epoch = Number(db.sessionEpochs?.[caller.uid] ?? 1);
+    const updatedDevice: UserSecurityDeviceRecord = {
+      deviceId,
+      userId: caller.uid,
+      deviceName: parsedDevice.deviceName,
+      browser: parsedDevice.browser,
+      os: parsedDevice.os,
+      ipAddress: String(req.ip || 'Web Client').slice(0, 64),
+      status: 'active',
+      sessionEpoch: epoch,
+      lastActiveAt: nowIso,
+      createdAt: existingDevices.find((d) => d.deviceId === deviceId)?.createdAt ?? nowIso,
+    };
+    db.securityDevices = db.securityDevices ?? {};
+    db.securityDevices[caller.uid] = [
+      updatedDevice,
+      ...existingDevices.filter((d) => d.deviceId !== deviceId),
+    ].slice(0, 20);
+
+    db.loginHistory = db.loginHistory ?? {};
+    db.loginHistory[caller.uid] = [
+      {
+        eventId: `evt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        userId: caller.uid,
+        eventType: body.eventType || 'login_success',
+        deviceName: parsedDevice.deviceName,
+        browser: parsedDevice.browser,
+        ipAddress: updatedDevice.ipAddress,
+        status: body.status || (isUnknownDevice ? 'warning' : 'success'),
+        isUnknownDevice,
+        note: body.note ? String(body.note).slice(0, 240) : undefined,
+        timestamp: nowIso,
+      },
+      ...(db.loginHistory[caller.uid] ?? []),
+    ].slice(0, 40);
+
+    if (typeof body.twoFactorEnabled === 'boolean' || typeof body.mobileVerified === 'boolean') {
+      db.accountLifecycles = db.accountLifecycles ?? {};
+      const existingLc = db.accountLifecycles[caller.uid] ?? {
+        userId: caller.uid,
+        email: caller.email,
+        role:
+          caller.role === 'central_admin' ||
+          caller.role === 'school_admin' ||
+          caller.role === 'teacher'
+            ? caller.role
+            : 'guardian',
+        schoolId: caller.schoolId,
+        status: 'active',
+        sessionEpoch: epoch,
+        updatedAt: nowIso,
+      };
+      db.accountLifecycles[caller.uid] = {
+        ...existingLc,
+        ...(typeof body.twoFactorEnabled === 'boolean'
+          ? { twoFactorEnabled: body.twoFactorEnabled }
+          : {}),
+        ...(typeof body.mobileVerified === 'boolean'
+          ? { mobileVerified: body.mobileVerified }
+          : {}),
+        updatedAt: nowIso,
+      };
+    }
+
+    saveDbFile(db);
+    res.json({
+      ok: true,
+      devices: db.securityDevices[caller.uid],
+      loginEvents: db.loginHistory[caller.uid],
+      lifecycle: db.accountLifecycles?.[caller.uid],
+    });
+  });
+
+  app.post('/api/account/revoke-all-sessions', async (req, res) => {
+    const caller = await authenticateCaller(req);
+    if (!caller) {
+      res.status(401).json({ ok: false, error: 'Authentication required.' });
+      return;
+    }
+    const body = (req.body ?? {}) as { currentDeviceId?: string };
+    const currentDeviceId = String(body.currentDeviceId ?? '').trim();
+    const db = ensureDbFile();
+    const nextEpoch = Number(db.sessionEpochs?.[caller.uid] ?? 1) + 1;
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+
+    db.sessionEpochs = db.sessionEpochs ?? {};
+    db.sessionEpochs[caller.uid] = nextEpoch;
+    db.lastLogoutAllMs = db.lastLogoutAllMs ?? {};
+    db.lastLogoutAllMs[caller.uid] = nowMs;
+
+    const existingDevices = db.securityDevices?.[caller.uid] ?? [];
+    db.securityDevices = db.securityDevices ?? {};
+    db.securityDevices[caller.uid] = existingDevices.map((d) =>
+      currentDeviceId && d.deviceId === currentDeviceId
+        ? { ...d, sessionEpoch: nextEpoch, lastActiveAt: nowIso }
+        : { ...d, status: 'revoked' }
+    );
+
+    const parsedDevice = parseDeviceLabelFromUserAgent(String(req.headers['user-agent'] ?? ''));
+    const revokeEvt: UserLoginEventRecord = {
+      eventId: `evt_${nowMs}_logout_all`,
+      userId: caller.uid,
+      eventType: 'logout_all_devices',
+      deviceName: parsedDevice.deviceName,
+      browser: parsedDevice.browser,
+      ipAddress: String(req.ip || 'Web Client').slice(0, 64),
+      status: 'success',
+      note: 'Revoked active sessions across all devices',
+      timestamp: nowIso,
+    };
+    db.loginHistory = db.loginHistory ?? {};
+    db.loginHistory[caller.uid] = [revokeEvt, ...(db.loginHistory[caller.uid] ?? [])].slice(0, 40);
+
+    saveDbFile(db);
+
+    if (caller.authKind === 'firebase' && adminApp) {
+      try {
+        await getAdminAuth(adminApp).revokeRefreshTokens(caller.uid);
+      } catch {
+        // Spark plan Admin SDK may lack IAM token revocation permission; DB epoch & auth_time check handles server revocation.
+      }
+    }
+
+    res.json({
+      ok: true,
+      sessionEpoch: nextEpoch,
+      devices: db.securityDevices[caller.uid],
+      loginEvents: db.loginHistory[caller.uid],
+      messageBn: 'সকল ডিভাইস থেকে সক্রিয় সেশন বাতিল করা হয়েছে। অনুগ্রহ করে পুনরায় লগইন করুন।',
+      messageEn: 'All active device sessions have been revoked. Please sign in again.',
+    });
+  });
+
+  app.post('/api/account/lifecycle', async (req, res) => {
+    const caller = await authenticateCaller(req);
+    if (!caller) {
+      res.status(401).json({ ok: false, errorBn: 'লগইন প্রয়োজন।', errorEn: 'Authentication required.' });
+      return;
+    }
+    const body = (req.body ?? {}) as {
+      action?: 'temporarily_deactivate' | 'request_permanent_deletion';
+      currentPassword?: string;
+      replacementAdminEmail?: string;
+      reason?: string;
+    };
+    const action = body.action;
+    if (action !== 'temporarily_deactivate' && action !== 'request_permanent_deletion') {
+      res.status(400).json({ ok: false, errorBn: 'অকার্যকর অনুরোধ।', errorEn: 'Invalid lifecycle action.' });
+      return;
+    }
+
+    const db = ensureDbFile();
+    if (caller.authKind === 'portal_token') {
+      const pw = String(body.currentPassword ?? '').trim();
+      let storedSecret: string | undefined;
+      if (caller.role === 'school_admin' && caller.schoolId) {
+        const key = buildPasswordOverrideKey('school_admin', caller.schoolId);
+        storedSecret =
+          db.passwordOverrides[key] ||
+          db.schools.find((s) => s.id === caller.schoolId)?.loginPassword ||
+          'school@123';
+      } else if (caller.role === 'teacher' && caller.teacherId) {
+        const key = buildPasswordOverrideKey('teacher', caller.teacherId);
+        storedSecret = db.passwordOverrides[key] || 'teacher@123';
+      } else if (caller.role === 'guardian' && caller.parentId) {
+        const key = buildPasswordOverrideKey('guardian', caller.parentId);
+        storedSecret =
+          db.passwordOverrides[key] ||
+          db.parents.find((p) => p.id === caller.parentId)?.password;
+      } else if (caller.role === 'guardian' && caller.guardianMobile) {
+        const key = buildPasswordOverrideKey('guardian', caller.guardianMobile);
+        storedSecret = db.passwordOverrides[key] || 'parent@123';
+      }
+      if (!verifyPortalSecret(pw, storedSecret)) {
+        res.status(403).json({
+          ok: false,
+          errorBn: 'পরিচয় যাচাই ব্যর্থ হয়েছে। সঠিক পাসওয়ার্ড দিন।',
+          errorEn: 'Identity verification failed. Enter your current password.',
+        });
+        return;
+      }
+    }
+
+    const role: Role =
+      caller.role === 'central_admin' ||
+      caller.role === 'school_admin' ||
+      caller.role === 'teacher'
+        ? caller.role
+        : 'guardian';
+
+    const activeSuperAdminsCount = Math.max(
+      1,
+      db.adminAccounts.filter(
+        (a) => a.accessLevel === 'Super Central Admin' && a.status === 'active'
+      ).length
+    );
+
+    const activeSchoolAdminsForSchoolCount = caller.schoolId
+      ? db.teachers.filter(
+          (t) =>
+            t.schoolId === caller.schoolId &&
+            t.status === 'active' &&
+            (t.designation.toLowerCase().includes('head') ||
+              t.designation.includes('প্রধান'))
+        ).length +
+        (db.schools.some((s) => s.id === caller.schoolId && s.status === 'active') ? 1 : 0)
+      : 1;
+
+    const guard = evaluateSelfDeactivationOrDeletionGuard({
+      action,
+      role,
+      email: caller.email,
+      otherActiveSuperAdminsCount: Math.max(0, activeSuperAdminsCount - 1),
+      otherActiveSchoolAdminsCount: Math.max(0, activeSchoolAdminsForSchoolCount - 1),
+      replacementAdminEmail: body.replacementAdminEmail,
+    });
+
+    const requiresSuccessionHandover =
+      guard.reasonCode === 'LAST_SUPER_ADMIN_REQUIRES_SUCCESSION' ||
+      guard.reasonCode === 'LAST_SCHOOL_ADMIN_REQUIRES_HANDOVER';
+
+    if (!guard.allowed) {
+      res.status(403).json({
+        ok: false,
+        errorBn: guard.reasonBn,
+        errorEn: guard.reasonEn,
+        requiresSuccessionHandover,
+      });
+      return;
+    }
+
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const nextEpoch = Number(db.sessionEpochs?.[caller.uid] ?? 1) + 1;
+    db.sessionEpochs = db.sessionEpochs ?? {};
+    db.sessionEpochs[caller.uid] = nextEpoch;
+    db.lastLogoutAllMs = db.lastLogoutAllMs ?? {};
+    db.lastLogoutAllMs[caller.uid] = now.getTime();
+
+    const grace =
+      action === 'request_permanent_deletion' ? computeGraceDeletionDates(nowIso) : null;
+
+    const record: UserAccountLifecycleRecord = {
+      userId: caller.uid,
+      email: caller.email,
+      role,
+      schoolId: caller.schoolId,
+      status: action === 'temporarily_deactivate' ? 'temporarily_deactivated' : 'pending_deletion',
+      ...(action === 'temporarily_deactivate' ? { deactivatedAt: nowIso } : {}),
+      ...(grace
+        ? {
+            deletionRequestedAt: grace.deletionRequestedAt,
+            deletionScheduledAt: grace.deletionScheduledAt,
+          }
+        : {}),
+      reason: body.reason ? String(body.reason).trim().slice(0, 300) : undefined,
+      replacementAdminEmail: body.replacementAdminEmail
+        ? String(body.replacementAdminEmail).trim().toLowerCase().slice(0, 254)
+        : undefined,
+      sessionEpoch: nextEpoch,
+      twoFactorEnabled: db.accountLifecycles?.[caller.uid]?.twoFactorEnabled,
+      mobileVerified: db.accountLifecycles?.[caller.uid]?.mobileVerified,
+      updatedAt: nowIso,
+    };
+
+    db.accountLifecycles = db.accountLifecycles ?? {};
+    db.accountLifecycles[caller.uid] = record;
+
+    if (db.securityDevices?.[caller.uid]) {
+      db.securityDevices[caller.uid] = db.securityDevices[caller.uid].map((d) => ({
+        ...d,
+        status: 'revoked',
+      }));
+    }
+
+    const parsedDevice = parseDeviceLabelFromUserAgent(String(req.headers['user-agent'] ?? ''));
+    const lifecycleEvt: UserLoginEventRecord = {
+      eventId: `evt_${now.getTime()}_lc`,
+      userId: caller.uid,
+      eventType:
+        action === 'temporarily_deactivate'
+          ? 'account_temporarily_deactivated'
+          : 'account_deletion_requested',
+      deviceName: parsedDevice.deviceName,
+      browser: parsedDevice.browser,
+      ipAddress: String(req.ip || 'Web Client').slice(0, 64),
+      status: 'warning',
+      note: guard.schoolDataPreservedSummaryEn,
+      timestamp: nowIso,
+    };
+    db.loginHistory = db.loginHistory ?? {};
+    db.loginHistory[caller.uid] = [lifecycleEvt, ...(db.loginHistory[caller.uid] ?? [])].slice(0, 40);
+
+    saveDbFile(db);
+    res.json({
+      ok: true,
+      lifecycle: record,
+      preservedScopeNoteBn: guard.schoolDataPreservedSummaryBn,
+      preservedScopeNoteEn: guard.schoolDataPreservedSummaryEn,
+    });
+  });
+
+  app.post('/api/account/lifecycle-recover', async (req, res) => {
+    const rate = authRateLimiter.check(req.ip || 'unknown');
+    if (!rate.allowed) {
+      res.status(429).json({ ok: false, errorBn: 'কিছুক্ষণ পর চেষ্টা করুন।', errorEn: 'Rate limited.' });
+      return;
+    }
+    const body = (req.body ?? {}) as {
+      action?: 'reactivate' | 'cancel_deletion';
+      identifier?: string;
+      password?: string;
+    };
+    const action = body.action;
+    if (action !== 'reactivate' && action !== 'cancel_deletion') {
+      res.status(400).json({ ok: false, errorBn: 'অকার্যকর অনুরোধ।', errorEn: 'Invalid recovery action.' });
+      return;
+    }
+
+    const db = ensureDbFile();
+    let targetUid = '';
+    let resolvedRole: Role = 'guardian';
+    let resolvedEmail = '';
+    let resolvedDisplayName = 'User';
+    let resolvedSchoolId: string | undefined;
+    let resolvedTeacherId: string | undefined;
+    let resolvedParentId: string | undefined;
+    let resolvedGuardianMobile: string | undefined;
+    let resolvedLinkedStudentIds: string[] | undefined;
+    let isPortalTokenAuth = false;
+
+    const bearer = extractBearerToken(req.headers.authorization, (req.body as Record<string, unknown>)?.idToken);
+    if (bearer && !bearer.startsWith('psms1.') && adminApp) {
+      try {
+        const decoded = await getAdminAuth(adminApp).verifyIdToken(bearer);
+        if (!decoded.email_verified) {
+          res.status(403).json({ ok: false, errorBn: 'ইমেইল যাচাইকৃত নয়।', errorEn: 'Email not verified.' });
+          return;
+        }
+        targetUid = decoded.uid;
+        resolvedEmail = decoded.email ?? '';
+        resolvedDisplayName = typeof decoded.name === 'string' ? decoded.name : resolvedEmail;
+        const lc = db.accountLifecycles?.[targetUid];
+        if (lc) {
+          resolvedRole = lc.role;
+          resolvedSchoolId = lc.schoolId;
+        }
+      } catch {
+        res.status(401).json({ ok: false, errorBn: 'পরিচয় যাচাই ব্যর্থ।', errorEn: 'Invalid Firebase token.' });
+        return;
+      }
+    } else {
+      const identifier = String(body.identifier ?? '').trim();
+      const password = String(body.password ?? '').trim();
+      if (!identifier || !password) {
+        res.status(400).json({
+          ok: false,
+          errorBn: 'অ্যাকাউন্ট পুনরুদ্ধার করতে আইডি/ইমেইল ও পাসওয়ার্ড দিন।',
+          errorEn: 'Provide identifier and password to recover your account.',
+        });
+        return;
+      }
+      const outcome = resolveUnifiedPortalLogin({
+        identifier,
+        password,
+        schools: db.schools,
+        teachers: db.teachers,
+        students: db.students,
+        parents: db.parents,
+        passwordOverrides: db.passwordOverrides,
+      });
+      if (outcome.kind !== 'portal_authenticated') {
+        res.status(403).json({
+          ok: false,
+          errorBn: outcome.kind === 'error' ? outcome.errorBn : 'সঠিক পাসওয়ার্ড দিয়ে যাচাই করুন।',
+          errorEn: outcome.kind === 'error' ? outcome.errorEn : 'Invalid credentials.',
+        });
+        return;
+      }
+      isPortalTokenAuth = true;
+      resolvedRole =
+        outcome.role === 'school_admin' || outcome.role === 'teacher' || outcome.role === 'guardian'
+          ? outcome.role
+          : 'guardian';
+      resolvedDisplayName = outcome.displayName;
+      resolvedSchoolId = outcome.schoolId;
+      resolvedTeacherId = outcome.teacherId;
+      resolvedParentId = outcome.parentId;
+      resolvedGuardianMobile = outcome.guardianMobile;
+      resolvedLinkedStudentIds = outcome.linkedStudentIds;
+      targetUid =
+        resolvedRole === 'school_admin'
+          ? `portal-school-${outcome.schoolId}`
+          : resolvedRole === 'teacher'
+            ? `portal-teacher-${outcome.teacherId}`
+            : outcome.parentId
+              ? `portal-parent-${outcome.parentId}`
+              : `portal-guardian-${(outcome.guardianMobile || identifier).replace(/[^a-zA-Z0-9_-]/g, '')}`;
+    }
+
+    const currentLc = db.accountLifecycles?.[targetUid];
+    if (
+      currentLc &&
+      (currentLc.status === 'deletion_requested' || currentLc.status === 'pending_deletion') &&
+      currentLc.deletionScheduledAt &&
+      Date.now() >= new Date(currentLc.deletionScheduledAt).getTime()
+    ) {
+      db.accountLifecycles = db.accountLifecycles ?? {};
+      db.accountLifecycles[targetUid] = { ...currentLc, status: 'permanently_deleted', updatedAt: new Date().toISOString() };
+      saveDbFile(db);
+      res.status(403).json({
+        ok: false,
+        errorBn: '৩০ দিনের সময়সীমা শেষ হয়ে যাওয়ায় অ্যাকাউন্টটি আর পুনরুদ্ধার করা সম্ভব নয়।',
+        errorEn: 'The 30-day recovery grace period has expired.',
+      });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const epoch = Number(db.sessionEpochs?.[targetUid] ?? 1) + 1;
+    db.sessionEpochs = db.sessionEpochs ?? {};
+    db.sessionEpochs[targetUid] = epoch;
+    db.accountLifecycles = db.accountLifecycles ?? {};
+    db.accountLifecycles[targetUid] = {
+      userId: targetUid,
+      email: currentLc?.email || resolvedEmail,
+      role: currentLc?.role || resolvedRole,
+      schoolId: currentLc?.schoolId || resolvedSchoolId,
+      status: 'active',
+      ...(action === 'reactivate' ? { reactivatedAt: nowIso } : { deletionCancelledAt: nowIso }),
+      deletionRequestedAt: undefined,
+      deletionScheduledAt: undefined,
+      sessionEpoch: epoch,
+      twoFactorEnabled: currentLc?.twoFactorEnabled,
+      mobileVerified: currentLc?.mobileVerified,
+      updatedAt: nowIso,
+    };
+
+    const parsedDevice = parseDeviceLabelFromUserAgent(String(req.headers['user-agent'] ?? ''));
+    const recoverEvt: UserLoginEventRecord = {
+      eventId: `evt_${Date.now()}_recover`,
+      userId: targetUid,
+      eventType:
+        action === 'reactivate' ? 'account_reactivated' : 'account_deletion_cancelled',
+      deviceName: parsedDevice.deviceName,
+      browser: parsedDevice.browser,
+      ipAddress: String(req.ip || 'Web Client').slice(0, 64),
+      status: 'success',
+      note:
+        action === 'reactivate'
+          ? 'Account reactivated cleanly'
+          : 'Permanent deletion cancelled within 30-day grace window',
+      timestamp: nowIso,
+    };
+    db.loginHistory = db.loginHistory ?? {};
+    db.loginHistory[targetUid] = [recoverEvt, ...(db.loginHistory[targetUid] ?? [])].slice(0, 40);
+    saveDbFile(db);
+
+    const portalToken = isPortalTokenAuth
+      ? signPortalBearerToken(
+          {
+            uid: targetUid,
+            role: resolvedRole as 'school_admin' | 'teacher' | 'guardian',
+            displayName: resolvedDisplayName,
+            email: resolvedEmail || undefined,
+            schoolId: resolvedSchoolId,
+            teacherId: resolvedTeacherId,
+            parentId: resolvedParentId,
+            guardianMobile: resolvedGuardianMobile,
+            linkedStudentIds: resolvedLinkedStudentIds,
+            sessionEpoch: epoch,
+          },
+          resolvePortalSigningKey()
+        )
+      : undefined;
+
+    res.json({
+      ok: true,
+      lifecycle: db.accountLifecycles[targetUid],
+      ...(portalToken ? { portalToken } : {}),
+    });
   });
 
   const isProduction = process.env.NODE_ENV === 'production';

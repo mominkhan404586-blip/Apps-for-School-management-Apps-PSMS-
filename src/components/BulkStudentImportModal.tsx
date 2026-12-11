@@ -61,7 +61,7 @@ export const BulkStudentImportModal: React.FC<BulkStudentImportModalProps> = ({
   };
 
   const handleDownloadTemplate = () => {
-    const defaultClass = school.approvedClasses[0] || 'Class 5';
+    const defaultClass = school?.approvedClasses?.[0] || 'Class 5';
     const csvContent = buildBulkStudentCsvTemplate(defaultClass);
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);

@@ -104,7 +104,7 @@ export const ExaminationManagementPanel: React.FC<ExaminationManagementPanelProp
   const [titleBn, setTitleBn] = useState('');
   const [examCategory, setExamCategory] = useState<ExamCategoryType>('class_test');
   const [className, setClassName] = useState(
-    teacher?.assignedClasses[0] ?? 'Class 1'
+    teacher?.assignedClasses?.[0] ?? 'Class 1'
   );
   const [section, setSection] = useState('ক (A)');
   const resolvedYear = academicYear ?? String(new Date().getFullYear());

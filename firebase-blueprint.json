@@ -25,6 +25,14 @@
           "type": "string",
           "maxLength": 24
         },
+        "fatherName": { "type": "string", "maxLength": 120 },
+        "motherName": { "type": "string", "maxLength": 120 },
+        "dob": { "type": "string", "maxLength": 24 },
+        "gender": { "type": "string", "enum": ["Male", "Female", "Other"] },
+        "presentAddress": { "type": "string", "maxLength": 240 },
+        "permanentAddress": { "type": "string", "maxLength": 240 },
+        "emergencyContact": { "type": "string", "maxLength": 64 },
+        "photoUrl": { "type": "string", "maxLength": 2048 },
         "role": {
           "type": "string",
           "enum": ["central_admin", "school_admin", "teacher", "guardian", "pending"]
@@ -65,6 +73,16 @@
           "type": "string",
           "enum": ["active", "pending", "suspended", "rejected", "deactivated"]
         },
+        "accountLifecycleStatus": {
+          "type": "string",
+          "enum": ["active", "temporarily_deactivated", "deletion_requested", "pending_deletion", "deletion_cancelled", "permanently_deleted"]
+        },
+        "deletionRequestedAt": { "type": "string", "maxLength": 48 },
+        "deletionScheduledAt": { "type": "string", "maxLength": 48 },
+        "deletionCancelledAt": { "type": "string", "maxLength": 48 },
+        "sessionEpoch": { "type": "integer" },
+        "mobileVerified": { "type": "boolean" },
+        "twoFactorEnabled": { "type": "boolean" },
         "isActive": {
           "type": "boolean"
         },
@@ -993,6 +1011,105 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["metaId", "pipelineVersion", "referenceStandard", "sourceYear", "counts", "syncedByUid", "status", "createdAt", "updatedAt"]
+    },
+    "UserOnboardingProgress": {
+      "title": "UserOnboardingProgress",
+      "description": "Per-UID interactive tutorial and onboarding progress tracking.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userRole": { "type": "string", "enum": ["central_admin", "school_admin", "teacher", "guardian"] },
+        "onboardingCompleted": { "type": "boolean" },
+        "tutorialSkipped": { "type": "boolean" },
+        "hideFutureIntroduction": { "type": "boolean" },
+        "currentTutorialStep": { "type": "integer" },
+        "completedTutorials": { "type": "array" },
+        "lastTutorialViewed": { "type": ["string", "null"], "maxLength": 64 },
+        "seenUpdateIds": { "type": "array" },
+        "tutorialVersion": { "type": "string", "maxLength": 32 },
+        "lastUpdated": { "type": "string", "maxLength": 48 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "userRole", "onboardingCompleted", "tutorialSkipped", "hideFutureIntroduction", "currentTutorialStep", "completedTutorials", "seenUpdateIds", "tutorialVersion", "lastUpdated", "updatedAt"]
+    },
+    "UserAccountLifecycle": {
+      "title": "UserAccountLifecycle",
+      "description": "Personal account activation, temporary deactivation, and 30-day permanent deletion grace tracking.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "role": { "type": "string", "enum": ["central_admin", "school_admin", "teacher", "guardian"] },
+        "schoolId": { "type": "string", "maxLength": 64 },
+        "status": {
+          "type": "string",
+          "enum": ["active", "temporarily_deactivated", "deletion_requested", "pending_deletion", "deletion_cancelled", "permanently_deleted"]
+        },
+        "deactivatedAt": { "type": ["string", "null"], "maxLength": 48 },
+        "reactivatedAt": { "type": ["string", "null"], "maxLength": 48 },
+        "deletionRequestedAt": { "type": ["string", "null"], "maxLength": 48 },
+        "deletionScheduledAt": { "type": ["string", "null"], "maxLength": 48 },
+        "deletionCancelledAt": { "type": ["string", "null"], "maxLength": 48 },
+        "reason": { "type": ["string", "null"], "maxLength": 300 },
+        "replacementAdminEmail": { "type": ["string", "null"], "maxLength": 254 },
+        "sessionEpoch": { "type": "integer" },
+        "twoFactorEnabled": { "type": "boolean" },
+        "mobileVerified": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "email", "role", "status", "sessionEpoch", "createdAt", "updatedAt"]
+    },
+    "UserSecuritySession": {
+      "title": "UserSecuritySession",
+      "description": "Per-user session revocation epoch and security metadata.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sessionEpoch": { "type": "integer" },
+        "lastLogoutAllAt": { "type": ["string", "null"], "maxLength": 48 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "sessionEpoch", "updatedAt"]
+    },
+    "UserSecurityDevice": {
+      "title": "UserSecurityDevice",
+      "description": "Tracked user browser/device login entry.",
+      "type": "object",
+      "properties": {
+        "deviceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "deviceName": { "type": "string", "maxLength": 120 },
+        "browser": { "type": "string", "maxLength": 80 },
+        "os": { "type": "string", "maxLength": 80 },
+        "ipAddress": { "type": "string", "maxLength": 80 },
+        "locationLabel": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["active", "revoked"] },
+        "sessionEpoch": { "type": "integer" },
+        "lastActiveAt": { "type": "string", "maxLength": 48 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["deviceId", "userId", "deviceName", "browser", "os", "status", "sessionEpoch", "lastActiveAt", "createdAt", "updatedAt"]
+    },
+    "UserLoginEvent": {
+      "title": "UserLoginEvent",
+      "description": "Immutable per-user login and security action history.",
+      "type": "object",
+      "properties": {
+        "eventId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "eventType": { "type": "string", "maxLength": 64 },
+        "deviceName": { "type": "string", "maxLength": 120 },
+        "browser": { "type": "string", "maxLength": 80 },
+        "ipAddress": { "type": "string", "maxLength": 80 },
+        "status": { "type": "string", "enum": ["success", "blocked", "warning"] },
+        "isUnknownDevice": { "type": "boolean" },
+        "note": { "type": "string", "maxLength": 240 },
+        "timestamp": { "type": "string", "maxLength": 48 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["eventId", "userId", "eventType", "deviceName", "browser", "status", "timestamp", "createdAt"]
     }
   },
   "firestore": {
@@ -1151,6 +1268,26 @@
     "/locations_sync_meta/{metaId}": {
       "schema": { "$ref": "#/entities/LocationSyncMetaRecord" },
       "description": "Central Admin sync manifest, audit summary, and batch import history."
+    },
+    "/user_onboarding/{userId}": {
+      "schema": { "$ref": "#/entities/UserOnboardingProgress" },
+      "description": "Per-UID interactive tutorial and onboarding state."
+    },
+    "/user_account_lifecycle/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccountLifecycle" },
+      "description": "Personal account deactivation and 30-day permanent deletion grace period state."
+    },
+    "/user_security_sessions/{userId}": {
+      "schema": { "$ref": "#/entities/UserSecuritySession" },
+      "description": "Per-user session revocation epoch root."
+    },
+    "/user_security_sessions/{userId}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/UserSecurityDevice" },
+      "description": "Per-user tracked devices and sessions."
+    },
+    "/user_security_sessions/{userId}/login_events/{eventId}": {
+      "schema": { "$ref": "#/entities/UserLoginEvent" },
+      "description": "Immutable per-user security and login activity log."
     }
   }
 }

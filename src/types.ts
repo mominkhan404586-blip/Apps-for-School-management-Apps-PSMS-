@@ -1777,12 +1777,26 @@ export interface UserProfileRecord {
   gender: 'Male' | 'Female' | 'Other';
   email: string;
   mobile: string;
+  fatherName?: string;
+  motherName?: string;
+  dob?: string;
+  presentAddress?: string;
+  permanentAddress?: string;
+  emergencyContact?: string;
   photoUrl?: string;
   avatarPresetId?: string;
   verificationStatus: ProfileVerificationStatus;
   verifiedAt?: string;
   lastUpdatedAt: string;
   reverificationReason?: string;
+  accountLifecycleStatus?: AccountLifecycleRecordStatus;
+  deletionRequestedAt?: string;
+  deletionScheduledAt?: string;
+  deletionCancelledAt?: string;
+  sessionEpoch?: number;
+  mobileVerified?: boolean;
+  emailVerified?: boolean;
+  twoFactorEnabled?: boolean;
 }
 
 export interface ParentAccountRecord {
@@ -2017,5 +2031,68 @@ export interface SubjectYearLockConfig {
   lockedClasses: string[];
 }
 
+export type AccountLifecycleRecordStatus =
+  | 'active'
+  | 'temporarily_deactivated'
+  | 'deletion_requested'
+  | 'pending_deletion'
+  | 'deletion_cancelled'
+  | 'permanently_deleted';
 
+export interface UserAccountLifecycleRecord {
+  userId: string;
+  email: string;
+  role: Role;
+  schoolId?: string;
+  status: AccountLifecycleRecordStatus;
+  deactivatedAt?: string;
+  reactivatedAt?: string;
+  deletionRequestedAt?: string;
+  deletionScheduledAt?: string;
+  deletionCancelledAt?: string;
+  reason?: string;
+  replacementAdminEmail?: string;
+  sessionEpoch: number;
+  twoFactorEnabled?: boolean;
+  mobileVerified?: boolean;
+  updatedAt: string;
+}
 
+export interface UserSecurityDeviceRecord {
+  deviceId: string;
+  userId: string;
+  deviceName: string;
+  browser: string;
+  os: string;
+  ipAddress: string;
+  locationLabel?: string;
+  status: 'active' | 'revoked';
+  isCurrent?: boolean;
+  sessionEpoch: number;
+  lastActiveAt: string;
+  createdAt: string;
+}
+
+export interface UserLoginEventRecord {
+  eventId: string;
+  userId: string;
+  eventType:
+    | 'login_success'
+    | 'login_failed'
+    | 'password_changed'
+    | 'email_change_requested'
+    | 'mobile_verified'
+    | 'logout_all_devices'
+    | 'two_factor_updated'
+    | 'account_temporarily_deactivated'
+    | 'account_reactivated'
+    | 'account_deletion_requested'
+    | 'account_deletion_cancelled';
+  deviceName: string;
+  browser: string;
+  ipAddress: string;
+  status: 'success' | 'blocked' | 'warning';
+  isUnknownDevice?: boolean;
+  note?: string;
+  timestamp: string;
+}

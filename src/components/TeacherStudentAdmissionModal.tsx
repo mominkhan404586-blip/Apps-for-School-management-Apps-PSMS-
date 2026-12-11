@@ -73,7 +73,7 @@ export const TeacherStudentAdmissionModal: React.FC<TeacherStudentAdmissionModal
   const [birthRegNo, setBirthRegNo] = useState('');
 
   const [academicYear, setAcademicYear] = useState('২০২৬');
-  const [className, setClassName] = useState(school.approvedClasses[0] ?? 'Class 1');
+  const [className, setClassName] = useState(school?.approvedClasses?.[0] ?? 'Class 1');
   const [section, setSection] = useState('ক (A)');
   const [roll, setRoll] = useState(1);
   const [admissionDate, setAdmissionDate] = useState('2026-11-19');
@@ -289,7 +289,7 @@ export const TeacherStudentAdmissionModal: React.FC<TeacherStudentAdmissionModal
                       setSelectedSchoolId(nextId);
                       const nextSchool = schools.find((s) => s.id === nextId);
                       if (nextSchool && nextSchool.approvedClasses.length > 0) {
-                        setClassName(nextSchool.approvedClasses[0]);
+                        setClassName(nextSchool.approvedClasses?.[0] ?? 'Class 1');
                       }
                     }}
                     className="w-full h-9 px-3 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-semibold"

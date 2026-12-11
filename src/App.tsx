@@ -225,6 +225,11 @@ import { TeacherStudentAdmissionModal } from './components/TeacherStudentAdmissi
 import { ImageCropModal } from './components/ImageCropModal';
 import { CoverGalleryModal } from './components/CoverGalleryModal';
 import { SettingsCenterView } from './components/SettingsCenterView';
+import {
+  FirstLoginWelcomeModal,
+  InteractiveGuidedTourOverlay,
+} from './components/OnboardingTourOverlay';
+import { AccountRecoveryLifecycleModal } from './components/AccountLifecycleModals';
 import { OfflineIndicator, PWAInstallBanner } from './components/PWAInstallBanner';
 import { BottomNavBar } from './components/BottomNavBar';
 import { AppDownloadAndShareModal } from './components/AppDownloadAndShareModal';
@@ -257,6 +262,7 @@ import {
   subscribeRealtimeUserAccount,
   subscribeRtdbSchoolScope,
   syncOwnFirebaseProfile,
+  type FirebaseLifecycleGateInfo,
 } from './firebase';
 import { type RtdbSyncVisualState } from './hooks/useSyncEffect';
 import type { RealtimeUserAccountRecord } from './utils/realtimeDatabaseSync';
@@ -313,6 +319,8 @@ import {
   syncSubjectToFirestore,
   syncTeacherAssignmentToFirestore,
   syncTeacherToFirestore,
+  loadUserOnboardingFromFirestore,
+  saveUserOnboardingToFirestore,
   type CloudSyncOutcome,
   type FirestoreQueryScope,
 } from './firebaseCollections';
@@ -380,6 +388,22 @@ import {
   mapExtendedNotificationsToPreferences,
   type SystemSettingsState,
 } from './utils/settingsEngine';
+import {
+  WHATS_NEW_FEATURES,
+  advanceTutorialStep,
+  completeTutorial,
+  createDefaultOnboardingProgress,
+  getOnboardingStorageKey,
+  markWhatsNewSeen,
+  previousTutorialStep,
+  restartTutorial,
+  resumeTutorial,
+  sanitizeOnboardingProgress,
+  setHideFutureIntroduction,
+  shouldShowFirstLoginWelcome,
+  skipTutorial,
+  type OnboardingProgressRecord,
+} from './utils/onboardingEngine';
 import {
   PREVIEW_ORIENTATION_STORAGE_KEY,
   PREVIEW_VIEW_MODE_STORAGE_KEY,
@@ -537,6 +561,16 @@ export default function App() {
   const [emailAuthModalOpen, setEmailAuthModalOpen] = useState(false);
   const [emailAuthInitialTab, setEmailAuthInitialTab] = useState<FirebaseEmailAuthTab>('signin');
   const [emailAuthPrefill, setEmailAuthPrefill] = useState<string>('');
+  const [lifecycleGate, setLifecycleGate] = useState<FirebaseLifecycleGateInfo | null>(null);
+  const [pendingPortalRecoveryCreds, setPendingPortalRecoveryCreds] = useState<{
+    identifier: string;
+    password: string;
+  } | null>(null);
+  const [onboardingProgress, setOnboardingProgress] = useState<OnboardingProgressRecord | null>(null);
+  const [welcomeGuideOpen, setWelcomeGuideOpen] = useState(false);
+  const [tourActive, setTourActive] = useState(false);
+  const isAutostartUrl =
+    typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('autostart') === '1';
   const [welcomeSplashDone, setWelcomeSplashDone] = useState<boolean>(() => {
     if (typeof window === 'undefined') return true;
     try {
@@ -1746,8 +1780,8 @@ export default function App() {
       );
       if (matchedParent) {
         setActiveParentId(matchedParent.id);
-        setLinkedChildIds(matchedParent.linkedChildIds);
-        setSelectedChildId(matchedParent.linkedChildIds[0] ?? session.studentId ?? '');
+        setLinkedChildIds(matchedParent.linkedChildIds ?? []);
+        setSelectedChildId(matchedParent.linkedChildIds?.[0] ?? session.studentId ?? '');
       } else if (session.studentId) {
         setSelectedChildId(session.studentId);
       }
@@ -1776,8 +1810,16 @@ export default function App() {
             unverifiedEmail,
             blockedReasonBn,
             blockedReasonEn,
+            lifecycleGate: resolvedGate,
           } = await resolveAndSyncFirebaseUser(firebaseUser);
           if (!active) return;
+          if (resolvedGate && resolvedGate.status !== 'permanently_deleted') {
+            clearStoredPortalSession();
+            setAuthenticatedSession(null);
+            setLifecycleGate(resolvedGate);
+            setAuthStatus('unauthenticated');
+            return;
+          }
           if (blockedReasonBn || blockedReasonEn) {
             void signOutFirebase();
             clearStoredPortalSession();
@@ -1793,6 +1835,7 @@ export default function App() {
             return;
           }
           if (session) {
+            setLifecycleGate(null);
             persistPortalSession(session);
             applyVerifiedSession(session);
             return;
@@ -3238,7 +3281,16 @@ export default function App() {
         pendingRoleSelection,
         blockedReasonBn,
         blockedReasonEn,
+        lifecycleGate: resolvedGate,
       } = await resolveAndSyncFirebaseUser(user);
+      if (resolvedGate && resolvedGate.status !== 'permanently_deleted') {
+        clearStoredPortalSession();
+        setAuthenticatedSession(null);
+        setLifecycleGate(resolvedGate);
+        setAuthStatus('unauthenticated');
+        setLoginModalOpen(false);
+        return;
+      }
       if (blockedReasonBn || blockedReasonEn) {
         await signOutFirebase();
         clearStoredPortalSession();
@@ -3254,6 +3306,7 @@ export default function App() {
         return;
       }
       if (session) {
+        setLifecycleGate(null);
         persistPortalSession(session);
         applyVerifiedSession(session);
         setLoginModalOpen(false);
@@ -3325,6 +3378,17 @@ export default function App() {
       }
 
       const resolved = await resolveAndSyncFirebaseUser(user);
+      if (resolved.lifecycleGate && resolved.lifecycleGate.status !== 'permanently_deleted') {
+        setLifecycleGate(resolved.lifecycleGate);
+        return {
+          ok: false,
+          message: b(
+            'অ্যাকাউন্টটি পুনরায় সক্রিয় বা ডিলিট বাতিল করতে পপ-আপ নির্দেশনা অনুসরণ করুন।',
+            'Follow the recovery prompt to reactivate or cancel deletion.',
+            lang
+          ),
+        };
+      }
       if (resolved.blockedReasonBn || resolved.blockedReasonEn) {
         await signOutFirebase();
         clearStoredPortalSession();
@@ -3392,6 +3456,10 @@ export default function App() {
         };
       }
       const resolved = await resolveAndSyncFirebaseUser(refreshed);
+      if (resolved.lifecycleGate && resolved.lifecycleGate.status !== 'permanently_deleted') {
+        setLifecycleGate(resolved.lifecycleGate);
+        return { ok: false };
+      }
       if (resolved.blockedReasonBn || resolved.blockedReasonEn) {
         await signOutFirebase();
         clearStoredPortalSession();
@@ -3554,6 +3622,17 @@ export default function App() {
         }
 
         const resolved = await resolveAndSyncFirebaseUser(user);
+        if (resolved.lifecycleGate && resolved.lifecycleGate.status !== 'permanently_deleted') {
+          setLifecycleGate(resolved.lifecycleGate);
+          return {
+            ok: false,
+            message: b(
+              'আপনার অ্যাকাউন্ট পুনরুদ্ধার করতে পপ-আপ থেকে সক্রিয় বা ডিলিট বাতিল করুন।',
+              'Use the recovery dialog to reactivate or cancel account deletion.',
+              lang
+            ),
+          };
+        }
         if (resolved.blockedReasonBn || resolved.blockedReasonEn) {
           await signOutFirebase();
           clearStoredPortalSession();
@@ -3637,6 +3716,7 @@ export default function App() {
         errorCode?: string;
         errorBn?: string;
         errorEn?: string;
+        lifecycleGate?: FirebaseLifecycleGateInfo;
         session?: {
           role: Role;
           displayName: string;
@@ -3651,6 +3731,22 @@ export default function App() {
       };
 
       if (!resp.ok || !data.ok) {
+        if (
+          data.errorCode === 'LIFECYCLE_RECOVERY_REQUIRED' &&
+          data.lifecycleGate &&
+          data.lifecycleGate.status !== 'permanently_deleted'
+        ) {
+          setPendingPortalRecoveryCreds({ identifier, password: passwordInput });
+          setLifecycleGate(data.lifecycleGate);
+          return {
+            ok: false,
+            message: b(
+              data.errorBn ?? 'আপনার অ্যাকাউন্টটি পুনরায় সক্রিয় বা ডিলিট বাতিল করতে হবে।',
+              data.errorEn ?? 'Your account requires reactivation or deletion cancellation.',
+              lang
+            ),
+          };
+        }
         if (shouldBypassLocalBlockForEmailLogin(identifier, data.errorCode, data.errorEn ?? data.errorBn)) {
           return completeFirebaseEmailSignIn(identifier.trim().toLowerCase());
         }
@@ -4136,6 +4232,9 @@ export default function App() {
     setAuthenticatedSession(null);
     setAuthenticatedSchoolLockId(null);
     setAdminAccounts([]);
+    setOnboardingProgress(null);
+    setWelcomeGuideOpen(false);
+    setTourActive(false);
     setAuthStatus('unauthenticated');
     setActiveTab('dashboard');
     setSearchQuery('');
@@ -4145,6 +4244,110 @@ export default function App() {
     setAuthNotice(null);
     showToast(b('সফলভাবে লগআউট সম্পন্ন হয়েছে।', 'Signed out successfully.', lang));
   };
+
+  const persistOnboardingState = useCallback(
+    (next: OnboardingProgressRecord) => {
+      setOnboardingProgress(next);
+      try {
+        window.localStorage.setItem(getOnboardingStorageKey(next.userId), JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      if (auth.currentUser?.uid === next.userId) {
+        void saveUserOnboardingToFirestore(next);
+      }
+      void authorizedApiFetch('/api/account/onboarding', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(next),
+      }).catch(() => {});
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (authStatus !== 'authenticated' || !authenticatedSession) {
+      setOnboardingProgress(null);
+      setWelcomeGuideOpen(false);
+      setTourActive(false);
+      return;
+    }
+    const uid = authenticatedSession.uid;
+    const userRole = authenticatedSession.role;
+    let active = true;
+
+    let initialLocal: OnboardingProgressRecord | null = null;
+    try {
+      const raw = window.localStorage.getItem(getOnboardingStorageKey(uid));
+      if (raw) {
+        initialLocal = sanitizeOnboardingProgress(JSON.parse(raw), uid, userRole);
+      }
+    } catch {
+      initialLocal = null;
+    }
+
+    const baseProgress = initialLocal ?? createDefaultOnboardingProgress(uid, userRole);
+    setOnboardingProgress(baseProgress);
+
+    const hydrateRemote = async () => {
+      let merged = baseProgress;
+      const [fsProgress, apiProgress] = await Promise.all([
+        auth.currentUser?.uid === uid
+          ? loadUserOnboardingFromFirestore(uid, userRole).catch(() => null)
+          : Promise.resolve(null),
+        authorizedApiFetch('/api/account/onboarding')
+          .then(async (r) => {
+            if (!r.ok) return null;
+            const json = (await r.json().catch(() => null)) as {
+              ok?: boolean;
+              progress?: OnboardingProgressRecord;
+            } | null;
+            return json?.ok && json.progress
+              ? sanitizeOnboardingProgress(json.progress, uid, userRole)
+              : null;
+          })
+          .catch(() => null),
+      ]);
+
+      for (const candidate of [fsProgress, apiProgress]) {
+        if (!candidate) continue;
+        const candidateScore =
+          (candidate.onboardingCompleted ? 1000 : 0) +
+          (candidate.hideFutureIntroduction ? 500 : 0) +
+          (candidate.tutorialSkipped ? 100 : 0) +
+          candidate.completedTutorials.length;
+        const mergedScore =
+          (merged.onboardingCompleted ? 1000 : 0) +
+          (merged.hideFutureIntroduction ? 500 : 0) +
+          (merged.tutorialSkipped ? 100 : 0) +
+          merged.completedTutorials.length;
+        if (candidateScore >= mergedScore) {
+          merged = {
+            ...candidate,
+            seenUpdateIds: Array.from(
+              new Set([...merged.seenUpdateIds, ...candidate.seenUpdateIds])
+            ),
+          };
+        }
+      }
+
+      if (!active) return;
+      setOnboardingProgress(merged);
+      try {
+        window.localStorage.setItem(getOnboardingStorageKey(uid), JSON.stringify(merged));
+      } catch {
+        // ignore storage error
+      }
+      if (shouldShowFirstLoginWelcome(merged, isAutostartUrl)) {
+        setWelcomeGuideOpen(true);
+      }
+    };
+
+    void hydrateRemote();
+    return () => {
+      active = false;
+    };
+  }, [authStatus, authenticatedSession?.uid, authenticatedSession?.role, isAutostartUrl]);
 
   const handleLogoutRef = useRef(handleLogout);
   handleLogoutRef.current = handleLogout;
@@ -7636,9 +7839,9 @@ export default function App() {
           schoolNameBn: updatedTeacher.schoolNameBn,
           designation: updatedTeacher.designation,
           joiningDate: todayIso,
-          department: updatedTeacher.subjects[0] || 'General',
-          assignedClasses: updatedTeacher.assignedClasses,
-          assignedSubjects: updatedTeacher.subjects,
+          department: updatedTeacher.subjects?.[0] || 'General',
+          assignedClasses: updatedTeacher.assignedClasses ?? [],
+          assignedSubjects: updatedTeacher.subjects ?? [],
           sections: ['A'],
           room: '101',
           employmentStatus: 'Active',
@@ -11983,6 +12186,74 @@ export default function App() {
         if (schoolAdminOwnSchool) openBannerCropEditor(schoolAdminOwnSchool);
       }}
       onOpenAppDownloadAndShare={() => setAppDownloadShareModalOpen(true)}
+      onboardingProgress={onboardingProgress}
+      activeSuperAdminCount={Math.max(
+        1,
+        adminAccounts.filter(
+          (a) => a.accessLevel === 'Super Central Admin' && a.status === 'active'
+        ).length
+      )}
+      activeSchoolAdminCount={
+        schoolAdminOwnSchool
+          ? Math.max(
+              1,
+              (schoolAdminOwnSchool.status === 'active' ? 1 : 0) +
+                teachers.filter(
+                  (t) =>
+                    t.schoolId === schoolAdminOwnSchool.id &&
+                    t.status === 'active' &&
+                    (t.designation.toLowerCase().includes('head') ||
+                      t.designation.includes('প্রধান'))
+                ).length
+            )
+          : 1
+      }
+      onStartOrReplayTutorial={(fromStepIndex = 0) => {
+        if (!authenticatedSession) return;
+        const base =
+          onboardingProgress ??
+          createDefaultOnboardingProgress(authenticatedSession.uid, role);
+        const restarted = restartTutorial(base);
+        const next: OnboardingProgressRecord = {
+          ...restarted,
+          currentTutorialStep: Math.max(0, fromStepIndex),
+        };
+        persistOnboardingState(next);
+        setWelcomeGuideOpen(false);
+        setTourActive(true);
+      }}
+      onResumeTutorial={() => {
+        if (!authenticatedSession) return;
+        const base =
+          onboardingProgress ??
+          createDefaultOnboardingProgress(authenticatedSession.uid, role);
+        const resumed = resumeTutorial(base);
+        persistOnboardingState(resumed);
+        setWelcomeGuideOpen(false);
+        setTourActive(true);
+      }}
+      onToggleHideFutureIntro={(hide) => {
+        if (!authenticatedSession) return;
+        const base =
+          onboardingProgress ??
+          createDefaultOnboardingProgress(authenticatedSession.uid, role);
+        persistOnboardingState(setHideFutureIntroduction(base, hide));
+      }}
+      onMarkWhatsNewSeen={() => {
+        if (!authenticatedSession) return;
+        let next =
+          onboardingProgress ??
+          createDefaultOnboardingProgress(authenticatedSession.uid, role);
+        for (const item of WHATS_NEW_FEATURES) {
+          next = markWhatsNewSeen(next, item.id);
+        }
+        persistOnboardingState(next);
+      }}
+      onForceSignOutAfterLifecycleChange={(messageBn, messageEn) => {
+        void handleLogout().then(() => {
+          showToast(b(messageBn, messageEn, lang));
+        });
+      }}
     />
   );
 
@@ -12068,6 +12339,20 @@ export default function App() {
                 }}
                 platform={previewPlatform}
                 rtdbSyncStatus={rtdbSyncStatus}
+                onOpenHelpOrReplayTutorial={() => {
+                  if (!authenticatedSession) {
+                    setActiveTab('settings');
+                    setCentralNavVersion((v) => v + 1);
+                    return;
+                  }
+                  const base =
+                    onboardingProgress ??
+                    createDefaultOnboardingProgress(authenticatedSession.uid, protectedRole);
+                  const restarted = restartTutorial(base);
+                  persistOnboardingState(restarted);
+                  setWelcomeGuideOpen(false);
+                  setTourActive(true);
+                }}
               />
 
               <div className="flex flex-1 min-h-0">
@@ -13054,6 +13339,7 @@ export default function App() {
         initialTab={emailAuthInitialTab}
         initialEmail={emailAuthPrefill}
         onClose={() => setEmailAuthModalOpen(false)}
+        onLifecycleRecoveryGate={(gate) => setLifecycleGate(gate)}
         onAuthSuccess={(session) => {
           persistPortalSession(session);
           applyVerifiedSession(session);
@@ -13662,6 +13948,121 @@ export default function App() {
           )}
         </>
       )}
+
+      {!isProtectedBlocked && authenticatedSession && protectedRole && onboardingProgress && (
+        <>
+          <FirstLoginWelcomeModal
+            open={welcomeGuideOpen && !tourActive}
+            userName={authenticatedSession.displayName}
+            role={protectedRole}
+            lang={lang}
+            hideFutureIntroduction={onboardingProgress.hideFutureIntroduction}
+            onToggleHideFuture={(nextHide) =>
+              persistOnboardingState(setHideFutureIntroduction(onboardingProgress, nextHide))
+            }
+            onStartTutorial={() => {
+              const started = resumeTutorial({
+                ...onboardingProgress,
+                tutorialSkipped: false,
+              });
+              persistOnboardingState(started);
+              setWelcomeGuideOpen(false);
+              setTourActive(true);
+            }}
+            onSkipTutorial={() => {
+              const skipped = skipTutorial(
+                onboardingProgress,
+                onboardingProgress.hideFutureIntroduction
+              );
+              persistOnboardingState(skipped);
+              setWelcomeGuideOpen(false);
+            }}
+          />
+
+          <InteractiveGuidedTourOverlay
+            open={tourActive}
+            role={protectedRole}
+            lang={lang}
+            currentStepIndex={onboardingProgress.currentTutorialStep}
+            onSelectTab={(targetTab) => {
+              setActiveTab(targetTab);
+              setCentralNavVersion((v) => v + 1);
+            }}
+            onNext={() => {
+              const next = advanceTutorialStep(onboardingProgress);
+              persistOnboardingState(next);
+              if (next.onboardingCompleted) {
+                setTourActive(false);
+                showToast(
+                  b(
+                    'অভিনন্দন! ড্যাশবোর্ড টিউটোরিয়াল সম্পন্ন হয়েছে।',
+                    'Tutorial completed! You can replay anytime in Settings -> Help Center.',
+                    lang
+                  )
+                );
+              }
+            }}
+            onPrev={() => {
+              const prev = previousTutorialStep(onboardingProgress);
+              persistOnboardingState(prev);
+            }}
+            onSkip={() => {
+              const skipped = skipTutorial(onboardingProgress, false);
+              persistOnboardingState(skipped);
+              setTourActive(false);
+            }}
+            onFinish={() => {
+              const done = completeTutorial(onboardingProgress);
+              persistOnboardingState(done);
+              setTourActive(false);
+              showToast(
+                b(
+                  'অভিনন্দন! গাইডেড টিউটোরিয়াল সম্পন্ন হয়েছে।',
+                  'Guided tutorial completed! Replay anytime from Help Center.',
+                  lang
+                )
+              );
+            }}
+          />
+        </>
+      )}
+
+      <AccountRecoveryLifecycleModal
+        gate={lifecycleGate}
+        portalCredentials={pendingPortalRecoveryCreds}
+        lang={lang}
+        onRecovered={async ({ portalToken }) => {
+          const creds = pendingPortalRecoveryCreds;
+          setLifecycleGate(null);
+          setPendingPortalRecoveryCreds(null);
+          if (portalToken && creds) {
+            savePortalApiToken(portalToken);
+            await handleUnifiedLoginSubmit(creds.identifier, creds.password);
+            return;
+          }
+          if (auth.currentUser) {
+            const resolved = await resolveAndSyncFirebaseUser(auth.currentUser);
+            if (resolved.session) {
+              persistPortalSession(resolved.session);
+              applyVerifiedSession(resolved.session);
+              showToast(
+                b(
+                  'আপনার অ্যাকাউন্ট সফলভাবে পুনরায় সক্রিয় হয়েছে।',
+                  'Your account has been restored successfully.',
+                  lang
+                )
+              );
+            }
+          }
+        }}
+        onCloseSignOut={() => {
+          setLifecycleGate(null);
+          setPendingPortalRecoveryCreds(null);
+          clearPortalApiToken();
+          clearStoredPortalSession();
+          void signOutFirebase().catch(() => {});
+        }}
+      />
 
       {toastMsg && (
         <div

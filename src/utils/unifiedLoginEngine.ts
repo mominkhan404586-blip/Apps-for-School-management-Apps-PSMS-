@@ -78,6 +78,7 @@ export function buildPasswordOverrideKey(
 export function resolveUnifiedPortalLogin(
   params: ResolveUnifiedLoginParams
 ): UnifiedLoginOutcome {
+  const lc = (v: unknown): string => (typeof v === 'string' ? v.trim().toLowerCase() : '');
   const rawId = params.identifier.trim();
   const rawPass = params.password.trim();
   const idLower = rawId.toLowerCase();
@@ -102,13 +103,13 @@ export function resolveUnifiedPortalLogin(
   // 2. School Admin Account
   const matchedSchoolRecord = params.schools.find(
     (s) =>
-      (s.schoolPublicId && s.schoolPublicId.toLowerCase() === idLower) ||
-      s.code.toLowerCase() === idLower ||
-      s.id.toLowerCase() === idLower ||
-      (s.uniqueIdCode && s.uniqueIdCode.toLowerCase() === idLower) ||
-      (s.registrationId && s.registrationId.toLowerCase() === idLower) ||
-      s.adminUsername.toLowerCase() === idLower ||
-      s.email.toLowerCase() === idLower
+      (s.schoolPublicId && lc(s.schoolPublicId) === idLower) ||
+      lc(s.code) === idLower ||
+      lc(s.id) === idLower ||
+      (s.uniqueIdCode && lc(s.uniqueIdCode) === idLower) ||
+      (s.registrationId && lc(s.registrationId) === idLower) ||
+      lc(s.adminUsername) === idLower ||
+      lc(s.email) === idLower
   );
 
   if (matchedSchoolRecord) {
@@ -194,18 +195,18 @@ export function resolveUnifiedPortalLogin(
 
   // 3. Teacher Account
   const matchedTeacherRecord = params.teachers.find((t) => {
-    const code = t.teacherCode.toLowerCase();
-    const id = t.id.toLowerCase();
-    const username = (t.username ?? '').toLowerCase();
-    const uniqueId = (t.uniqueIdCode ?? '').toLowerCase();
-    const mobile = t.mobile.toLowerCase();
-    const email = (t.email ?? '').toLowerCase();
+    const code = lc(t.teacherCode);
+    const id = lc(t.id);
+    const username = lc(t.username);
+    const uniqueId = lc(t.uniqueIdCode);
+    const mobile = lc(t.mobile);
+    const email = lc(t.email);
     return (
-      code === idLower ||
-      id === idLower ||
+      (code.length > 0 && code === idLower) ||
+      (id.length > 0 && id === idLower) ||
       (username.length > 0 && username === idLower) ||
       (uniqueId.length > 0 && uniqueId === idLower) ||
-      mobile === idLower ||
+      (mobile.length > 0 && mobile === idLower) ||
       (email.length > 0 && email === idLower)
     );
   });
@@ -292,9 +293,9 @@ export function resolveUnifiedPortalLogin(
   // 4. Separate Student Login is strictly disabled (4 roles only: Super Central Admin, School Admin, Teacher, Parent)
   const matchedStudentRecord = params.students.find(
     (s) =>
-      s.permanentId.toLowerCase() === idLower ||
-      s.id.toLowerCase() === idLower ||
-      (s.digitalIdSerial ?? '').toLowerCase() === idLower
+      lc(s.permanentId) === idLower ||
+      lc(s.id) === idLower ||
+      lc(s.digitalIdSerial) === idLower
   );
 
   if (matchedStudentRecord) {
@@ -311,11 +312,11 @@ export function resolveUnifiedPortalLogin(
   if (params.parents && params.parents.length > 0) {
     const parentMatched = params.parents.find(
       (p) =>
-        p.id.toLowerCase() === idLower ||
-        p.username.toLowerCase() === idLower ||
-        p.uniqueIdCode.toLowerCase() === idLower ||
-        p.mobile.toLowerCase() === idLower ||
-        (p.email ?? '').toLowerCase() === idLower
+        lc(p.id) === idLower ||
+        lc(p.username) === idLower ||
+        lc(p.uniqueIdCode) === idLower ||
+        lc(p.mobile) === idLower ||
+        lc(p.email) === idLower
     );
     if (parentMatched) {
       const accessCheck = evaluateParentAccountAccess(parentMatched);
@@ -712,27 +713,28 @@ export function lookupRegistrationApprovalStatus(params: {
   teachers: TeacherRecord[];
   students: StudentRecord[];
 }): RegistrationApprovalStatusResult | null {
+  const lc = (v: unknown): string => (typeof v === 'string' ? v.trim().toLowerCase() : '');
   const q = params.query.trim().toLowerCase();
   if (!q) return null;
 
   if (params.category === 'school') {
     const reqMatch = params.requests.find(
       (r) =>
-        r.id.toLowerCase() === q ||
-        r.schoolId.toLowerCase() === q ||
-        r.schoolName.toLowerCase().includes(q)
+        lc(r.id) === q ||
+        lc(r.schoolId) === q ||
+        lc(r.schoolName).includes(q)
     );
     const schoolMatch =
       params.schools.find(
         (s) =>
-          s.code.toLowerCase() === q ||
-          (s.schoolPublicId ?? '').toLowerCase() === q ||
-          (s.registrationId ?? '').toLowerCase() === q ||
-          s.id.toLowerCase() === q ||
-          s.mobile.toLowerCase() === q ||
-          s.email.toLowerCase() === q ||
-          s.nameBn.toLowerCase().includes(q) ||
-          s.nameEn.toLowerCase().includes(q)
+          lc(s.code) === q ||
+          lc(s.schoolPublicId) === q ||
+          lc(s.registrationId) === q ||
+          lc(s.id) === q ||
+          lc(s.mobile) === q ||
+          lc(s.email) === q ||
+          lc(s.nameBn).includes(q) ||
+          lc(s.nameEn).includes(q)
       ) ?? (reqMatch ? params.schools.find((s) => s.id === reqMatch.schoolId) : undefined);
 
     if (!schoolMatch && !reqMatch) return null;
@@ -763,12 +765,12 @@ export function lookupRegistrationApprovalStatus(params: {
   if (params.category === 'teacher') {
     const teacher = params.teachers.find(
       (t) =>
-        t.teacherCode.toLowerCase() === q ||
-        t.id.toLowerCase() === q ||
-        t.mobile.toLowerCase() === q ||
-        (t.email ?? '').toLowerCase() === q ||
-        t.nameBn.toLowerCase().includes(q) ||
-        t.nameEn.toLowerCase().includes(q)
+        lc(t.teacherCode) === q ||
+        lc(t.id) === q ||
+        lc(t.mobile) === q ||
+        lc(t.email) === q ||
+        lc(t.nameBn).includes(q) ||
+        lc(t.nameEn).includes(q)
     );
     if (!teacher) return null;
 
@@ -797,13 +799,13 @@ export function lookupRegistrationApprovalStatus(params: {
 
   const student = params.students.find(
     (st) =>
-      st.permanentId.toLowerCase() === q ||
-      st.id.toLowerCase() === q ||
-      (st.digitalIdSerial ?? '').toLowerCase() === q ||
-      st.guardianMobile.toLowerCase() === q ||
-      (st.birthRegNo ?? '').toLowerCase() === q ||
-      st.nameBn.toLowerCase().includes(q) ||
-      st.nameEn.toLowerCase().includes(q)
+      lc(st.permanentId) === q ||
+      lc(st.id) === q ||
+      lc(st.digitalIdSerial) === q ||
+      lc(st.guardianMobile) === q ||
+      lc(st.birthRegNo) === q ||
+      lc(st.nameBn).includes(q) ||
+      lc(st.nameEn).includes(q)
   );
   if (!student) return null;
 

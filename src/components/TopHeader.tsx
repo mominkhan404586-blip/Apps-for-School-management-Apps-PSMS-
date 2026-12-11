@@ -23,6 +23,7 @@ import {
   RefreshCw,
   Settings,
   Smartphone,
+  HelpCircle,
 } from 'lucide-react';
 import { OfficialAppLogo } from './OfficialAppLogo';
 import { OfflineIndicator } from './PWAInstallBanner';
@@ -95,6 +96,7 @@ interface TopHeaderProps {
   guardianName?: string;
   rtdbSyncStatus?: 'idle' | 'syncing' | 'synced' | 'error';
   onOpenUserProfileManager?: () => void;
+  onOpenHelpOrReplayTutorial?: () => void;
 }
 
 export const TopHeader: React.FC<TopHeaderProps> = ({
@@ -145,6 +147,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   guardianName,
   rtdbSyncStatus = 'synced',
   onOpenUserProfileManager,
+  onOpenHelpOrReplayTutorial,
 }) => {
   const [notifOpen, setNotifOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
@@ -187,7 +190,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           : tr('schoolSubtitle', lang)
         : role === 'teacher'
           ? activeTeacher
-            ? `${activeTeacher.teacherCode} · ${activeTeacher.assignedClasses[0] ?? activeTeacher.schoolId}`
+            ? `${activeTeacher.teacherCode} · ${activeTeacher.assignedClasses?.[0] ?? activeTeacher.schoolId}`
             : b('স্বয়ংক্রিয় শিক্ষক আইডি', 'Verified Teacher Account', lang)
           : tr('guardianSubtitle', lang);
 
@@ -630,8 +633,10 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
         <div className="relative">
           <button
             type="button"
+            data-tour="header-profile-menu"
             onClick={() => {
               setProfileOpen((prev) => !prev);
+              setProfileOpen((p) => p);
               setNotifOpen(false);
             }}
             aria-label="Open user profile menu"
@@ -772,6 +777,21 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                 <Settings className="w-4 h-4 text-emerald-600" />
                 {b('সেটিংস (Settings)', 'Settings', lang)}
               </button>
+
+              {onOpenHelpOrReplayTutorial && (
+                <button
+                  type="button"
+                  data-testid="header-help-tour-btn"
+                  onClick={() => {
+                    onOpenHelpOrReplayTutorial();
+                    setProfileOpen(false);
+                  }}
+                  className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium rounded-lg text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/30 cursor-pointer"
+                >
+                  <HelpCircle className="w-4 h-4" />
+                  {b('সাহায্য ও গাইড (Tutorial & Help)', 'Interactive Tutorial & Help', lang)}
+                </button>
+              )}
 
               {onOpenPhotoEditor && (
                 <button

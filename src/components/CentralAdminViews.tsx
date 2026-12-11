@@ -215,6 +215,7 @@ import { CentralRealtimeDataPanel } from './CentralRealtimeDataPanel';
 import { SchoolOperationsLeavePanel } from './SchoolOperationsLeavePanel';
 import { SchoolClassSubjectWorkspace } from './SchoolClassSubjectWorkspace';
 import { ClassPromotionReleasePanel } from './ClassPromotionReleasePanel';
+import { ContextualHelpButton } from './ContextualHelpButton';
 
 interface CentralAdminViewsProps {
   activeTab: string;
@@ -1996,7 +1997,11 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
   // Central Admin Student Governance, Statistics (Class 1-10, School, Geo), Transfer & Change Review Hub
   if (activeTab === 'students') {
     return (
-      <StudentDirectoryPanel
+      <div className="space-y-2">
+        <div className="flex justify-end no-print">
+          <ContextualHelpButton topicId="student_admission" lang={lang} />
+        </div>
+        <StudentDirectoryPanel
         actorRole="central_admin"
         lang={lang}
         globalSearch={searchQuery}
@@ -2024,6 +2029,7 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
         locationDb={locationDb}
         postcodes={locationPostcodes}
       />
+      </div>
     );
   }
 
@@ -4398,7 +4404,11 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
   // Central Notices & Communication Center
   if (activeTab === 'notices') {
     return (
-      <NoticeCommunicationCenter
+      <div className="space-y-2">
+        <div className="flex justify-end no-print">
+          <ContextualHelpButton topicId="fees_notices" lang={lang} />
+        </div>
+        <NoticeCommunicationCenter
         lang={lang}
         role="central_admin"
         userId="central-admin"
@@ -4436,6 +4446,7 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
         onTransitionNoticeStatus={onTransitionNoticeStatus ?? (() => {})}
         onMarkNoticeRead={onMarkNoticeRead ?? (() => {})}
       />
+      </div>
     );
   }
 
@@ -4444,15 +4455,18 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
     const selectedExamSchool = schools.find((s) => s.id === examRoutineSchoolId) ?? schools[0];
     return (
       <div className="space-y-6">
-        <div className="p-3.5 rounded-xl bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 text-xs text-blue-900 dark:text-blue-200 flex items-center gap-2">
-          <ShieldCheck className="w-4 h-4 text-blue-700 dark:text-blue-400 shrink-0" />
-          <span>
-            {b(
-              'কেন্দ্রীয় অ্যাডমিন ভূমিকা সীমা: Central Admin কেবল স্কুল অনুমোদন, নীতি ও সাময়িক পরীক্ষা প্রকাশ নিয়ন্ত্রণ করে। দৈনিক শ্রেণি হাজিরা, নম্বর এন্ট্রি ও পাঠদান সংশ্লিষ্ট শিক্ষক ও School Admin সম্পন্ন করেন।',
-              'Central Admin Governance Scope: Oversees schools, approvals & central exam publishing. Daily attendance, classroom marks entry & teaching remain strictly scoped to Teachers & School Admins.',
-              lang
-            )}
-          </span>
+        <div className="p-3.5 rounded-xl bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 text-xs text-blue-900 dark:text-blue-200 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-blue-700 dark:text-blue-400 shrink-0" />
+            <span>
+              {b(
+                'কেন্দ্রীয় অ্যাডমিন ভূমিকা সীমা: Central Admin কেবল স্কুল অনুমোদন, নীতি ও সাময়িক পরীক্ষা প্রকাশ নিয়ন্ত্রণ করে। দৈনিক শ্রেণি হাজিরা, নম্বর এন্ট্রি ও পাঠদান সংশ্লিষ্ট শিক্ষক ও School Admin সম্পন্ন করেন।',
+                'Central Admin Governance Scope: Oversees schools, approvals & central exam publishing. Daily attendance, classroom marks entry & teaching remain strictly scoped to Teachers & School Admins.',
+                lang
+              )}
+            </span>
+          </div>
+          <ContextualHelpButton topicId="exams_results" lang={lang} className="shrink-0" />
         </div>
         <ExaminationManagementPanel
           lang={lang}

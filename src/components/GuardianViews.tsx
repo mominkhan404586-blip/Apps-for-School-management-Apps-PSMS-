@@ -75,6 +75,7 @@ import { SchoolCoverBanner } from './SchoolCoverBanner';
 import { StudentQrIdCardPanel } from './StudentQrIdCardPanel';
 import { ComprehensiveResultsView } from './ComprehensiveResultsView';
 import { useSyncEffect } from '../hooks/useSyncEffect';
+import { ContextualHelpButton } from './ContextualHelpButton';
 
 interface GuardianViewsProps {
   activeTab: string;
@@ -1239,9 +1240,12 @@ export const GuardianViews: React.FC<GuardianViewsProps> = ({
     return (
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <div className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
-          <h2 className="text-base font-bold text-slate-900 dark:text-white">
-            {b('ছুটির আবেদন / অনুপস্থিতির কারণ পাঠান', 'Leave Application & Absence Reason', lang)}
-          </h2>
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-base font-bold text-slate-900 dark:text-white">
+              {b('ছুটির আবেদন / অনুপস্থিতির কারণ পাঠান', 'Leave Application & Absence Reason', lang)}
+            </h2>
+            <ContextualHelpButton topicId="attendance" lang={lang} />
+          </div>
           <form onSubmit={handleLeave} className="space-y-3 text-xs">
             <div>
               <label className="block font-semibold mb-1">{b('কারণ', 'Reason Type', lang)}</label>
@@ -1415,9 +1419,12 @@ export const GuardianViews: React.FC<GuardianViewsProps> = ({
   if (activeTab === 'fees') {
     return (
       <div className="space-y-5">
-        <h1 className="text-xl font-bold text-slate-900 dark:text-white">
-          {b('সন্তানের ফি ও পেমেন্ট ইতিহাস', 'Child Fees & Payment History', lang)}
-        </h1>
+        <div className="flex items-center justify-between gap-3">
+          <h1 className="text-xl font-bold text-slate-900 dark:text-white">
+            {b('সন্তানের ফি ও পেমেন্ট ইতিহাস', 'Child Fees & Payment History', lang)}
+          </h1>
+          <ContextualHelpButton topicId="fees_notices" lang={lang} />
+        </div>
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
           {childFees.length === 0 ? (
             <p className="p-6 text-xs text-slate-500 text-center">
@@ -1515,6 +1522,9 @@ export const GuardianViews: React.FC<GuardianViewsProps> = ({
         </div>
       ) : activeTab === 'results' || activeTab === 'exams' || activeTab === 'documents' ? (
         <div className="space-y-5">
+          <div className="flex justify-end no-print">
+            <ContextualHelpButton topicId="exams_results" lang={lang} />
+          </div>
           {activeTab === 'exams' && (
             <>
               <ExaminationManagementPanel

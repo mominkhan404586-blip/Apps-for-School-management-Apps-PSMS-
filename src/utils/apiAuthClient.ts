@@ -35,6 +35,9 @@ export function clearPortalApiToken(): void {
   }
 }
 
+export const getStoredPortalBearerToken = loadPortalApiToken;
+export const clearStoredPortalBearerToken = clearPortalApiToken;
+
 export async function hasVerifiedFirebaseAuthSession(): Promise<boolean> {
   if (!auth.currentUser || !auth.currentUser.emailVerified) {
     return false;

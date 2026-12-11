@@ -26,8 +26,6 @@ import {
   History,
   Info,
   KeyRound,
-  Lock,
-  LogOut,
   Monitor,
   Moon,
   Palette,
@@ -36,13 +34,11 @@ import {
   RotateCcw,
   Save,
   Search,
-  Send,
   Settings,
   Share2,
   Shield,
   ShieldCheck,
   Sliders,
-  Smartphone,
   Sun,
   Trash2,
   Upload,
@@ -86,13 +82,14 @@ import {
   auth,
   loadCloudAppBackup,
   saveCloudAppBackup,
-  sendFirebasePasswordReset,
-  updateRealtimeUserAccount,
 } from '../firebase';
 import { uploadFileToStorage } from '../firebaseStorage';
 import { mapFirebaseAuthErrorMessage } from '../utils/authGuard';
-import { validateRealtimeUserAccountUpdate } from '../utils/realtimeDatabaseSync';
 import { authorizedApiFetch, hasVerifiedFirebaseAuthSession } from '../utils/apiAuthClient';
+import type { OnboardingProgressRecord } from '../utils/onboardingEngine';
+import { AccountSecurityHub } from './AccountSecurityHub';
+import { HelpCenterPanel } from './HelpCenterPanel';
+import { ContextualHelpButton } from './ContextualHelpButton';
 
 export interface SettingsCenterViewProps {
   role: Role;
@@ -125,6 +122,14 @@ export interface SettingsCenterViewProps {
   onOpenCoverGallery?: () => void;
   onOpenBannerCrop?: () => void;
   onOpenAppDownloadAndShare?: () => void;
+  onboardingProgress?: OnboardingProgressRecord | null;
+  onStartOrReplayTutorial?: (fromStepIndex?: number) => void;
+  onResumeTutorial?: () => void;
+  onToggleHideFutureIntro?: (hide: boolean) => void;
+  onMarkWhatsNewSeen?: () => void;
+  onForceSignOutAfterLifecycleChange?: (messageBn: string, messageEn: string) => void;
+  activeSchoolAdminCount?: number;
+  activeSuperAdminCount?: number;
 }
 
 const FEATURE_GROUP_LABELS: Record<
@@ -187,6 +192,14 @@ export const SettingsCenterView: React.FC<SettingsCenterViewProps> = ({
   onOpenCoverGallery,
   onOpenBannerCrop,
   onOpenAppDownloadAndShare,
+  onboardingProgress = null,
+  onStartOrReplayTutorial,
+  onResumeTutorial,
+  onToggleHideFutureIntro,
+  onMarkWhatsNewSeen,
+  onForceSignOutAfterLifecycleChange,
+  activeSchoolAdminCount = 1,
+  activeSuperAdminCount = 1,
 }) => {
   const visibleCategories = useMemo(() => getVisibleSettingsSectionsForRole(role), [role]);
   const [activeCategory, setActiveCategory] = useState<SettingsCategoryId>('account_profile');
@@ -194,18 +207,6 @@ export const SettingsCenterView: React.FC<SettingsCenterViewProps> = ({
   const [searchTerm, setSearchTerm] = useState('');
   const [featureSearch, setFeatureSearch] = useState('');
   const [toastMsg, setToastMsg] = useState<string | null>(null);
-
-  // Account & Security local form states
-  const [profileName, setProfileName] = useState(actorName);
-  const [profileEmail, setProfileEmail] = useState(actorEmail);
-  const [profilePhone, setProfilePhone] = useState(actorPhone);
-  const [recoveryEmail, setRecoveryEmail] = useState(settings.accountRecoveryEmail || actorEmail);
-  const [recoveryPhone, setRecoveryPhone] = useState(settings.accountRecoveryPhone || actorPhone);
-  const [profileFormError, setProfileFormError] = useState<string | null>(null);
-  const [passwordForm, setPasswordForm] = useState({ current: '', next: '', confirm: '' });
-  const [passwordNotice, setPasswordNotice] = useState<string | null>(null);
-  const [otpTestCode, setOtpTestCode] = useState<string | null>(null);
-  const [otpInput, setOtpInput] = useState('');
 
   // School settings local form state
   const [schoolNameBnEdit, setSchoolNameBnEdit] = useState(activeSchool?.nameBn ?? '');
@@ -216,14 +217,6 @@ export const SettingsCenterView: React.FC<SettingsCenterViewProps> = ({
   const [pendingCoverPreview, setPendingCoverPreview] = useState<string | null>(null);
   const coverFileInputRef = React.useRef<HTMLInputElement>(null);
   const canManageSchoolCover = role === 'school_admin' || role === 'central_admin';
-
-  useEffect(() => {
-    setProfileName(actorName);
-    setProfileEmail(actorEmail);
-    setProfilePhone(actorPhone);
-    setRecoveryEmail(actorEmail || settings.accountRecoveryEmail);
-    setRecoveryPhone(actorPhone || settings.accountRecoveryPhone);
-  }, [actorId, actorName, actorEmail, actorPhone, settings.accountRecoveryEmail, settings.accountRecoveryPhone]);
 
   useEffect(() => {
     setSchoolNameBnEdit(activeSchool?.nameBn ?? '');
@@ -406,57 +399,11 @@ export const SettingsCenterView: React.FC<SettingsCenterViewProps> = ({
     }
   };
 
-  const handleSendPasswordResetFromSecurity = async () => {
-    const targetEmail = (auth.currentUser?.email || actorEmail || '').trim();
-    if (targetEmail && targetEmail.includes('@')) {
-      try {
-        await sendFirebasePasswordReset(targetEmail);
-        showToast(
-          `${targetEmail} ঠিকানায় পাসওয়ার্ড রিসেট ও রিকভারি লিংক পাঠানো হয়েছে। ইনবক্স ও Spam দেখুন।`,
-          `Password reset link sent to ${targetEmail}. Please check inbox and spam.`
-        );
-        return;
-      } catch (err) {
-        showToast(mapFirebaseAuthErrorMessage(err, lang), mapFirebaseAuthErrorMessage(err, 'en'));
-        return;
-      }
-    }
-    const fallbackId = (recoveryPhone || actorName || '').trim();
-    if (!fallbackId) {
-      showToast('সঠিক ইমেইল বা রিকভারি আইডি পাওয়া যায়নি।', 'No valid email address found.');
-      return;
-    }
-    try {
-      const resp = await fetch(resolveApiUrl('/api/portal/recovery-lookup'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ identifier: fallbackId }),
-      });
-      const json = (await resp.json().catch(() => ({}))) as {
-        ok?: boolean;
-        maskedEmail?: string;
-        errorBn?: string;
-        errorEn?: string;
-      };
-      if (resp.ok && json.ok) {
-        showToast(
-          `${json.maskedEmail || fallbackId} ঠিকানায় পাসওয়ার্ড রিসেট লিংক পাঠানো হয়েছে।`,
-          `Password reset link sent to ${json.maskedEmail || fallbackId}.`
-        );
-      } else {
-        showToast(
-          json.errorBn || 'পাসওয়ার্ড রিসেট লিংক পাঠানো যায়নি।',
-          json.errorEn || 'Could not send password reset link.'
-        );
-      }
-    } catch {
-      showToast('সার্ভারে সংযোগ করা যায়নি।', 'Unable to reach password reset server.');
-    }
-  };
-
   useEffect(() => {
-    setProfileName(actorName);
-  }, [actorName]);
+    if (!visibleCategories.some((c) => c.id === activeCategory)) {
+      setActiveCategory(visibleCategories[0]?.id ?? 'account_profile');
+    }
+  }, [visibleCategories, activeCategory]);
 
   useEffect(() => {
     if (!visibleCategories.some((c) => c.id === activeCategory)) {
@@ -563,141 +510,6 @@ export const SettingsCenterView: React.FC<SettingsCenterViewProps> = ({
     }
   };
 
-  const handleSaveProfileAndRecovery = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setProfileFormError(null);
-    const validation = validateRealtimeUserAccountUpdate(
-      {
-        uid: auth.currentUser?.uid || actorId,
-        displayName: actorName,
-        email: profileEmail || actorEmail,
-        phone: profilePhone || actorPhone,
-        role,
-        status: 'active',
-      },
-      {
-        displayName: profileName,
-        email: recoveryEmail || profileEmail,
-        phone: recoveryPhone || profilePhone,
-        role,
-        status: 'active',
-      }
-    );
-
-    if (!validation.valid) {
-      const firstErr = Object.values(validation.errors)[0];
-      const msg = b(
-        firstErr?.bn ?? 'সঠিক তথ্য দিন।',
-        firstErr?.en ?? 'Please provide valid profile information.',
-        lang
-      );
-      setProfileFormError(msg);
-      showToast(firstErr?.bn ?? 'ফর্মের ভুল তথ্য ঠিক করুন।', firstErr?.en ?? 'Please fix invalid fields.');
-      return;
-    }
-
-    const audit: AuditLogEntry = {
-      id: `AUD-PROF-${Date.now()}`,
-      who: actorName,
-      role,
-      when: new Date().toISOString().replace('T', ' ').slice(0, 16),
-      what: 'Profile & Recovery Info Updated',
-      targetName: validation.normalized.displayName,
-      requestId: `PROF-${actorId}`,
-      oldValue: settings.accountRecoveryPhone,
-      newValue: `${validation.normalized.phone} | ${validation.normalized.email}`,
-    };
-
-    onUpdateSettings(
-      {
-        ...settings,
-        accountRecoveryEmail: validation.normalized.email,
-        accountRecoveryPhone: validation.normalized.phone,
-        updatedAt: new Date().toISOString(),
-        updatedBy: validation.normalized.displayName,
-      },
-      audit
-    );
-    onUpdateActorProfile?.(
-      {
-        displayName: validation.normalized.displayName,
-        email: validation.normalized.email,
-        phone: validation.normalized.phone,
-      },
-      { skipCloudUserSync: Boolean(auth.currentUser?.emailVerified) }
-    );
-
-    if (auth.currentUser?.emailVerified) {
-      const rtdbRes = await updateRealtimeUserAccount(
-        auth.currentUser.uid,
-        {
-          uid: auth.currentUser.uid,
-          displayName: actorName,
-          email: auth.currentUser.email || actorEmail,
-          phone: actorPhone,
-          role,
-        },
-        {
-          displayName: validation.normalized.displayName,
-          email: validation.normalized.email,
-          phone: validation.normalized.phone,
-          role,
-          status: 'active',
-        }
-      );
-      if (rtdbRes.ok) {
-        showToast(
-          'প্রোফাইল এবং ক্লাউড তথ্য সাথে সাথে আপডেট হয়েছে!',
-          'Profile & cloud record updated immediately!'
-        );
-        return;
-      }
-      if (rtdbRes.errorCode === 'PERMISSION_DENIED') {
-        showToast(
-          'প্রোফাইল আপনার ডিভাইসে সংরক্ষিত হয়েছে; ক্লাউড সিঙ্ক কিছুক্ষণের মধ্যে সম্পন্ন হবে।',
-          'Profile saved on your device; cloud sync will complete shortly.'
-        );
-        return;
-      }
-    }
-
-    showToast('প্রোফাইল ও অ্যাকাউন্ট রিকভারি তথ্য সংরক্ষিত হয়েছে।', 'Profile & recovery settings saved.');
-  };
-
-  const handlePasswordChange = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!passwordForm.current || passwordForm.next.length < 6) {
-      setPasswordNotice(b('নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।', 'New password must be at least 6 characters.', lang));
-      return;
-    }
-    if (passwordForm.next !== passwordForm.confirm) {
-      setPasswordNotice(b('নতুন পাসওয়ার্ড দুটি মিলছে না।', 'Passwords do not match.', lang));
-      return;
-    }
-    const audit: AuditLogEntry = {
-      id: `AUD-PWD-${Date.now()}`,
-      who: actorName,
-      role,
-      when: new Date().toISOString().replace('T', ' ').slice(0, 16),
-      what: 'Password Changed',
-      targetName: actorId,
-      requestId: `PWD-${actorId}`,
-      oldValue: '********',
-      newValue: 'Updated securely',
-    };
-    onUpdateSettings(
-      {
-        ...settings,
-        updatedAt: new Date().toISOString(),
-        updatedBy: actorName,
-      },
-      audit
-    );
-    setPasswordForm({ current: '', next: '', confirm: '' });
-    setPasswordNotice(null);
-    showToast('পাসওয়ার্ড সফলভাবে পরিবর্তন হয়েছে।', 'Password updated successfully.');
-  };
-
   const handleThemeSelect = (pref: ThemePreference) => {
     onUpdateSettings({
       ...settings,
@@ -793,449 +605,60 @@ export const SettingsCenterView: React.FC<SettingsCenterViewProps> = ({
     switch (catId) {
       case 'account_profile':
         return (
-          <div className="space-y-5">
-            {/* Profile Hero */}
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-4 flex flex-wrap items-center justify-between gap-4">
-              <div className="flex items-center gap-3.5">
-                <div className="relative">
-                  {actorAvatarUrl ? (
-                    <img
-                      src={actorAvatarUrl}
-                      alt={actorName}
-                      className="w-16 h-16 rounded-2xl object-cover border-2 border-emerald-500"
-                    />
-                  ) : (
-                    <div className="w-16 h-16 rounded-2xl bg-emerald-600 text-white flex items-center justify-center font-bold text-xl">
-                      {actorName.slice(0, 2)}
-                    </div>
-                  )}
-                  {onOpenPhotoEditor && (
-                    <button
-                      type="button"
-                      onClick={onOpenPhotoEditor}
-                      aria-label={b('প্রোফাইল ছবি পরিবর্তন', 'Change Profile Photo', lang)}
-                      className="absolute -bottom-1 -right-1 w-7 h-7 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white flex items-center justify-center border-2 border-white dark:border-slate-900 shadow cursor-pointer"
-                    >
-                      <Camera className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
-                <div>
-                  <h3 className="text-base font-bold text-slate-900 dark:text-white">{actorName}</h3>
-                  <div className="text-xs font-mono text-slate-600 dark:text-slate-400 mt-0.5">
-                    {b('ইউজার / অ্যাকাউন্ট আইডি:', 'User / Account ID:', lang)} {actorId}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2 mt-1.5 text-[11px]">
-                    <span className="px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 font-semibold">
-                      {b('অ্যাকাউন্ট স্ট্যাটাস: সক্রিয় (Active)', 'Account Status: Active', lang)}
-                    </span>
-                    <span className="px-2 py-0.5 rounded-md bg-slate-200/70 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-medium uppercase">
-                      {role.replace('_', ' ')}
-                    </span>
-                  </div>
-                </div>
-              </div>
-
-              {onOpenPhotoEditor && (
-                <button
-                  type="button"
-                  onClick={onOpenPhotoEditor}
-                  className="inline-flex items-center gap-2 h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
-                >
-                  <Camera className="w-4 h-4" />
-                  <span>{b('প্রোফাইল ছবি পরিবর্তন ও ক্রপ', 'Change Profile Photo', lang)}</span>
-                </button>
-              )}
-            </div>
-
-            {/* Edit Profile + Recovery */}
-            <form onSubmit={handleSaveProfileAndRecovery} className="grid grid-cols-1 md:grid-cols-2 gap-4 rounded-xl border border-slate-200 dark:border-slate-800 p-4">
-              <div className="md:col-span-2 flex items-center justify-between">
-                <h4 className="text-sm font-bold text-slate-900 dark:text-white">
-                  {b('প্রোফাইল ও অ্যাকাউন্ট পুনরুদ্ধার তথ্য', 'Edit Profile & Account Recovery', lang)}
-                </h4>
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                  {b('প্রদর্শিত নাম (Display Name)', 'Display Name', lang)}
-                </label>
-                <input
-                  type="text"
-                  value={profileName}
-                  onChange={(e) => setProfileName(e.target.value)}
-                  className="w-full h-10 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm text-slate-900 dark:text-white"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                  {b('লগইন ইউজারনেম / আইডি', 'Login Credential ID', lang)}
-                </label>
-                <input
-                  type="text"
-                  readOnly
-                  value={actorId}
-                  className="w-full h-10 px-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-800/70 text-sm font-mono text-slate-600 dark:text-slate-400"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                  {b('ইমেইল ও রিকভারি ইমেইল', 'Email & Recovery Email', lang)}
-                </label>
-                <input
-                  type="email"
-                  value={recoveryEmail}
-                  onChange={(e) => {
-                    setProfileEmail(e.target.value);
-                    setRecoveryEmail(e.target.value);
-                  }}
-                  className="w-full h-10 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm text-slate-900 dark:text-white"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                  {b('মোবাইল ও রিকভারি নম্বর', 'Phone & Recovery Phone', lang)}
-                </label>
-                <input
-                  type="text"
-                  value={recoveryPhone}
-                  onChange={(e) => {
-                    setProfilePhone(e.target.value);
-                    setRecoveryPhone(e.target.value);
-                  }}
-                  className="w-full h-10 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm text-slate-900 dark:text-white"
-                />
-              </div>
-              {profileFormError && (
-                <div
-                  data-testid="profile-validation-error"
-                  className="md:col-span-2 rounded-lg border border-red-300 dark:border-red-700 bg-red-50 dark:bg-red-950/40 px-3 py-2 text-xs font-semibold text-red-700 dark:text-red-300"
-                >
-                  {profileFormError}
-                </div>
-              )}
-              <div className="md:col-span-2 flex justify-end">
-                <button
-                  type="submit"
-                  data-testid="save-profile-btn"
-                  className="inline-flex items-center gap-2 h-10 px-5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer"
-                >
-                  <Save className="w-4 h-4" />
-                  <span>{b('প্রোফাইল সংরক্ষণ করুন', 'Save Profile Changes', lang)}</span>
-                </button>
-              </div>
-            </form>
-
-            {/* Password & Reset */}
-            <form onSubmit={handlePasswordChange} className="grid grid-cols-1 md:grid-cols-3 gap-3 rounded-xl border border-slate-200 dark:border-slate-800 p-4">
-              <div className="md:col-span-3 flex flex-wrap items-center justify-between gap-2">
-                <h4 className="text-sm font-bold text-slate-900 dark:text-white">
-                  {b('পাসওয়ার্ড পরিবর্তন / রিসেট (Change & Reset Password)', 'Change / Reset Password', lang)}
-                </h4>
-                <button
-                  type="button"
-                  data-testid="settings-forgot-password-btn"
-                  onClick={() => void handleSendPasswordResetFromSecurity()}
-                  className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
-                >
-                  {b('Forgot Password / OTP রিসেট অনুরোধ →', 'Forgot Password / Request Reset →', lang)}
-                </button>
-              </div>
-              <input
-                type="password"
-                placeholder={b('বর্তমান পাসওয়ার্ড', 'Current Password', lang)}
-                value={passwordForm.current}
-                onChange={(e) => setPasswordForm((p) => ({ ...p, current: e.target.value }))}
-                className="h-10 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm text-slate-900 dark:text-white"
-              />
-              <input
-                type="password"
-                placeholder={b('নতুন পাসওয়ার্ড (৬+ অক্ষর)', 'New Password (6+ chars)', lang)}
-                value={passwordForm.next}
-                onChange={(e) => setPasswordForm((p) => ({ ...p, next: e.target.value }))}
-                className="h-10 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm text-slate-900 dark:text-white"
-              />
-              <input
-                type="password"
-                placeholder={b('নতুন পাসওয়ার্ড নিশ্চিত করুন', 'Confirm Password', lang)}
-                value={passwordForm.confirm}
-                onChange={(e) => setPasswordForm((p) => ({ ...p, confirm: e.target.value }))}
-                className="h-10 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm text-slate-900 dark:text-white"
-              />
-              {passwordNotice && (
-                <div className="md:col-span-3 text-xs font-medium text-amber-600 dark:text-amber-400">{passwordNotice}</div>
-              )}
-              <div className="md:col-span-3 flex justify-end">
-                <button
-                  type="submit"
-                  className="inline-flex items-center gap-2 h-10 px-4 rounded-xl bg-slate-900 dark:bg-emerald-600 text-white text-xs font-bold cursor-pointer"
-                >
-                  <Lock className="w-3.5 h-3.5" />
-                  <span>{b('পাসওয়ার্ড আপডেট করুন', 'Update Password', lang)}</span>
-                </button>
-              </div>
-            </form>
-          </div>
+          <AccountSecurityHub
+            mode="account_profile"
+            role={role}
+            lang={lang}
+            settings={settings}
+            actorName={actorName}
+            actorId={actorId}
+            actorEmail={actorEmail}
+            actorPhone={actorPhone}
+            actorAvatarUrl={actorAvatarUrl}
+            activeSchool={activeSchool}
+            activeSchoolAdminCount={activeSchoolAdminCount}
+            activeSuperAdminCount={activeSuperAdminCount}
+            onUpdateSettings={(next) => onUpdateSettings(next)}
+            onOpenPhotoEditor={onOpenPhotoEditor}
+            onUpdateActorProfile={onUpdateActorProfile}
+            onToast={showToast}
+            onForceSignOutAfterLifecycleChange={(bn, en) => {
+              if (onForceSignOutAfterLifecycleChange) {
+                onForceSignOutAfterLifecycleChange(bn, en);
+              } else {
+                showToast(bn, en);
+              }
+            }}
+          />
         );
 
       case 'security_privacy':
         return (
-          <div className="space-y-5">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {[
-                {
-                  key: 'twoFactorEnabled' as const,
-                  labelBn: 'টু-ফ্যাক্টর প্রমাণীকরণ (2FA)',
-                  labelEn: 'Two-Factor Authentication (2FA)',
-                  descBn: 'নতুন ডিভাইস থেকে প্রবেশের সময় অতিরিক্ত নিরাপত্তা স্তর',
-                  descEn: 'Extra security verification on unrecognized logins',
-                },
-                {
-                  key: 'otpVerificationRequired' as const,
-                  labelBn: 'OTP যাচাইকরণ (SMS / ইমেইল OTP)',
-                  labelEn: 'OTP Verification',
-                  descBn: 'পাসওয়ার্ড রিসেট ও গুরুত্বপূর্ণ পরিবর্তনে OTP নিশ্চিতকরণ',
-                  descEn: 'Require OTP on sensitive security changes',
-                },
-                {
-                  key: 'loginAlerts' as const,
-                  labelBn: 'নিরাপত্তা ও লগইন সতর্কতা (Security Alerts)',
-                  labelEn: 'Security & Login Alerts',
-                  descBn: 'অপরিচিত ডিভাইস থেকে লগইনের সাথে সাথে নোটিফিকেশন',
-                  descEn: 'Instant notification on new sign-ins',
-                },
-              ].map((item) => {
-                const enabled = settings.security[item.key];
-                return (
-                  <div
-                    key={item.key}
-                    className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 flex items-center justify-between gap-3"
-                  >
-                    <div>
-                      <div className="text-sm font-bold text-slate-900 dark:text-white">
-                        {b(item.labelBn, item.labelEn, lang)}
-                      </div>
-                      <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                        {b(item.descBn, item.descEn, lang)}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={enabled}
-                      onClick={() =>
-                        onUpdateSettings({
-                          ...settings,
-                          security: { ...settings.security, [item.key]: !enabled },
-                        })
-                      }
-                      className={`w-12 h-7 rounded-full p-1 transition-colors shrink-0 cursor-pointer ${
-                        enabled ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-slate-700'
-                      }`}
-                    >
-                      <div
-                        className={`w-5 h-5 rounded-full bg-white shadow transition-transform ${
-                          enabled ? 'translate-x-5' : 'translate-x-0'
-                        }`}
-                      />
-                    </button>
-                  </div>
-                );
-              })}
-
-              {/* Auto Logout Session Timeout */}
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 flex items-center justify-between gap-3">
-                <div>
-                  <div className="text-sm font-bold text-slate-900 dark:text-white">
-                    {b('অটো-লগআউট সময়সীমা (Session Timeout)', 'Auto Logout / Session Timeout', lang)}
-                  </div>
-                  <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    {b('নিষ্ক্রিয় অবস্থায় কত মিনিট পর স্বয়ংক্রিয় লগআউট হবে', 'Auto sign-out after inactivity', lang)}
-                  </div>
-                </div>
-                <select
-                  value={settings.security.autoLogoutMinutes}
-                  onChange={(e) =>
-                    onUpdateSettings({
-                      ...settings,
-                      security: {
-                        ...settings.security,
-                        autoLogoutMinutes: Number(e.target.value) as 15 | 30 | 60 | 120,
-                      },
-                    })
-                  }
-                  className="h-9 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-900 dark:text-white"
-                >
-                  <option value={15}>15 {b('মিনিট', 'mins', lang)}</option>
-                  <option value={30}>30 {b('মিনিট', 'mins', lang)}</option>
-                  <option value={60}>60 {b('মিনিট', 'mins', lang)}</option>
-                  <option value={120}>120 {b('মিনিট', 'mins', lang)}</option>
-                </select>
-              </div>
-            </div>
-
-            {/* Account Security & Recovery Quick Action */}
-            <div className="rounded-xl border border-emerald-200 dark:border-emerald-800/70 p-4 flex flex-wrap items-center justify-between gap-3 bg-emerald-50/50 dark:bg-emerald-950/20">
-              <div>
-                <div className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-                  <ShieldCheck className="w-4 h-4 text-emerald-600" />
-                  <span>{b('অ্যাকাউন্ট নিরাপত্তা ও পুনরুদ্ধার', 'Account Security & Recovery', lang)}</span>
-                </div>
-                <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
-                  {auth.currentUser
-                    ? b(
-                        `যুক্ত ইমেইল: ${auth.currentUser.email ?? actorEmail} · ভেরিফায়েড: ${auth.currentUser.emailVerified ? 'হ্যাঁ ✓' : 'অপেক্ষমাণ'}`,
-                        `Connected: ${auth.currentUser.email ?? actorEmail} · Verified: ${auth.currentUser.emailVerified ? 'Yes ✓' : 'Pending'}`,
-                        lang
-                      )
-                    : b('ইমেইলে পাসওয়ার্ড রিসেট / পুনরুদ্ধার লিংক পাঠাতে নিচের বাটনে ক্লিক করুন', 'Send a password reset / account recovery link to your email', lang)}
-                </div>
-              </div>
-              <button
-                type="button"
-                data-testid="security-send-recovery-email-btn"
-                onClick={() => void handleSendPasswordResetFromSecurity()}
-                className="h-9 px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
-              >
-                {b('পাসওয়ার্ড রিসেট / রিকভারি লিংক পাঠান', 'Send Recovery Email', lang)}
-              </button>
-            </div>
-
-            {/* OTP Live Verification Tester */}
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 flex flex-wrap items-center justify-between gap-3 bg-slate-50/60 dark:bg-slate-800/30">
-              <div>
-                <div className="text-xs font-bold text-slate-900 dark:text-white">
-                  {b('দ্রুত OTP যাচাই পরীক্ষা (2FA / OTP Test)', 'Quick OTP Verification Check', lang)}
-                </div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {otpTestCode
-                    ? b(`যাচাইকরণ OTP কোড: ${otpTestCode}`, `Verification OTP: ${otpTestCode}`, lang)
-                    : b('আপনার সক্রিয় মোবাইল/ইমেইলে নিরাপত্তামূলক OTP যাচাই করুন', 'Verify active security channel with an instant OTP', lang)}
-                </div>
-              </div>
-              <div className="flex items-center gap-2">
-                {otpTestCode && (
-                  <input
-                    type="text"
-                    placeholder="OTP"
-                    value={otpInput}
-                    onChange={(e) => setOtpInput(e.target.value)}
-                    className="w-24 h-9 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono"
-                  />
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!otpTestCode) {
-                      setOtpTestCode('482910');
-                    } else if (otpInput === otpTestCode) {
-                      setOtpTestCode(null);
-                      setOtpInput('');
-                      showToast('OTP সফলভাবে যাচাই সম্পন্ন হয়েছে!', 'OTP verified successfully!');
-                    } else {
-                      showToast('সঠিক OTP লিখুন (482910)।', 'Enter matching OTP (482910).');
-                    }
-                  }}
-                  className="h-9 px-3.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer"
-                >
-                  {otpTestCode ? b('OTP নিশ্চিত করুন', 'Verify OTP', lang) : b('OTP পাঠান', 'Send Test OTP', lang)}
-                </button>
-              </div>
-            </div>
-
-            {/* Active & Trusted Devices + Logout All */}
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h4 className="text-sm font-bold text-slate-900 dark:text-white">
-                    {b('সক্রিয় ও বিশ্বস্ত ডিভাইসসমূহ (Active & Trusted Devices)', 'Active & Trusted Devices', lang)}
-                  </h4>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    {b('Android অ্যাপ ও Web ব্রাউজার সেশন একসাথে প্রদর্শিত হচ্ছে', 'Both Web Browser and Android App sessions synced', lang)}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onUpdateSettings({
-                      ...settings,
-                      security: {
-                        ...settings.security,
-                        devices: settings.security.devices.filter((d) => d.isCurrent),
-                      },
-                    });
-                    showToast('অন্যান্য সকল ডিভাইস থেকে সফলভাবে লগআউট করা হয়েছে।', 'Logged out from all other devices.');
-                  }}
-                  className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800 text-xs font-bold cursor-pointer"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                  <span>{b('সকল ডিভাইস থেকে লগআউট', 'Logout from All Devices', lang)}</span>
-                </button>
-              </div>
-
-              <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                {settings.security.devices.map((dev) => (
-                  <div key={dev.id} className="py-2.5 flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex items-center gap-3">
-                      <div className="w-9 h-9 rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-700 dark:text-slate-200">
-                        {dev.platform === 'Android App' ? <Smartphone className="w-4 h-4 text-emerald-600" /> : <Monitor className="w-4 h-4 text-blue-600" />}
-                      </div>
-                      <div>
-                        <div className="text-xs font-bold text-slate-900 dark:text-white">
-                          {dev.deviceName}{' '}
-                          {dev.isCurrent && (
-                            <span className="ml-1.5 text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold">
-                              ({b('বর্তমান ডিভাইস', 'Current', lang)})
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                          {dev.location} · IP {dev.ipMasked} · {dev.lastActive}
-                        </div>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onUpdateSettings({
-                          ...settings,
-                          security: {
-                            ...settings.security,
-                            devices: settings.security.devices.map((d) =>
-                              d.id === dev.id ? { ...d, trusted: !d.trusted } : d
-                            ),
-                          },
-                        })
-                      }
-                      className={`h-8 px-2.5 rounded-lg text-[11px] font-semibold border cursor-pointer ${
-                        dev.trusted
-                          ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
-                          : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
-                      }`}
-                    >
-                      {dev.trusted ? b('Trusted ✓', 'Trusted ✓', lang) : b('Trust Device', 'Trust Device', lang)}
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* Login History */}
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-2.5">
-              <h4 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <History className="w-4 h-4 text-blue-600" />
-                {b('লগইন ইতিহাস ও গোপনীয়তা (Login History)', 'Login History', lang)}
-              </h4>
-              <div className="space-y-1.5">
-                {settings.security.loginHistory.map((h) => (
-                  <div key={h.id} className="flex flex-wrap items-center justify-between gap-2 text-xs py-1.5 border-b last:border-b-0 border-slate-100 dark:border-slate-800">
-                    <span className="font-medium text-slate-800 dark:text-slate-200">{h.device}</span>
-                    <span className="font-mono text-slate-500">{h.ipMasked} · {h.timestamp}</span>
-                    <span className="text-emerald-600 dark:text-emerald-400 font-semibold">{h.status}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
+          <AccountSecurityHub
+            mode="security_privacy"
+            role={role}
+            lang={lang}
+            settings={settings}
+            actorName={actorName}
+            actorId={actorId}
+            actorEmail={actorEmail}
+            actorPhone={actorPhone}
+            actorAvatarUrl={actorAvatarUrl}
+            activeSchool={activeSchool}
+            activeSchoolAdminCount={activeSchoolAdminCount}
+            activeSuperAdminCount={activeSuperAdminCount}
+            onUpdateSettings={(next) => onUpdateSettings(next)}
+            onOpenPhotoEditor={onOpenPhotoEditor}
+            onUpdateActorProfile={onUpdateActorProfile}
+            onToast={showToast}
+            onForceSignOutAfterLifecycleChange={(bn, en) => {
+              if (onForceSignOutAfterLifecycleChange) {
+                onForceSignOutAfterLifecycleChange(bn, en);
+              } else {
+                showToast(bn, en);
+              }
+            }}
+          />
         );
 
       case 'notifications': {
@@ -2578,80 +2001,23 @@ export const SettingsCenterView: React.FC<SettingsCenterViewProps> = ({
 
       case 'help_support':
         return (
-          <div className="space-y-4">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-2">
-                <h4 className="text-sm font-bold text-slate-900 dark:text-white">
-                  {b('সচরাচর জিজ্ঞাসিত প্রশ্ন (FAQ & User Guide)', 'FAQ & User Guide', lang)}
-                </h4>
-                <ul className="space-y-1.5 text-xs text-slate-600 dark:text-slate-300 list-disc pl-4">
-                  <li>{b('কোনো ফিচার বন্ধ করলে পূর্বের কোনো ছাত্র বা শিক্ষকের ডেটা ডিলিট হয় না।', 'Disabling a feature never deletes existing student or teacher records.', lang)}</li>
-                  <li>{b('Web ও Android অ্যাপ একই অ্যাকাউন্ট ও একই ব্যাকএন্ড সার্ভার ব্যবহার করে।', 'Web and Android App share identical accounts and backend API sync.', lang)}</li>
-                  <li>{b('অফলাইনে থাকলেও পূর্বের রুটিন ও নোটিশ দেখা যাবে।', 'Cached schedules and notices remain accessible offline.', lang)}</li>
-                </ul>
-              </div>
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 flex flex-col justify-between gap-3">
-                <div>
-                  <h4 className="text-sm font-bold text-slate-900 dark:text-white">
-                    {b('কেন্দ্রীয় অ্যাডমিন / সাপোর্ট যোগাযোগ', 'Direct Support & Central Admin Contact', lang)}
-                  </h4>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                    {b('জরুরি সহায়তার জন্য সরাসরি মেইন অ্যাডমিনের কাছে বার্তা পাঠান।', 'Send an encrypted support message directly to the System Owner.', lang)}
-                  </p>
-                </div>
-                {onOpenContactAdmin && (
-                  <button
-                    type="button"
-                    onClick={onOpenContactAdmin}
-                    className="h-10 px-4 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
-                  >
-                    <Send className="w-4 h-4" />
-                    <span>{b('সাপোর্ট / Admin-কে বার্তা দিন', 'Contact Support / Admin', lang)}</span>
-                  </button>
-                )}
-              </div>
-            </div>
-
-            <form onSubmit={handleSubmitSupportTicket} className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3">
-              <h4 className="text-sm font-bold text-slate-900 dark:text-white">
-                {b('সমস্যা রিপোর্ট, মতামত বা নতুন ফিচার অনুরোধ', 'Report a Problem, Feedback or Feature Request', lang)}
-              </h4>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                <select
-                  value={ticketType}
-                  onChange={(e) => setTicketType(e.target.value as 'support' | 'bug' | 'feedback' | 'feature_request')}
-                  className="h-10 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold"
-                >
-                  <option value="feedback">{b('মতামত পাঠান (Feedback)', 'Send Feedback', lang)}</option>
-                  <option value="bug">{b('সমস্যা রিপোর্ট (Report a Problem)', 'Report a Problem', lang)}</option>
-                  <option value="feature_request">{b('ফিচার অনুরোধ (Request a Feature)', 'Request a Feature', lang)}</option>
-                  <option value="support">{b('সাপোর্ট টিকেট (Support)', 'Support Ticket', lang)}</option>
-                </select>
-                <input
-                  type="text"
-                  placeholder={b('বিষয় লিখুন...', 'Subject...', lang)}
-                  value={ticketSubject}
-                  onChange={(e) => setTicketSubject(e.target.value)}
-                  className="md:col-span-2 h-10 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
-                />
-              </div>
-              <textarea
-                rows={3}
-                placeholder={b('বিস্তারিত বর্ণনা লিখুন...', 'Describe in detail...', lang)}
-                value={ticketMessage}
-                onChange={(e) => setTicketMessage(e.target.value)}
-                className="w-full p-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
-              />
-              <div className="flex justify-end">
-                <button
-                  type="submit"
-                  className="h-9 px-4 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer"
-                >
-                  {b('জমা দিন', 'Submit Ticket', lang)}
-                </button>
-              </div>
-            </form>
-          </div>
+          <HelpCenterPanel
+            role={role}
+            lang={lang}
+            onboardingProgress={onboardingProgress}
+            onStartOrReplayTutorial={(fromIdx) => onStartOrReplayTutorial?.(fromIdx)}
+            onResumeTutorial={() => onResumeTutorial?.()}
+            onToggleHideFutureIntro={(hide) => onToggleHideFutureIntro?.(hide)}
+            onMarkWhatsNewSeen={() => onMarkWhatsNewSeen?.()}
+            onOpenContactAdmin={onOpenContactAdmin}
+            ticketType={ticketType}
+            setTicketType={setTicketType}
+            ticketSubject={ticketSubject}
+            setTicketSubject={setTicketSubject}
+            ticketMessage={ticketMessage}
+            setTicketMessage={setTicketMessage}
+            onSubmitSupportTicket={handleSubmitSupportTicket}
+          />
         );
 
       case 'deployment_links': {
@@ -3330,18 +2696,23 @@ export const SettingsCenterView: React.FC<SettingsCenterViewProps> = ({
             const Icon = ICON_MAP[currentMeta.iconKey] ?? Settings;
             return (
               <>
-                <div className="pb-4 border-b border-slate-200 dark:border-slate-800 flex items-center gap-3">
-                  <div className="w-9 h-9 rounded-lg bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 flex items-center justify-center">
-                    <Icon className="w-5 h-5" />
+                <div className="pb-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-lg bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0">
+                      <Icon className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                        {b(currentMeta.labelBn, currentMeta.labelEn, lang)}
+                      </h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        {b(currentMeta.descBn, currentMeta.descEn, lang)}
+                      </p>
+                    </div>
                   </div>
-                  <div>
-                    <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                      {b(currentMeta.labelBn, currentMeta.labelEn, lang)}
-                    </h3>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
-                      {b(currentMeta.descBn, currentMeta.descEn, lang)}
-                    </p>
-                  </div>
+                  {(activeCategory === 'account_profile' || activeCategory === 'security_privacy') && (
+                    <ContextualHelpButton topicId="account_security" lang={lang} />
+                  )}
                 </div>
                 {renderSectionContent(activeCategory)}
               </>

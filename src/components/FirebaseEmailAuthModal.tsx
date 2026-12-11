@@ -21,6 +21,7 @@ import {
   sendFirebasePasswordReset,
   signInWithFirebaseEmail,
   signOutFirebase,
+  type FirebaseLifecycleGateInfo,
 } from '../firebase';
 import { mapFirebaseAuthErrorMessage, type AuthenticatedSession } from '../utils/authGuard';
 
@@ -34,6 +35,7 @@ interface FirebaseEmailAuthModalProps {
   onClose: () => void;
   onAuthSuccess: (session: AuthenticatedSession) => void;
   onPendingApprovalNotice?: (email: string) => void;
+  onLifecycleRecoveryGate?: (gate: FirebaseLifecycleGateInfo) => void;
 }
 
 export const FirebaseEmailAuthModal: React.FC<FirebaseEmailAuthModalProps> = ({
@@ -44,6 +46,7 @@ export const FirebaseEmailAuthModal: React.FC<FirebaseEmailAuthModalProps> = ({
   onClose,
   onAuthSuccess,
   onPendingApprovalNotice,
+  onLifecycleRecoveryGate,
 }) => {
   const [tab, setTab] = useState<FirebaseEmailAuthTab>(initialTab);
   const [displayName, setDisplayName] = useState('');
@@ -94,6 +97,11 @@ export const FirebaseEmailAuthModal: React.FC<FirebaseEmailAuthModalProps> = ({
       }
 
       const resolved = await resolveAndSyncFirebaseUser(user);
+      if (resolved.lifecycleGate && resolved.lifecycleGate.status !== 'permanently_deleted') {
+        onLifecycleRecoveryGate?.(resolved.lifecycleGate);
+        onClose();
+        return;
+      }
       if (resolved.blockedReasonBn || resolved.blockedReasonEn) {
         await signOutFirebase().catch(() => {});
         if (resolved.pendingApproval) {
@@ -229,6 +237,11 @@ export const FirebaseEmailAuthModal: React.FC<FirebaseEmailAuthModalProps> = ({
         return;
       }
       const resolved = await resolveAndSyncFirebaseUser(refreshed);
+      if (resolved.lifecycleGate && resolved.lifecycleGate.status !== 'permanently_deleted') {
+        onLifecycleRecoveryGate?.(resolved.lifecycleGate);
+        onClose();
+        return;
+      }
       if (resolved.blockedReasonBn || resolved.blockedReasonEn) {
         await signOutFirebase().catch(() => {});
         if (resolved.pendingApproval) {

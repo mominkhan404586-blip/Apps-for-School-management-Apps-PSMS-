@@ -28,6 +28,16 @@ import {
 } from './firebaseFunctionsClient';
 import { BOOT_ADMIN_EMAIL } from './utils/authGuard';
 import {
+  sanitizeOnboardingProgress,
+  type OnboardingProgressRecord,
+} from './utils/onboardingEngine';
+import type {
+  Role,
+  UserAccountLifecycleRecord,
+  UserLoginEventRecord,
+  UserSecurityDeviceRecord,
+} from './types';
+import {
   buildCascadeDeletePlan,
   buildFirestoreAcademicYearPayload,
   buildFirestoreActivityLogPayload,
@@ -80,7 +90,6 @@ import type {
   NoticeItem,
   ParentAccountRecord,
   ResultAuditEntry,
-  Role,
   RoutineSlot,
   SchoolRecord,
   SchoolSetupConfig,
@@ -1737,3 +1746,338 @@ export async function loadFirestoreUserPreferences(
     return null;
   }
 }
+
+// === Interactive Onboarding, Account Lifecycle & Security Sessions ===
+
+export async function loadUserOnboardingFromFirestore(
+  userId: string,
+  role: Role
+): Promise<OnboardingProgressRecord | null> {
+  const user = auth.currentUser;
+  const cleanId = sanitizeFirestoreId(userId);
+  if (!user || !cleanId) return null;
+  try {
+    const snap = await getDoc(doc(db, 'user_onboarding', cleanId));
+    if (!snap.exists()) return null;
+    const data = snap.data() as Record<string, unknown>;
+    return sanitizeOnboardingProgress(data, cleanId, role);
+  } catch {
+    return null;
+  }
+}
+
+export async function saveUserOnboardingToFirestore(
+  progress: OnboardingProgressRecord
+): Promise<boolean> {
+  const user = auth.currentUser;
+  const cleanId = sanitizeFirestoreId(progress.userId);
+  if (!user || !cleanId || user.uid !== cleanId) return false;
+  try {
+    await setDoc(doc(db, 'user_onboarding', cleanId), {
+      userId: cleanId,
+      userRole: progress.userRole,
+      onboardingCompleted: Boolean(progress.onboardingCompleted),
+      tutorialSkipped: Boolean(progress.tutorialSkipped),
+      hideFutureIntroduction: Boolean(progress.hideFutureIntroduction),
+      currentTutorialStep: Math.max(0, Math.round(progress.currentTutorialStep)),
+      completedTutorials: progress.completedTutorials.slice(0, 100),
+      lastTutorialViewed: progress.lastTutorialViewed ?? null,
+      seenUpdateIds: progress.seenUpdateIds.slice(0, 100),
+      tutorialVersion: progress.tutorialVersion.slice(0, 32),
+      lastUpdated: progress.lastUpdated.slice(0, 48),
+      updatedAt: serverTimestamp(),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function loadAccountLifecycleFromFirestore(
+  userId: string
+): Promise<UserAccountLifecycleRecord | null> {
+  const user = auth.currentUser;
+  const cleanId = sanitizeFirestoreId(userId);
+  if (!user || !user.emailVerified || !cleanId) return null;
+  try {
+    const snap = await getDoc(doc(db, 'user_account_lifecycle', cleanId));
+    if (!snap.exists()) return null;
+    const data = snap.data() as Record<string, unknown>;
+    return {
+      userId: String(data.userId ?? cleanId),
+      email: String(data.email ?? ''),
+      role: (data.role as Role) || 'guardian',
+      schoolId: typeof data.schoolId === 'string' ? data.schoolId : undefined,
+      status: (data.status as UserAccountLifecycleRecord['status']) || 'active',
+      deactivatedAt: typeof data.deactivatedAt === 'string' ? data.deactivatedAt : undefined,
+      reactivatedAt: typeof data.reactivatedAt === 'string' ? data.reactivatedAt : undefined,
+      deletionRequestedAt:
+        typeof data.deletionRequestedAt === 'string' ? data.deletionRequestedAt : undefined,
+      deletionScheduledAt:
+        typeof data.deletionScheduledAt === 'string' ? data.deletionScheduledAt : undefined,
+      deletionCancelledAt:
+        typeof data.deletionCancelledAt === 'string' ? data.deletionCancelledAt : undefined,
+      reason: typeof data.reason === 'string' ? data.reason : undefined,
+      replacementAdminEmail:
+        typeof data.replacementAdminEmail === 'string' ? data.replacementAdminEmail : undefined,
+      sessionEpoch: typeof data.sessionEpoch === 'number' ? data.sessionEpoch : 1,
+      twoFactorEnabled: Boolean(data.twoFactorEnabled),
+      mobileVerified: Boolean(data.mobileVerified),
+      updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : new Date().toISOString(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function saveAccountLifecycleToFirestore(
+  record: UserAccountLifecycleRecord
+): Promise<boolean> {
+  const user = auth.currentUser;
+  const cleanId = sanitizeFirestoreId(record.userId);
+  if (!user || !user.emailVerified || !cleanId) return false;
+  try {
+    const ref = doc(db, 'user_account_lifecycle', cleanId);
+    const existingSnap = await getDoc(ref).catch(() => null);
+    const basePayload: Record<string, unknown> = {
+      userId: cleanId,
+      email: record.email.trim().slice(0, 254),
+      role: record.role,
+      ...(record.schoolId ? { schoolId: record.schoolId.slice(0, 64) } : {}),
+      status: record.status,
+      deactivatedAt: record.deactivatedAt ?? null,
+      reactivatedAt: record.reactivatedAt ?? null,
+      deletionRequestedAt: record.deletionRequestedAt ?? null,
+      deletionScheduledAt: record.deletionScheduledAt ?? null,
+      deletionCancelledAt: record.deletionCancelledAt ?? null,
+      reason: record.reason ? record.reason.slice(0, 300) : null,
+      replacementAdminEmail: record.replacementAdminEmail
+        ? record.replacementAdminEmail.slice(0, 254)
+        : null,
+      sessionEpoch: Math.max(1, Math.round(record.sessionEpoch || 1)),
+      twoFactorEnabled: Boolean(record.twoFactorEnabled),
+      mobileVerified: Boolean(record.mobileVerified),
+      updatedAt: serverTimestamp(),
+    };
+    if (!existingSnap || !existingSnap.exists()) {
+      basePayload.createdAt = serverTimestamp();
+    } else {
+      basePayload.createdAt = existingSnap.data()?.createdAt ?? serverTimestamp();
+    }
+    await setDoc(ref, basePayload);
+
+    if (user.uid === cleanId) {
+      await updateDoc(doc(db, 'users', cleanId), {
+        accountLifecycleStatus: record.status,
+        ...(record.deletionRequestedAt ? { deletionRequestedAt: record.deletionRequestedAt } : {}),
+        ...(record.deletionScheduledAt ? { deletionScheduledAt: record.deletionScheduledAt } : {}),
+        ...(record.deletionCancelledAt ? { deletionCancelledAt: record.deletionCancelledAt } : {}),
+        sessionEpoch: Math.max(1, Math.round(record.sessionEpoch || 1)),
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function recordSecurityDeviceAndLoginEvent(params: {
+  uid: string;
+  deviceId: string;
+  deviceName: string;
+  browser: string;
+  os: string;
+  ipAddress?: string;
+  eventType: UserLoginEventRecord['eventType'];
+  status: 'success' | 'blocked' | 'warning';
+  isUnknownDevice?: boolean;
+  note?: string;
+  sessionEpoch?: number;
+}): Promise<boolean> {
+  const user = auth.currentUser;
+  const cleanUid = sanitizeFirestoreId(params.uid);
+  const cleanDeviceId = sanitizeFirestoreId(params.deviceId);
+  if (!user || !user.emailVerified || !cleanUid || !cleanDeviceId || user.uid !== cleanUid) {
+    return false;
+  }
+  const nowIso = new Date().toISOString();
+  try {
+    const rootRef = doc(db, 'user_security_sessions', cleanUid);
+    const rootSnap = await getDoc(rootRef).catch(() => null);
+    const currentEpoch =
+      typeof params.sessionEpoch === 'number'
+        ? params.sessionEpoch
+        : Number(rootSnap?.data()?.sessionEpoch ?? 1);
+
+    await setDoc(rootRef, {
+      userId: cleanUid,
+      sessionEpoch: Math.max(1, Math.round(currentEpoch)),
+      lastLogoutAllAt: (rootSnap?.data()?.lastLogoutAllAt as string | null) ?? null,
+      updatedAt: serverTimestamp(),
+    });
+
+    const devRef = doc(db, 'user_security_sessions', cleanUid, 'devices', cleanDeviceId);
+    const devSnap = await getDoc(devRef).catch(() => null);
+    await setDoc(devRef, {
+      deviceId: cleanDeviceId,
+      userId: cleanUid,
+      deviceName: params.deviceName.slice(0, 120),
+      browser: params.browser.slice(0, 80),
+      os: params.os.slice(0, 80),
+      ipAddress: (params.ipAddress || 'Browser Session').slice(0, 80),
+      status: 'active',
+      sessionEpoch: Math.max(1, Math.round(currentEpoch)),
+      lastActiveAt: nowIso,
+      createdAt: devSnap?.exists() ? devSnap.data()?.createdAt ?? serverTimestamp() : serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    const eventId = sanitizeFirestoreId(`evt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
+    await setDoc(doc(db, 'user_security_sessions', cleanUid, 'login_events', eventId), {
+      eventId,
+      userId: cleanUid,
+      eventType: params.eventType,
+      deviceName: params.deviceName.slice(0, 120),
+      browser: params.browser.slice(0, 80),
+      ipAddress: (params.ipAddress || 'Browser Session').slice(0, 80),
+      status: params.status,
+      isUnknownDevice: Boolean(params.isUnknownDevice),
+      note: (params.note || '').slice(0, 240),
+      timestamp: nowIso,
+      createdAt: serverTimestamp(),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function loadSecuritySessionsFromFirestore(uid: string): Promise<{
+  sessionEpoch: number;
+  lastLogoutAllAt?: string | null;
+  devices: UserSecurityDeviceRecord[];
+  loginEvents: UserLoginEventRecord[];
+} | null> {
+  const user = auth.currentUser;
+  const cleanUid = sanitizeFirestoreId(uid);
+  if (!user || !user.emailVerified || !cleanUid) return null;
+  try {
+    const [rootSnap, devicesSnap, eventsSnap] = await Promise.all([
+      getDoc(doc(db, 'user_security_sessions', cleanUid)).catch(() => null),
+      getDocs(query(collection(db, 'user_security_sessions', cleanUid, 'devices'), limit(25))).catch(() => null),
+      getDocs(query(collection(db, 'user_security_sessions', cleanUid, 'login_events'), limit(40))).catch(() => null),
+    ]);
+    const sessionEpoch = Number(rootSnap?.data()?.sessionEpoch ?? 1);
+    const lastLogoutAllAt =
+      typeof rootSnap?.data()?.lastLogoutAllAt === 'string'
+        ? String(rootSnap.data()?.lastLogoutAllAt)
+        : null;
+    const devices: UserSecurityDeviceRecord[] = (devicesSnap?.docs ?? [])
+      .map((d) => {
+        const raw = d.data() as Record<string, unknown>;
+        return {
+          deviceId: String(raw.deviceId ?? d.id),
+          userId: String(raw.userId ?? cleanUid),
+          deviceName: String(raw.deviceName ?? 'Browser'),
+          browser: String(raw.browser ?? 'Browser'),
+          os: String(raw.os ?? 'OS'),
+          ipAddress: String(raw.ipAddress ?? 'Browser Session'),
+          status: (raw.status === 'revoked' ? 'revoked' : 'active') as 'active' | 'revoked',
+          sessionEpoch: Number(raw.sessionEpoch ?? 1),
+          lastActiveAt: String(raw.lastActiveAt ?? ''),
+          createdAt: typeof raw.lastActiveAt === 'string' ? raw.lastActiveAt : new Date().toISOString(),
+        };
+      })
+      .sort((a, b) => b.lastActiveAt.localeCompare(a.lastActiveAt));
+
+    const loginEvents: UserLoginEventRecord[] = (eventsSnap?.docs ?? [])
+      .map((d) => {
+        const raw = d.data() as Record<string, unknown>;
+        return {
+          eventId: String(raw.eventId ?? d.id),
+          userId: String(raw.userId ?? cleanUid),
+          eventType: (raw.eventType as UserLoginEventRecord['eventType']) || 'login_success',
+          deviceName: String(raw.deviceName ?? 'Browser'),
+          browser: String(raw.browser ?? 'Browser'),
+          ipAddress: String(raw.ipAddress ?? 'Browser Session'),
+          status: (raw.status === 'blocked' || raw.status === 'warning' ? raw.status : 'success') as
+            | 'success'
+            | 'blocked'
+            | 'warning',
+          isUnknownDevice: Boolean(raw.isUnknownDevice),
+          note: typeof raw.note === 'string' ? raw.note : undefined,
+          timestamp: String(raw.timestamp ?? ''),
+        };
+      })
+      .sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+
+    return { sessionEpoch, lastLogoutAllAt, devices, loginEvents };
+  } catch {
+    return null;
+  }
+}
+
+export async function revokeAllSecuritySessionsInFirestore(
+  uid: string,
+  currentDeviceId: string
+): Promise<number | null> {
+  const user = auth.currentUser;
+  const cleanUid = sanitizeFirestoreId(uid);
+  const cleanDevId = sanitizeFirestoreId(currentDeviceId);
+  if (!user || !user.emailVerified || !cleanUid || user.uid !== cleanUid) return null;
+  try {
+    const rootRef = doc(db, 'user_security_sessions', cleanUid);
+    const rootSnap = await getDoc(rootRef).catch(() => null);
+    const nextEpoch = Math.max(2, Number(rootSnap?.data()?.sessionEpoch ?? 1) + 1);
+    const nowIso = new Date().toISOString();
+
+    await setDoc(rootRef, {
+      userId: cleanUid,
+      sessionEpoch: nextEpoch,
+      lastLogoutAllAt: nowIso,
+      updatedAt: serverTimestamp(),
+    });
+
+    await updateDoc(doc(db, 'users', cleanUid), {
+      sessionEpoch: nextEpoch,
+      updatedAt: serverTimestamp(),
+    }).catch(() => {});
+
+    const devicesSnap = await getDocs(
+      collection(db, 'user_security_sessions', cleanUid, 'devices')
+    ).catch(() => null);
+    if (devicesSnap) {
+      await Promise.all(
+        devicesSnap.docs
+          .filter((d) => d.id !== cleanDevId)
+          .map((d) =>
+            updateDoc(d.ref, {
+              status: 'revoked',
+              updatedAt: serverTimestamp(),
+            }).catch(() => {})
+          )
+      );
+    }
+
+    const eventId = sanitizeFirestoreId(`evt_${Date.now()}_revoke`);
+    await setDoc(doc(db, 'user_security_sessions', cleanUid, 'login_events', eventId), {
+      eventId,
+      userId: cleanUid,
+      eventType: 'logout_all_devices',
+      deviceName: 'Current Session',
+      browser: 'Active Browser',
+      ipAddress: 'Current Device',
+      status: 'success',
+      isUnknownDevice: false,
+      note: 'All other active device sessions revoked',
+      timestamp: nowIso,
+      createdAt: serverTimestamp(),
+    }).catch(() => {});
+
+    return nextEpoch;
+  } catch {
+    return null;
+  }
+}
+

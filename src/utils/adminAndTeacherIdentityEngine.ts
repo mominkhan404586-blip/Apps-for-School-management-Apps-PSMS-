@@ -254,14 +254,15 @@ export function authenticateSchoolAccount(
     };
   }
 
+  const lc = (v: unknown): string => (typeof v === 'string' ? v.trim().toLowerCase() : '');
   const matched = schools.find(
     (s) =>
-      (s.schoolPublicId && s.schoolPublicId.toLowerCase() === idClean) ||
-      s.code.toLowerCase() === idClean ||
-      s.id.toLowerCase() === idClean ||
-      (s.registrationId && s.registrationId.toLowerCase() === idClean) ||
-      s.adminUsername.toLowerCase() === idClean ||
-      s.email.toLowerCase() === idClean
+      (s.schoolPublicId && lc(s.schoolPublicId) === idClean) ||
+      lc(s.code) === idClean ||
+      lc(s.id) === idClean ||
+      (s.registrationId && lc(s.registrationId) === idClean) ||
+      lc(s.adminUsername) === idClean ||
+      lc(s.email) === idClean
   );
 
   if (!matched) {
