@@ -65,6 +65,7 @@ import type {
   SchoolTypeCode,
   StudentAttendanceHistoryEntry,
   StudentChangeRequest,
+  StudentEnrollmentRecord,
   StudentRecord,
   StudentStatus,
   StudyMaterialItem,
@@ -113,6 +114,7 @@ import {
   INITIAL_GOVERNMENT_SUBJECT_FRAMEWORK,
   createEmptySchoolSetupConfig,
   nextUniqueStructureId,
+  syncSchoolRecordFromSetup,
 } from './utils/centralSubjectAndStructureEngine';
 import {
   linkChildToParentAccount,
@@ -121,6 +123,8 @@ import {
   evaluateAttendanceParentNotification,
 } from './utils/schoolOperationsAndScheduleEngine';
 import {
+  assertAccountProfileUniqueIdAccess,
+  canAccessAccountProfileUniqueIdManager,
   getSuggestedAvatarsByGender,
   resolveGenderAwareAvatar,
 } from './utils/userAccountProfileEngine';
@@ -137,12 +141,15 @@ import {
   type CreateNoticePayload,
 } from './utils/notificationAndNoticeEngine';
 import {
+  buildStudentEnrollmentRecord,
+  checkDuplicateStudent,
   createSubordinateAdmin,
   createTeacherJoinApplication,
   deleteSubordinateAdmin,
   filterTeacherWorkspaceBySchoolAssignment,
   isCentralAdminActionBlocked,
   leaveOrSuspendSchoolAssignment,
+  resolveSchoolActiveAdmissionStructure,
   reviewTeacherJoinApplication,
   sanitizeActorDisplayForRole,
   toggleSubordinateAdminStatus,
@@ -225,6 +232,7 @@ import { TeacherStudentAdmissionModal } from './components/TeacherStudentAdmissi
 import { ImageCropModal } from './components/ImageCropModal';
 import { CoverGalleryModal } from './components/CoverGalleryModal';
 import { SettingsCenterView } from './components/SettingsCenterView';
+import { HelpCenterPanel } from './components/HelpCenterPanel';
 import {
   FirstLoginWelcomeModal,
   InteractiveGuidedTourOverlay,
@@ -316,6 +324,7 @@ import {
   syncSchoolSubjectHierarchyToFirestore,
   syncSchoolToFirestore,
   syncStudentToFirestore,
+  syncStudentWithEnrollmentAtomicToFirestore,
   syncSubjectToFirestore,
   syncTeacherAssignmentToFirestore,
   syncTeacherToFirestore,
@@ -394,6 +403,7 @@ import {
   completeTutorial,
   createDefaultOnboardingProgress,
   getOnboardingStorageKey,
+  getUnseenWhatsNew,
   markWhatsNewSeen,
   previousTutorialStep,
   restartTutorial,
@@ -678,6 +688,12 @@ export default function App() {
   const [students, setStudents] = useState<StudentRecord[]>(() => {
     const tombstoneSet = new Set(initialPersistedDomain?.deletedStudentIds ?? []);
     return (initialPersistedDomain?.students ?? []).filter((s) => !tombstoneSet.has(s.id));
+  });
+  const [studentEnrollments, setStudentEnrollments] = useState<StudentEnrollmentRecord[]>(() => {
+    const tombstoneSet = new Set(initialPersistedDomain?.deletedStudentIds ?? []);
+    return (initialPersistedDomain?.studentEnrollments ?? []).filter(
+      (e) => !tombstoneSet.has(e.studentId)
+    );
   });
   const [teachers, setTeachers] = useState<TeacherRecord[]>(() => {
     const tombstoneSet = new Set(initialPersistedDomain?.deletedTeacherIds ?? []);
@@ -969,6 +985,7 @@ export default function App() {
       schools,
       teachers,
       students,
+      studentEnrollments,
       ...(authStatus === 'authenticated' && authenticatedSession?.role === 'central_admin'
         ? { adminAccounts }
         : {}),
@@ -2263,6 +2280,13 @@ export default function App() {
                 )
               );
             }
+            if (Array.isArray(remote.studentEnrollments) && remote.studentEnrollments.length > 0) {
+              setStudentEnrollments((prev) =>
+                mergeDomainArraysById(prev, remote.studentEnrollments as StudentEnrollmentRecord[]).filter(
+                  (e) => !deletedStudentIdsRef.current.has(e.studentId)
+                )
+              );
+            }
 
             mergeArr(setRegisteredParents, 'parents');
             if (authenticatedSession?.role === 'central_admin') {
@@ -2389,6 +2413,22 @@ export default function App() {
                     .map((r) => mapFirestoreStudentToRecord(r as Record<string, unknown>))
                     .filter((st): st is StudentRecord => Boolean(st)),
                   deletedStudentIdsRef.current
+                )
+              );
+            }
+            if (Array.isArray(col.enrollments) && col.enrollments.length > 0) {
+              setStudentEnrollments((prev) =>
+                mergeDomainArraysById(
+                  prev,
+                  col.enrollments
+                    .map(
+                      (r) =>
+                        ({
+                          ...r,
+                          id: String(r.enrollmentId || r.id || r._docId || ''),
+                        }) as unknown as StudentEnrollmentRecord
+                    )
+                    .filter((enr) => Boolean(enr.id) && !deletedStudentIdsRef.current.has(enr.studentId))
                 )
               );
             }
@@ -2597,7 +2637,9 @@ export default function App() {
             }
             if (Array.isArray(col.school_configs) && col.school_configs.length > 0) {
               const setupPatch: Record<string, SchoolSetupConfig> = {};
+              const setupCanonicalSeen = new Set<string>();
               const permPatch: Record<string, TeacherSubjectPermissionConfig> = {};
+              const permCanonicalSeen = new Set<string>();
               const schoolSubs: SchoolSubjectRecord[] = [];
               const masterFw: MasterSubjectFrameworkItem[] = [];
               const locks: Array<SubjectYearLockConfig & { id: string }> = [];
@@ -2608,13 +2650,22 @@ export default function App() {
               col.school_configs.forEach((rec) => {
                 const kind = rec.recordKind;
                 const sid = String(rec.schoolId || '');
+                const docIdStr = String(rec._docId || '');
                 const dataRec = (
                   rec.payload && typeof rec.payload === 'object' ? rec.payload : rec
                 ) as Record<string, unknown>;
                 if (kind === 'school_setup' && sid) {
-                  setupPatch[sid] = dataRec as unknown as SchoolSetupConfig;
+                  const isCanonical = docIdStr.startsWith('setup__');
+                  if (isCanonical || !setupCanonicalSeen.has(sid)) {
+                    setupPatch[sid] = dataRec as unknown as SchoolSetupConfig;
+                    if (isCanonical) setupCanonicalSeen.add(sid);
+                  }
                 } else if (kind === 'teacher_permission' && sid) {
-                  permPatch[sid] = dataRec as unknown as TeacherSubjectPermissionConfig;
+                  const isCanonical = docIdStr.startsWith('perm__');
+                  if (isCanonical || !permCanonicalSeen.has(sid)) {
+                    permPatch[sid] = dataRec as unknown as TeacherSubjectPermissionConfig;
+                    if (isCanonical) permCanonicalSeen.add(sid);
+                  }
                 } else if (kind === 'school_subject') {
                   schoolSubs.push(dataRec as unknown as SchoolSubjectRecord);
                 } else if (kind === 'master_framework') {
@@ -6661,13 +6712,43 @@ export default function App() {
       return;
     }
     const updated = transition.updatedStudent;
-    setStudents((prev) => prev.map((s) => (s.id === studentId ? updated : s)));
+    const nextStudents = students.map((s) => (s.id === studentId ? updated : s));
+    const nextSchoolStudentCount = nextStudents.filter((s) => {
+      const st = String(s.status || '');
+      return s.schoolId === updated.schoolId && (st === 'active' || st === 'approved' || st === 'verified');
+    }).length;
+    setStudents(nextStudents);
+    const syncedEnrollment = buildStudentEnrollmentRecord(
+      updated,
+      actorRole,
+      updated.admittedByTeacherId
+    );
+    const prevEnrollments = studentEnrollments;
+    setStudentEnrollments((prev) =>
+      prev.some((e) => e.studentId === studentId)
+        ? prev.map((e) => (e.studentId === studentId ? { ...e, status: syncedEnrollment.status, updatedAt: syncedEnrollment.updatedAt } : e))
+        : [syncedEnrollment, ...prev]
+    );
+    void persistMutation({
+      collection: 'studentEnrollments',
+      action: 'upsert',
+      item: syncedEnrollment as unknown as Record<string, unknown>,
+      schoolId: updated.schoolId,
+      onRollback: () => setStudentEnrollments(prevEnrollments),
+    });
     void persistMutation({
       collection: 'students',
       action: 'upsert',
       item: updated as unknown as Record<string, unknown>,
       schoolId: updated.schoolId,
-      firestoreSync: () => syncStudentToFirestore(updated),
+      firestoreSync: () =>
+        syncStudentWithEnrollmentAtomicToFirestore(
+          updated,
+          syncedEnrollment,
+          actorRole === 'central_admin' || actorRole === 'school_admin'
+            ? nextSchoolStudentCount
+            : undefined
+        ),
       successToast: b(`${updated.nameBn}-এর অবস্থা ${status} সংরক্ষিত হয়েছে।`, `Student status updated to ${status}.`, lang),
       onRollback: () => setStudents((prev) => prev.map((s) => (s.id === studentId ? target : s))),
     });
@@ -6705,6 +6786,7 @@ export default function App() {
       return;
     }
     const prevStudents = students;
+    const prevEnrollments = studentEnrollments;
     const prevStudentRequests = studentRequests;
     const prevDeletedIds = deletedStudentIds;
     const nextCollections = removeStudentFromCollections({
@@ -6714,12 +6796,20 @@ export default function App() {
     });
     setDeletedStudentIds((prev) => (prev.includes(studentId) ? prev : [...prev, studentId]));
     setStudents(nextCollections.students);
+    setStudentEnrollments((prev) => prev.filter((e) => e.studentId !== studentId));
     setStudentRequests(nextCollections.studentRequests);
 
     persistArrayDelta({
       collection: 'studentRequests',
       prevList: prevStudentRequests,
       nextList: nextCollections.studentRequests,
+    });
+    void persistMutation({
+      collection: 'studentEnrollments',
+      action: 'delete',
+      id: `ENR-${studentId}`,
+      schoolId: target.schoolId,
+      onRollback: () => setStudentEnrollments(prevEnrollments),
     });
     void persistMutation({
       collection: 'students',
@@ -6738,6 +6828,7 @@ export default function App() {
       onRollback: () => {
         setDeletedStudentIds(prevDeletedIds);
         setStudents(prevStudents);
+        setStudentEnrollments(prevEnrollments);
         setStudentRequests(prevStudentRequests);
       },
     });
@@ -6768,14 +6859,26 @@ export default function App() {
       return;
     }
     const prevStudents = students;
+    const prevEnrollments = studentEnrollments;
+    const bulkEnrollments = newStudents.map((st) => buildStudentEnrollmentRecord(st, 'school_admin'));
     setStudents((prev) => [...newStudents, ...prev]);
+    setStudentEnrollments((prev) => [...bulkEnrollments, ...prev]);
+    void persistMutation({
+      collection: 'studentEnrollments',
+      action: 'upsert_many',
+      items: bulkEnrollments as unknown as Array<Record<string, unknown>>,
+      schoolId: newStudents[0].schoolId,
+      onRollback: () => setStudentEnrollments(prevEnrollments),
+    });
     void persistMutation({
       collection: 'students',
       action: 'upsert_many',
       items: newStudents as unknown as Array<Record<string, unknown>>,
       schoolId: newStudents[0].schoolId,
       firestoreSync: async () => {
-        const outcomes = await Promise.all(newStudents.map((st) => syncStudentToFirestore(st)));
+        const outcomes = await Promise.all(
+          newStudents.map((st, idx) => syncStudentWithEnrollmentAtomicToFirestore(st, bulkEnrollments[idx]))
+        );
         return outcomes.find((o) => !o.ok) ?? { ok: true };
       },
       successToast: b(
@@ -6783,7 +6886,10 @@ export default function App() {
         `${newStudents.length} students imported & saved.`,
         lang
       ),
-      onRollback: () => setStudents(prevStudents),
+      onRollback: () => {
+        setStudents(prevStudents);
+        setStudentEnrollments(prevEnrollments);
+      },
     });
     appendAuditLog({
       who: `${schoolAdminOwnSchool?.headTeacher ?? 'School Admin'} (School Admin)`,
@@ -6878,16 +6984,55 @@ export default function App() {
         ? { ...r, status: 'approved' as const }
         : r
     );
-    setStudents((prev) => prev.map((s) => (s.id === studentId ? updatedStudent : s)));
+    const prevEnrollments = studentEnrollments;
+    const transferredEnrollment = buildStudentEnrollmentRecord(
+      updatedStudent,
+      actorRole,
+      updatedStudent.admittedByTeacherId
+    );
+    const nextStudents = students.map((s) => (s.id === studentId ? updatedStudent : s));
+    const destActiveCount = nextStudents.filter((s) => {
+      const st = String(s.status || '');
+      return (
+        s.schoolId === updatedStudent.schoolId &&
+        (st === 'active' || st === 'approved' || st === 'verified')
+      );
+    }).length;
+    setStudents(nextStudents);
+    setStudentEnrollments((prev) =>
+      prev.some((e) => e.studentId === studentId)
+        ? prev.map((e) =>
+            e.studentId === studentId
+              ? {
+                  ...e,
+                  schoolId: updatedStudent.schoolId,
+                  status: transferredEnrollment.status,
+                  updatedAt: transferredEnrollment.updatedAt,
+                }
+              : e
+          )
+        : [transferredEnrollment, ...prev]
+    );
     setStudentRequests(nextRequests);
     persistArrayDelta({ collection: 'studentRequests', prevList: prevRequests, nextList: nextRequests });
+    void persistMutation({
+      collection: 'studentEnrollments',
+      action: 'upsert',
+      item: transferredEnrollment as unknown as Record<string, unknown>,
+      schoolId: updatedStudent.schoolId,
+      onRollback: () => setStudentEnrollments(prevEnrollments),
+    });
     void persistMutation({
       collection: 'students',
       action: 'upsert',
       item: updatedStudent as unknown as Record<string, unknown>,
       schoolId: updatedStudent.schoolId,
       firestoreSync: async () => {
-        const res = await syncStudentToFirestore(updatedStudent);
+        const res = await syncStudentWithEnrollmentAtomicToFirestore(
+          updatedStudent,
+          transferredEnrollment,
+          destActiveCount
+        );
         if (res.ok && prevSchoolId && prevSchoolId !== destSchool.id) {
           void removeRtdbEntityNode(`schools/${prevSchoolId}/students/${updatedStudent.id}`);
         }
@@ -6896,6 +7041,7 @@ export default function App() {
       successToast: b(`${updatedStudent.nameBn} নতুন বিদ্যালয়ে স্থানান্তরিত হয়েছেন।`, `Student transferred to ${destSchool.nameEn}.`, lang),
       onRollback: () => {
         setStudents((prev) => prev.map((s) => (s.id === studentId ? target : s)));
+        setStudentEnrollments(prevEnrollments);
         setStudentRequests(prevRequests);
       },
     });
@@ -7039,6 +7185,28 @@ export default function App() {
     setStudents((prev) =>
       prev.map((s) => (s.id === result.updatedStudent.id ? result.updatedStudent : s))
     );
+    const updatedReqEnrollment = buildStudentEnrollmentRecord(
+      result.updatedStudent,
+      actorRole,
+      result.updatedStudent.admittedByTeacherId
+    );
+    const prevEnrollments = studentEnrollments;
+    setStudentEnrollments((prev) =>
+      prev.some((e) => e.studentId === result.updatedStudent.id)
+        ? prev.map((e) =>
+            e.studentId === result.updatedStudent.id
+              ? {
+                  ...e,
+                  schoolId: result.updatedStudent.schoolId,
+                  className: result.updatedStudent.className,
+                  section: result.updatedStudent.section,
+                  status: updatedReqEnrollment.status,
+                  updatedAt: updatedReqEnrollment.updatedAt,
+                }
+              : e
+          )
+        : [updatedReqEnrollment, ...prev]
+    );
     void persistMutation({
       collection: 'studentRequests',
       action: 'upsert',
@@ -7047,12 +7215,35 @@ export default function App() {
       onRollback: () => setStudentRequests((prev) => prev.map((r) => (r.id === reqId ? req : r))),
     });
     void persistMutation({
+      collection: 'studentEnrollments',
+      action: 'upsert',
+      item: updatedReqEnrollment as unknown as Record<string, unknown>,
+      schoolId: result.updatedStudent.schoolId,
+      onRollback: () => setStudentEnrollments(prevEnrollments),
+    });
+    const nextStudentsForReq = students.map((s) =>
+      s.id === targetStudent.id ? result.updatedStudent : s
+    );
+    const nextReqSchoolStudentCount = nextStudentsForReq.filter((s) => {
+      const st = String(s.status || '');
+      return (
+        s.schoolId === result.updatedStudent.schoolId &&
+        (st === 'active' || st === 'approved' || st === 'verified')
+      );
+    }).length;
+    void persistMutation({
       collection: 'students',
       action: 'upsert',
       item: result.updatedStudent as unknown as Record<string, unknown>,
       schoolId: result.updatedStudent.schoolId,
       firestoreSync: async () => {
-        const res = await syncStudentToFirestore(result.updatedStudent);
+        const res = await syncStudentWithEnrollmentAtomicToFirestore(
+          result.updatedStudent,
+          updatedReqEnrollment,
+          actorRole === 'central_admin' || actorRole === 'school_admin'
+            ? nextReqSchoolStudentCount
+            : undefined
+        );
         if (res.ok && targetStudent.schoolId && targetStudent.schoolId !== result.updatedStudent.schoolId) {
           void removeRtdbEntityNode(`schools/${targetStudent.schoolId}/students/${result.updatedStudent.id}`);
         }
@@ -8936,19 +9127,117 @@ export default function App() {
   };
 
   // School Admin Handlers
-  const handleAddStudent = (newStudent: StudentRecord) => {
+  const handleAddStudent = async (
+    newStudent: StudentRecord,
+    providedEnrollment?: StudentEnrollmentRecord
+  ): Promise<{ ok: boolean; error?: string }> => {
     const check = canPerformActionUnderSettings(systemSettings, 'new_student_registration');
     if (!check.allowed) {
-      showToast(b(check.reasonBn ?? 'নতুন শিক্ষার্থী নিবন্ধন বন্ধ রয়েছে।', check.reasonEn ?? 'Student registration is paused.', lang));
-      return;
+      const msg = b(
+        check.reasonBn ?? 'নতুন শিক্ষার্থী নিবন্ধন বন্ধ রয়েছে।',
+        check.reasonEn ?? 'Student registration is paused.',
+        lang
+      );
+      showToast(msg);
+      return { ok: false, error: msg };
     }
-    const prevStudents = students;
-    const prevStudentReqs = studentRequests;
-    setStudents((prev) => [newStudent, ...prev]);
 
+    const targetSchool = schools.find((s) => s.id === newStudent.schoolId);
+    if (!targetSchool) {
+      const msg = b('নির্বাচিত বিদ্যালয় ডাটাবেজে পাওয়া যায়নি।', 'Target school not found.', lang);
+      showToast(msg);
+      return { ok: false, error: msg };
+    }
+
+    const activeStructure = resolveSchoolActiveAdmissionStructure(
+      targetSchool,
+      schoolSetupConfigs[targetSchool.id]
+    );
+    if (activeStructure.classes.length === 0) {
+      const msg = b(
+        `${targetSchool.nameBn}-এ কোনো সক্রিয় শ্রেণি কনফিগার করা নেই। আগে Institution Setup থেকে শ্রেণি যুক্ত করুন।`,
+        `No active classes configured for ${targetSchool.nameEn}. Configure Institution Setup first.`,
+        lang
+      );
+      showToast(msg);
+      return { ok: false, error: msg };
+    }
+    if (!activeStructure.classes.includes(newStudent.className)) {
+      const msg = b(
+        `${targetSchool.nameBn}-এর অনুমোদিত শ্রেণির মধ্যে "${newStudent.className}" নেই।`,
+        `Class "${newStudent.className}" is not configured for ${targetSchool.nameEn}.`,
+        lang
+      );
+      showToast(msg);
+      return { ok: false, error: msg };
+    }
+
+    const configuredSections = activeStructure.sectionsByClass[newStudent.className] ?? [];
+    if (
+      configuredSections.length > 0 &&
+      newStudent.section &&
+      !configuredSections.includes(newStudent.section)
+    ) {
+      const msg = b(
+        `"${newStudent.className}" শ্রেণির নির্ধারিত শাখার মধ্যে "${newStudent.section}" নেই।`,
+        `Section "${newStudent.section}" is not configured for class "${newStudent.className}".`,
+        lang
+      );
+      showToast(msg);
+      return { ok: false, error: msg };
+    }
+
+    const dup = checkDuplicateStudent(students, {
+      schoolId: newStudent.schoolId,
+      className: newStudent.className,
+      section: newStudent.section,
+      roll: newStudent.roll,
+      birthRegNo: newStudent.birthRegNo,
+    });
+    if (dup.isDuplicate) {
+      const msg = b(
+        dup.warningBn ?? 'একই শ্রেণি/শাখা/রোল বা জন্মনিবন্ধনের শিক্ষার্থী ইতিমধ্যেই রয়েছে।',
+        dup.warningEn ?? 'Duplicate student detected.',
+        lang
+      );
+      showToast(msg);
+      return { ok: false, error: msg };
+    }
+
+    const inferredRole: StudentEnrollmentRecord['admittedByRole'] =
+      newStudent.admittedByTeacherId
+        ? 'teacher'
+        : authenticatedSession?.role === 'central_admin'
+          ? 'central_admin'
+          : 'school_admin';
+    const enrollment =
+      providedEnrollment ??
+      buildStudentEnrollmentRecord(newStudent, inferredRole, newStudent.admittedByTeacherId);
+
+    const prevStudents = students;
+    const prevEnrollments = studentEnrollments;
+    const prevStudentReqs = studentRequests;
+    const prevSchools = schools;
+
+    const nextStudents = [newStudent, ...prevStudents];
+    const newStatusStr = String(newStudent.status || '');
+    const isNewStudentActive =
+      newStatusStr === 'active' ||
+      newStatusStr === 'approved' ||
+      newStatusStr === 'verified';
+    const nextStudentCount = nextStudents.filter((s) => {
+      const st = String(s.status || '');
+      return s.schoolId === targetSchool.id && (st === 'active' || st === 'approved' || st === 'verified');
+    }).length;
+
+    setStudents(nextStudents);
+    setStudentEnrollments((prev) => [enrollment, ...prev]);
+    setSchools((prev) => reconcileSchoolEntityCounts(prev, nextStudents, teachers));
+
+    let newStuReq: StudentChangeRequest | null = null;
     if (newStudent.status === 'pending') {
       const sReqId = `SREQ-${Date.now().toString().slice(-4)}`;
-      const newStuReq: StudentChangeRequest = {
+      newStuReq = {
         id: sReqId,
         studentId: newStudent.id,
         permanentId: newStudent.permanentId,
@@ -8959,14 +9248,59 @@ export default function App() {
         titleBn: 'নতুন শিক্ষার্থীর নিবন্ধন ও ভর্তি আবেদন',
         titleEn: 'New Student Admission Application',
         requestedBy: `${schoolAdminOwnSchool?.headTeacher ?? 'School Admin'} (School Intake)`,
-        requestedByRole: 'school_admin',
+        requestedByRole: inferredRole === 'teacher' ? 'teacher' : 'school_admin',
         submittedAt: 'এইমাত্র',
         status: 'pending',
         currentValue: 'New Applicant',
         proposedValue: `${newStudent.className} (${newStudent.section})`,
         reason: 'নথি যাচাই ও স্কুল এডমিন অনুমোদনের জন্য জমাকৃত।',
       };
-      setStudentRequests((prev) => [newStuReq, ...prev]);
+      setStudentRequests((prev) => [newStuReq!, ...prev]);
+    }
+
+    const studentOutcome = await persistMutation({
+      collection: 'students',
+      action: 'upsert',
+      item: newStudent as unknown as Record<string, unknown>,
+      schoolId: newStudent.schoolId,
+      firestoreSync: () =>
+        syncStudentWithEnrollmentAtomicToFirestore(
+          newStudent,
+          enrollment,
+          isNewStudentActive ? nextStudentCount : undefined
+        ),
+      successToast: b(
+        `ভর্তি সম্পন্ন! Permanent ID: ${newStudent.permanentId}`,
+        `Admitted! Permanent ID: ${newStudent.permanentId}`,
+        lang
+      ),
+      onRollback: () => {
+        setStudents(prevStudents);
+        setStudentEnrollments(prevEnrollments);
+        setSchools(prevSchools);
+        if (newStuReq) setStudentRequests(prevStudentReqs);
+      },
+    });
+
+    const isOfflineQueued =
+      !studentOutcome.ok && studentOutcome.errorMessage === 'Offline queued';
+    if (!studentOutcome.ok && !isOfflineQueued) {
+      return {
+        ok: false,
+        error:
+          studentOutcome.errorMessage ||
+          b('শিক্ষার্থীর ভর্তি ডাটাবেজে সংরক্ষণ করা যায়নি।', 'Failed to save admission to database.', lang),
+      };
+    }
+
+    void persistMutation({
+      collection: 'studentEnrollments',
+      action: 'upsert',
+      item: enrollment as unknown as Record<string, unknown>,
+      schoolId: newStudent.schoolId,
+    });
+
+    if (newStuReq) {
       void persistMutation({
         collection: 'studentRequests',
         action: 'upsert',
@@ -8975,7 +9309,7 @@ export default function App() {
         firestoreSync: () =>
           submitApplicationToFirestore(
             {
-              id: sReqId,
+              id: newStuReq!.id,
               type: 'student',
               typeLabelBn: 'নতুন শিক্ষার্থীর নিবন্ধন ও ভর্তি আবেদন',
               typeLabelEn: 'New Student Admission Application',
@@ -8990,23 +9324,14 @@ export default function App() {
             },
             'student'
           ),
-        onRollback: () => setStudentRequests(prevStudentReqs),
       });
     }
 
-    void persistMutation({
-      collection: 'students',
-      action: 'upsert',
-      item: newStudent as unknown as Record<string, unknown>,
-      schoolId: newStudent.schoolId,
-      firestoreSync: () => syncStudentToFirestore(newStudent),
-      successToast: b(`ভর্তি সম্পন্ন! Permanent ID: ${newStudent.permanentId}`, `Admitted! Permanent ID: ${newStudent.permanentId}`, lang),
-      onRollback: () => setStudents(prevStudents),
-    });
-
     appendAuditLog({
-      who: `${schoolAdminOwnSchool?.headTeacher ?? 'School Admin'} (School Admin)`,
-      role: 'school_admin',
+      who: `${
+        newStudent.admittedByTeacherName ?? schoolAdminOwnSchool?.headTeacher ?? 'School Admin'
+      } (${inferredRole === 'teacher' ? 'Teacher' : 'School Admin'})`,
+      role: inferredRole === 'teacher' ? 'teacher' : 'school_admin',
       what: newStudent.status === 'pending' ? 'নতুন শিক্ষার্থী ভর্তি আবেদন জমা' : 'নতুন শিক্ষার্থী ভর্তি',
       targetName: `${newStudent.nameBn} (${newStudent.permanentId})`,
       schoolId: newStudent.schoolId,
@@ -9015,6 +9340,8 @@ export default function App() {
       oldValue: 'New',
       newValue: `${newStudent.className} Roll ${newStudent.roll} (${newStudent.status})`,
     });
+
+    return { ok: true };
   };
 
   const handleUpdateRoutineSlot = (slotId: string, patch: Partial<RoutineSlot>, unlockNext = false) => {
@@ -11572,8 +11899,10 @@ export default function App() {
 
   const handleSaveSchoolSetupConfig = (next: SchoolSetupConfig) => {
     const prev = schoolSetupConfigs;
+    const prevSchools = schools;
     const prevCfg = prev[next.schoolId];
-    const targetSchool = schools.find((s) => s.id === next.schoolId);
+    const targetSchool = prevSchools.find((s) => s.id === next.schoolId);
+    const syncedSchool = targetSchool ? syncSchoolRecordFromSetup(targetSchool, next) : undefined;
     const activeYr = academicYears.find((y) => y.isCurrent)?.yearLabel || '2026';
     const prevNames = new Set([
       ...(prevCfg?.selectedClasses ?? []),
@@ -11586,6 +11915,17 @@ export default function App() {
     const removedClasses = Array.from(prevNames).filter((name) => !nextNames.has(name));
 
     setSchoolSetupConfigs((p) => ({ ...p, [next.schoolId]: next }));
+    if (syncedSchool) {
+      setSchools((p) => p.map((s) => (s.id === next.schoolId ? syncedSchool : s)));
+      void persistMutation({
+        collection: 'schools',
+        action: 'upsert',
+        item: syncedSchool as unknown as Record<string, unknown>,
+        schoolId: syncedSchool.id,
+        firestoreSync: () => syncSchoolToFirestore(syncedSchool),
+        onRollback: () => setSchools(prevSchools),
+      });
+    }
     void persistMutation({
       collection: 'schoolSetupConfigs',
       action: 'set_map_entry',
@@ -11599,7 +11939,7 @@ export default function App() {
           next.schoolId,
           next as unknown as Record<string, unknown>
         );
-        const hierOutcome = await syncSchoolHierarchyToFirestore(next, targetSchool, activeYr);
+        const hierOutcome = await syncSchoolHierarchyToFirestore(next, syncedSchool ?? targetSchool, activeYr);
         if (removedClasses.length > 0) {
           await Promise.allSettled(
             removedClasses.map((clsName) =>
@@ -11609,7 +11949,10 @@ export default function App() {
         }
         return cfgOutcome.ok ? hierOutcome : cfgOutcome;
       },
-      onRollback: () => setSchoolSetupConfigs(prev),
+      onRollback: () => {
+        setSchoolSetupConfigs(prev);
+        setSchools(prevSchools);
+      },
     });
   };
 
@@ -11847,6 +12190,12 @@ export default function App() {
   ]);
 
   const handleSaveUserProfile = (updated: UserProfileRecord) => {
+    const rbacCheck = assertAccountProfileUniqueIdAccess(authenticatedSession?.role);
+    if (!rbacCheck.allowed) {
+      setUserProfileModalOpen(false);
+      showToast(b(rbacCheck.errorBn ?? 'অননুমোদিত প্রবেশাধিকার।', rbacCheck.errorEn ?? 'Access denied.', lang));
+      return;
+    }
     setExtraUserProfiles((prev) => [
       updated,
       ...prev.filter((p) => p.entityId !== updated.entityId),
@@ -12193,21 +12542,21 @@ export default function App() {
           (a) => a.accessLevel === 'Super Central Admin' && a.status === 'active'
         ).length
       )}
-      activeSchoolAdminCount={
-        schoolAdminOwnSchool
-          ? Math.max(
-              1,
-              (schoolAdminOwnSchool.status === 'active' ? 1 : 0) +
-                teachers.filter(
-                  (t) =>
-                    t.schoolId === schoolAdminOwnSchool.id &&
-                    t.status === 'active' &&
-                    (t.designation.toLowerCase().includes('head') ||
-                      t.designation.includes('প্রধান'))
-                ).length
-            )
-          : 1
-      }
+      activeSchoolAdminCount={(() => {
+        if (!schoolAdminOwnSchool) return 1;
+        const activeMembers = (schoolAdminOwnSchool.schoolAdmins ?? []).filter(
+          (a) => a.status === 'active'
+        ).length;
+        if (activeMembers > 0) return activeMembers;
+        const activeHeadTeachers = teachers.filter(
+          (t) =>
+            t.schoolId === schoolAdminOwnSchool.id &&
+            t.status === 'active' &&
+            (t.designation.toLowerCase().includes('head') ||
+              t.designation.includes('প্রধান'))
+        ).length;
+        return Math.max(1, activeHeadTeachers);
+      })()}
       onStartOrReplayTutorial={(fromStepIndex = 0) => {
         if (!authenticatedSession) return;
         const base =
@@ -12253,6 +12602,78 @@ export default function App() {
         void handleLogout().then(() => {
           showToast(b(messageBn, messageEn, lang));
         });
+      }}
+    />
+  );
+
+  const unseenWhatsNew = React.useMemo(
+    () => getUnseenWhatsNew(onboardingProgress),
+    [onboardingProgress]
+  );
+
+  const handleMarkAllWhatsNewSeen = React.useCallback(() => {
+    if (!authenticatedSession) return;
+    let next =
+      onboardingProgress ??
+      createDefaultOnboardingProgress(authenticatedSession.uid, role);
+    for (const item of WHATS_NEW_FEATURES) {
+      next = markWhatsNewSeen(next, item.id);
+    }
+    persistOnboardingState(next);
+  }, [authenticatedSession, onboardingProgress, role, persistOnboardingState]);
+
+  const helpCenterElement = (
+    <HelpCenterPanel
+      role={role}
+      lang={lang}
+      onboardingProgress={onboardingProgress}
+      onStartOrReplayTutorial={(fromStepIndex = 0) => {
+        if (!authenticatedSession) return;
+        const base =
+          onboardingProgress ??
+          createDefaultOnboardingProgress(authenticatedSession.uid, role);
+        const restarted = restartTutorial(base);
+        const next: OnboardingProgressRecord = {
+          ...restarted,
+          currentTutorialStep: Math.max(0, fromStepIndex),
+        };
+        persistOnboardingState(next);
+        setWelcomeGuideOpen(false);
+        setTourActive(true);
+      }}
+      onResumeTutorial={() => {
+        if (!authenticatedSession) return;
+        const base =
+          onboardingProgress ??
+          createDefaultOnboardingProgress(authenticatedSession.uid, role);
+        const resumed = resumeTutorial(base);
+        persistOnboardingState(resumed);
+        setWelcomeGuideOpen(false);
+        setTourActive(true);
+      }}
+      onToggleHideFutureIntro={(hide) => {
+        if (!authenticatedSession) return;
+        const base =
+          onboardingProgress ??
+          createDefaultOnboardingProgress(authenticatedSession.uid, role);
+        persistOnboardingState(setHideFutureIntroduction(base, hide));
+      }}
+      onMarkWhatsNewSeen={handleMarkAllWhatsNewSeen}
+      onOpenContactAdmin={() => setContactAdminModalOpen(true)}
+      onCreateSupportTicket={({ type, subject, message }) => {
+        const newTicket = {
+          id: `TKT-${Date.now()}`,
+          type,
+          subject,
+          message,
+          createdAt: new Date().toISOString().replace('T', ' ').slice(0, 16),
+          status: 'Submitted' as const,
+        };
+        handleUpdateSystemSettings({
+          ...systemSettings,
+          supportTickets: [newTicket, ...systemSettings.supportTickets],
+        });
+        showToast(b('আপনার সাপোর্ট টিকেট জমা হয়েছে।', 'Support ticket submitted.', lang));
       }}
     />
   );
@@ -12331,7 +12752,11 @@ export default function App() {
                 centralAdminName={activeCentralAdmin?.name}
                 guardianName={activeParentRecord?.name || guardianProfile.displayName || 'Parent'}
                 onOpenPhotoEditor={() => openProfilePhotoEditorForRole(protectedRole)}
-                onOpenUserProfileManager={() => setUserProfileModalOpen(true)}
+                onOpenUserProfileManager={
+                  canAccessAccountProfileUniqueIdManager(protectedRole)
+                    ? () => setUserProfileModalOpen(true)
+                    : undefined
+                }
                 isSchoolLoginLocked={Boolean(authenticatedSchoolLockId)}
                 onUnlockSchoolLogin={() => {
                   setAuthenticatedSchoolLockId(null);
@@ -12378,6 +12803,51 @@ export default function App() {
 
                 <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-7 pb-24 lg:pb-8 max-w-[1600px] mx-auto w-full">
                   <PWAInstallBanner lang={lang} />
+                  {authenticatedSession &&
+                    onboardingProgress?.onboardingCompleted &&
+                    !welcomeGuideOpen &&
+                    !tourActive &&
+                    unseenWhatsNew.length > 0 && (
+                      <div
+                        data-testid="whats-new-dashboard-banner"
+                        className="mb-4 rounded-xl border border-blue-200 dark:border-blue-800/70 bg-blue-50/80 dark:bg-blue-950/30 px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-extrabold text-blue-900 dark:text-blue-200">
+                            {b(
+                              `নতুন আপডেট (${unseenWhatsNew.length}টি): ${unseenWhatsNew[0].titleBn}`,
+                              `What's New (${unseenWhatsNew.length}): ${unseenWhatsNew[0].titleEn}`,
+                              lang
+                            )}
+                          </div>
+                          <p className="text-[11px] text-blue-800/90 dark:text-blue-300 mt-0.5">
+                            {b(unseenWhatsNew[0].summaryBn, unseenWhatsNew[0].summaryEn, lang)}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            data-testid="whats-new-open-help-btn"
+                            onClick={() => {
+                              handleMarkAllWhatsNewSeen();
+                              setActiveTab(protectedRole === 'central_admin' ? 'settings' : 'support');
+                              setCentralNavVersion((v) => v + 1);
+                            }}
+                            className="h-8 px-3 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold cursor-pointer"
+                          >
+                            {b('বিস্তারিত দেখুন', 'Explore Updates', lang)}
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="whats-new-dismiss-btn"
+                            onClick={handleMarkAllWhatsNewSeen}
+                            className="h-8 px-3 rounded-lg border border-blue-300 dark:border-blue-700 text-blue-800 dark:text-blue-200 text-[11px] font-bold cursor-pointer"
+                          >
+                            {b('বুঝেছি', 'Dismiss', lang)}
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   {protectedRole === 'central_admin' && (
                     <CentralAdminViews
                       activeTab={protectedTab}
@@ -12631,6 +13101,7 @@ export default function App() {
                 }
                 triggerRtdbSyncPulse('synced');
               }}
+              helpCenterElement={helpCenterElement}
             />
           )}
 
@@ -12856,6 +13327,7 @@ export default function App() {
               promotionHistory={promotionHistory}
               onCommitPromotionOrRelease={handleCommitPromotionOrRelease}
               onRecordEntryExitScan={handleRecordEntryExitScan}
+              helpCenterElement={helpCenterElement}
             />
           )}
 
@@ -12987,6 +13459,7 @@ export default function App() {
               promotionHistory={promotionHistory}
               onCommitPromotionOrRelease={handleCommitPromotionOrRelease}
               onRecordEntryExitScan={handleRecordEntryExitScan}
+              helpCenterElement={helpCenterElement}
             />
           )}
 
@@ -13073,9 +13546,9 @@ export default function App() {
                 role: 'guardian',
               })}
               onOpenPhotoEditor={() => openProfilePhotoEditorForRole('guardian')}
-              onOpenUserProfileManager={() => setUserProfileModalOpen(true)}
               rtdbSyncTick={rtdbSyncTick}
               settingsCenterElement={settingsCenterElement}
+              helpCenterElement={helpCenterElement}
             />
           )}
         </main>
@@ -13412,25 +13885,47 @@ export default function App() {
               lang={lang}
               schoolId={schoolAdminOwnSchool.id}
               schoolNameBn={schoolAdminOwnSchool.nameBn}
+              schoolSetup={schoolSetupConfigs[schoolAdminOwnSchool.id]}
               allowedClasses={
-                getSchoolTypeConfig(schoolAdminOwnSchool.schoolType, schoolAdminOwnSchool.approvedClasses)
-                  .defaultClasses
+                resolveSchoolActiveAdmissionStructure(
+                  schoolAdminOwnSchool,
+                  schoolSetupConfigs[schoolAdminOwnSchool.id]
+                ).classes
               }
+              existingStudents={students}
               nextSerial={students.length + 50}
               onClose={() => setAddStudentOpen(false)}
               onAddStudent={handleAddStudent}
             />
           )}
 
-          {(admissionActorRole === 'teacher' ? teacherActiveSchool ?? schoolAdminOwnSchool : schoolAdminOwnSchool) && (
+          {(admissionActorRole === 'teacher'
+            ? teacherActiveSchool ?? schoolAdminOwnSchool
+            : admissionActorRole === 'central_admin'
+              ? schoolAdminOwnSchool ?? schools[0]
+              : schoolAdminOwnSchool) && (
             <TeacherStudentAdmissionModal
               open={teacherStudentAdmissionOpen}
               lang={lang}
               school={
                 (admissionActorRole === 'teacher'
                   ? teacherActiveSchool ?? schoolAdminOwnSchool
-                  : schoolAdminOwnSchool)!
+                  : admissionActorRole === 'central_admin'
+                    ? schoolAdminOwnSchool ?? schools[0]
+                    : schoolAdminOwnSchool)!
               }
+              schools={schools}
+              allowSchoolSelection={admissionActorRole === 'central_admin'}
+              schoolSetup={
+                schoolSetupConfigs[
+                  (admissionActorRole === 'teacher'
+                    ? teacherActiveSchool ?? schoolAdminOwnSchool
+                    : admissionActorRole === 'central_admin'
+                      ? schoolAdminOwnSchool ?? schools[0]
+                      : schoolAdminOwnSchool)!.id
+                ]
+              }
+              schoolSetupConfigs={schoolSetupConfigs}
               students={students}
               admittedByTeacherId={
                 admissionActorRole === 'teacher' ? activeTeacherRecord?.id : undefined
@@ -13899,14 +14394,14 @@ export default function App() {
         }}
       />
 
-      {currentUserProfileRecord && (
+      {!isProtectedBlocked && canAccessAccountProfileUniqueIdManager(protectedRole) && currentUserProfileRecord && (
         <UserProfileManagerModal
           open={userProfileModalOpen}
           onClose={() => setUserProfileModalOpen(false)}
           lang={lang}
-          currentRole={protectedRole ?? role}
+          currentRole={protectedRole as Role}
           currentProfile={currentUserProfileRecord}
-          admins={authenticatedSession?.role === 'central_admin' ? adminAccounts : []}
+          admins={adminAccounts}
           schools={schools}
           teachers={teachers}
           parents={registeredParents}

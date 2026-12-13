@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -12,6 +12,8 @@ import type {
   BdPostcodeRecord,
   Language,
   SchoolRecord,
+  SchoolSetupConfig,
+  StudentEnrollmentRecord,
   StudentRecord,
 } from '../types';
 import { b } from '../i18n/translations';
@@ -19,6 +21,7 @@ import { INITIAL_BD_LOCATIONS } from '../config/bdLocations';
 import {
   admitStudent6Part,
   checkDuplicateStudent,
+  resolveSchoolActiveAdmissionStructure,
 } from '../utils/adminAndTeacherIdentityEngine';
 import { validateAddressHierarchy } from '../utils/schoolConfigAndAddress';
 import {
@@ -32,6 +35,8 @@ interface TeacherStudentAdmissionModalProps {
   lang: Language;
   school: SchoolRecord;
   schools?: SchoolRecord[];
+  schoolSetup?: SchoolSetupConfig;
+  schoolSetupConfigs?: Record<string, SchoolSetupConfig>;
   locationDb?: BdLocationDatabase;
   postcodes?: BdPostcodeRecord[];
   allowSchoolSelection?: boolean;
@@ -40,7 +45,10 @@ interface TeacherStudentAdmissionModalProps {
   admittedByTeacherName: string;
   autoActivate?: boolean;
   onClose: () => void;
-  onStudentAdmitted: (student: StudentRecord) => void;
+  onStudentAdmitted: (
+    student: StudentRecord,
+    enrollment?: StudentEnrollmentRecord
+  ) => Promise<{ ok: boolean; error?: string } | void> | { ok: boolean; error?: string } | void;
 }
 
 export const TeacherStudentAdmissionModal: React.FC<TeacherStudentAdmissionModalProps> = ({
@@ -48,6 +56,8 @@ export const TeacherStudentAdmissionModal: React.FC<TeacherStudentAdmissionModal
   lang,
   school,
   schools,
+  schoolSetup,
+  schoolSetupConfigs,
   locationDb = INITIAL_BD_LOCATIONS,
   postcodes = [],
   allowSchoolSelection = false,
@@ -65,6 +75,21 @@ export const TeacherStudentAdmissionModal: React.FC<TeacherStudentAdmissionModal
     }
     return school;
   }, [allowSchoolSelection, schools, selectedSchoolId, school]);
+
+  const activeSchoolSetup = useMemo(() => {
+    const fromMap = schoolSetupConfigs?.[activeSchool.id];
+    if (fromMap && fromMap.schoolId === activeSchool.id) return fromMap;
+    if (schoolSetup && schoolSetup.schoolId === activeSchool.id) return schoolSetup;
+    return undefined;
+  }, [schoolSetupConfigs, schoolSetup, activeSchool.id]);
+
+  const admissionStructure = useMemo(
+    () => resolveSchoolActiveAdmissionStructure(activeSchool, activeSchoolSetup),
+    [activeSchool, activeSchoolSetup]
+  );
+  const activeClasses = admissionStructure.classes;
+  const sectionsByClass = admissionStructure.sectionsByClass;
+
   const [nameBn, setNameBn] = useState('');
   const [nameEn, setNameEn] = useState('');
   const [dob, setDob] = useState('2016-05-14');
@@ -72,8 +97,8 @@ export const TeacherStudentAdmissionModal: React.FC<TeacherStudentAdmissionModal
   const [bloodGroup, setBloodGroup] = useState('B+');
   const [birthRegNo, setBirthRegNo] = useState('');
 
-  const [academicYear, setAcademicYear] = useState('২০২৬');
-  const [className, setClassName] = useState(school?.approvedClasses?.[0] ?? 'Class 1');
+  const [academicYear, setAcademicYear] = useState(activeSchool.academicYear || '২০২৬');
+  const [className, setClassName] = useState(activeClasses[0] ?? '');
   const [section, setSection] = useState('ক (A)');
   const [roll, setRoll] = useState(1);
   const [admissionDate, setAdmissionDate] = useState('2026-11-19');
@@ -98,10 +123,45 @@ export const TeacherStudentAdmissionModal: React.FC<TeacherStudentAdmissionModal
   const [docGuardianNid, setDocGuardianNid] = useState(true);
 
   const [error, setError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
   const [createdResult, setCreatedResult] = useState<{
     student: StudentRecord;
     initialPassword: string;
   } | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setSelectedSchoolId(school.id);
+    setError('');
+  }, [open, school.id]);
+
+  useEffect(() => {
+    if (!open) return;
+    setAcademicYear(activeSchool.academicYear || '২০২৬');
+  }, [open, activeSchool.id, activeSchool.academicYear]);
+
+  useEffect(() => {
+    if (activeClasses.length === 0) {
+      if (className !== '') setClassName('');
+      return;
+    }
+    if (!activeClasses.includes(className)) {
+      setClassName(activeClasses[0]);
+    }
+  }, [activeClasses, className]);
+
+  const activeSectionOptions = useMemo(() => {
+    if (!className) return [];
+    const configured = sectionsByClass[className] ?? [];
+    return configured.length > 0 ? configured : ['ক (A)'];
+  }, [className, sectionsByClass]);
+
+  useEffect(() => {
+    if (activeSectionOptions.length === 0) return;
+    if (!activeSectionOptions.includes(section)) {
+      setSection(activeSectionOptions[0]);
+    }
+  }, [activeSectionOptions, section]);
 
   const liveDupCheck = useMemo(
     () =>
@@ -117,12 +177,32 @@ export const TeacherStudentAdmissionModal: React.FC<TeacherStudentAdmissionModal
 
   if (!open) return null;
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const hasConfiguredClasses = activeClasses.length > 0;
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+
+    if (!hasConfiguredClasses) {
+      setError(
+        b(
+          `${activeSchool.nameBn}-এ কোনো সক্রিয় শ্রেণি কনফিগার করা নেই। আগে Institution Setup থেকে শ্রেণি যুক্ত করুন।`,
+          `No active classes configured for ${activeSchool.nameEn}. Please configure classes in Institution Setup first.`,
+          lang
+        )
+      );
+      return;
+    }
+
     const addrCheck = validateAddressHierarchy(addressSel, locationDb);
     if (!addrCheck.valid) {
-      setError(b(addrCheck.errorBn ?? 'সঠিক ঠিকানা নির্বাচন করুন।', addrCheck.errorEn ?? 'Please select a valid address.', lang));
+      setError(
+        b(
+          addrCheck.errorBn ?? 'সঠিক ঠিকানা নির্বাচন করুন।',
+          addrCheck.errorEn ?? 'Please select a valid address.',
+          lang
+        )
+      );
       return;
     }
     const formattedAddress =
@@ -137,46 +217,67 @@ export const TeacherStudentAdmissionModal: React.FC<TeacherStudentAdmissionModal
     if (docPhoto) docs.push('Student_Passport_Photo.jpg');
     if (docGuardianNid) docs.push('Guardian_NID.pdf');
 
-    const res = admitStudent6Part(students, activeSchool, {
-      nameBn,
-      nameEn,
-      dob,
-      gender,
-      bloodGroup,
-      birthRegNo,
-      academicYear,
-      schoolId: activeSchool.id,
-      schoolNameBn: activeSchool.nameBn,
-      className,
-      section,
-      roll,
-      admissionDate,
-      fatherName,
-      motherName,
-      guardianRelation,
-      guardianMobile,
-      emergencyContact: emergencyContact || guardianMobile,
-      presentAddress: addressObj,
-      permanentAddress: addressObj,
-      previousSchoolInfo: {
-        notApplicable: prevNotApplicable,
-        schoolName: prevNotApplicable ? undefined : prevSchoolName,
-        lastClass: prevNotApplicable ? undefined : prevLastClass,
-        tcNumber: prevNotApplicable ? undefined : prevTcNumber,
+    const res = admitStudent6Part(
+      students,
+      activeSchool,
+      {
+        nameBn,
+        nameEn,
+        dob,
+        gender,
+        bloodGroup,
+        birthRegNo,
+        academicYear,
+        schoolId: activeSchool.id,
+        schoolNameBn: activeSchool.nameBn,
+        className,
+        section,
+        roll,
+        admissionDate,
+        fatherName,
+        motherName,
+        guardianRelation,
+        guardianMobile,
+        emergencyContact: emergencyContact || guardianMobile,
+        presentAddress: addressObj,
+        permanentAddress: addressObj,
+        previousSchoolInfo: {
+          notApplicable: prevNotApplicable,
+          schoolName: prevNotApplicable ? undefined : prevSchoolName,
+          lastClass: prevNotApplicable ? undefined : prevLastClass,
+          tcNumber: prevNotApplicable ? undefined : prevTcNumber,
+        },
+        documents: docs.length > 0 ? docs : ['Admission_Form.pdf'],
+        admittedByTeacherId,
+        admittedByTeacherName,
+        autoActivate,
       },
-      documents: docs.length > 0 ? docs : ['Admission_Form.pdf'],
-      admittedByTeacherId,
-      admittedByTeacherName,
-      autoActivate,
-    });
+      activeSchoolSetup
+    );
 
     if (!res.ok || !res.student || !res.credentials) {
       setError(b(res.errorBn ?? 'ভর্তি সম্পন্ন হয়নি।', res.errorEn ?? 'Admission blocked.', lang));
       return;
     }
 
-    onStudentAdmitted(res.student);
-    setCreatedResult({ student: res.student, initialPassword: res.credentials.initialPassword });
+    setSubmitting(true);
+    try {
+      const persisted = await Promise.resolve(onStudentAdmitted(res.student, res.enrollment));
+      if (persisted && persisted.ok === false) {
+        setError(
+          persisted.error ??
+            b('ভর্তির তথ্য সার্ভারে সংরক্ষণ করা যায়নি।', 'Failed to persist student admission.', lang)
+        );
+        return;
+      }
+      setCreatedResult({ student: res.student, initialPassword: res.credentials.initialPassword });
+    } catch {
+      setError(
+        b('ভর্তির তথ্য সংরক্ষণে ত্রুটি হয়েছে। আবার চেষ্টা করুন।', 'Error saving student admission. Please try again.', lang)
+      );
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -263,6 +364,22 @@ export const TeacherStudentAdmissionModal: React.FC<TeacherStudentAdmissionModal
         ) : (
           <form onSubmit={handleSubmit} className="flex flex-col flex-1 min-h-0 text-xs">
             <div className="flex-1 overflow-y-auto px-6 py-4 space-y-5">
+              {!hasConfiguredClasses && (
+                <div
+                  data-testid="admission-no-classes-warning"
+                  className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200 font-semibold flex items-start gap-2"
+                >
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+                  <span>
+                    {b(
+                      `${activeSchool.nameBn}-এ কোনো সক্রিয় শ্রেণি কনফিগার করা নেই। ভর্তির আগে Institution Setup > Class Configuration থেকে শ্রেণি নির্বাচন করুন।`,
+                      `No active classes configured for ${activeSchool.nameEn}. Configure classes in Institution Setup > Class Configuration before admitting students.`,
+                      lang
+                    )}
+                  </span>
+                </div>
+              )}
+
               {liveDupCheck.isDuplicate && (
                 <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-300 font-semibold flex items-start gap-2">
                   <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -287,10 +404,7 @@ export const TeacherStudentAdmissionModal: React.FC<TeacherStudentAdmissionModal
                     onChange={(e) => {
                       const nextId = e.target.value;
                       setSelectedSchoolId(nextId);
-                      const nextSchool = schools.find((s) => s.id === nextId);
-                      if (nextSchool && nextSchool.approvedClasses.length > 0) {
-                        setClassName(nextSchool.approvedClasses?.[0] ?? 'Class 1');
-                      }
+                      setError('');
                     }}
                     className="w-full h-9 px-3 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-semibold"
                   >
@@ -325,15 +439,41 @@ export const TeacherStudentAdmissionModal: React.FC<TeacherStudentAdmissionModal
 
               {/* Part 2: Academic Info */}
               <div className="space-y-2.5">
-                <div className="font-bold text-sm text-blue-800 dark:text-blue-400">২. একাডেমিক তথ্য (Academic Info · অনুমোদিত শ্রেণি)</div>
+                <div className="font-bold text-sm text-blue-800 dark:text-blue-400">
+                  {b('২. একাডেমিক তথ্য (অনুমোদিত শ্রেণি ও শাখা)', '2. Academic Info (Configured Classes & Sections)', lang)}
+                </div>
                 <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
                   <input type="text" value={academicYear} onChange={(e) => setAcademicYear(e.target.value)} placeholder="Session" className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
-                  <select value={className} onChange={(e) => setClassName(e.target.value)} className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
-                    {school.approvedClasses.map((cls) => (
-                      <option key={cls} value={cls}>{cls}</option>
-                    ))}
+                  <select
+                    data-testid="admission-class-select"
+                    value={className}
+                    disabled={!hasConfiguredClasses}
+                    onChange={(e) => setClassName(e.target.value)}
+                    className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 disabled:opacity-60"
+                  >
+                    {!hasConfiguredClasses ? (
+                      <option value="">{b('শ্রেণি কনফিগার নেই', 'No classes configured', lang)}</option>
+                    ) : (
+                      activeClasses.map((cls) => (
+                        <option key={cls} value={cls}>{cls}</option>
+                      ))
+                    )}
                   </select>
-                  <input type="text" value={section} onChange={(e) => setSection(e.target.value)} placeholder="Section" className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+                  <select
+                    data-testid="admission-section-select"
+                    value={section}
+                    disabled={!hasConfiguredClasses}
+                    onChange={(e) => setSection(e.target.value)}
+                    className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 disabled:opacity-60"
+                  >
+                    {activeSectionOptions.length === 0 ? (
+                      <option value="">{b('শাখা নেই', 'No sections', lang)}</option>
+                    ) : (
+                      activeSectionOptions.map((sec) => (
+                        <option key={sec} value={sec}>{sec}</option>
+                      ))
+                    )}
+                  </select>
                   <input type="number" min={1} value={roll} onChange={(e) => setRoll(Number(e.target.value))} placeholder="Roll" className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
                   <input type="date" value={admissionDate} onChange={(e) => setAdmissionDate(e.target.value)} className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono" />
                 </div>
@@ -422,8 +562,15 @@ export const TeacherStudentAdmissionModal: React.FC<TeacherStudentAdmissionModal
               <button type="button" onClick={onClose} className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 font-semibold cursor-pointer">
                 {b('বাতিল', 'Cancel', lang)}
               </button>
-              <button type="submit" className="px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold cursor-pointer">
-                {b('ভর্তি সম্পন্ন ও Auto ID তৈরি করুন', 'Complete Admission & Generate Auto ID', lang)}
+              <button
+                data-testid="admission-submit-btn"
+                type="submit"
+                disabled={!hasConfiguredClasses || submitting}
+                className="px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold cursor-pointer"
+              >
+                {submitting
+                  ? b('সংরক্ষণ হচ্ছে...', 'Saving...', lang)
+                  : b('ভর্তি সম্পন্ন ও Auto ID তৈরি করুন', 'Complete Admission & Generate Auto ID', lang)}
               </button>
             </div>
           </form>

@@ -32,6 +32,7 @@ import type {
   ParentAccountRecord,
   Role,
   SchoolRecord,
+  SchoolSetupConfig,
   StudentRecord,
   TeacherRecord,
 } from '../types';
@@ -47,6 +48,8 @@ import {
 import { calculateBMI, generateStudentCodes } from '../utils/rbacAndGrading';
 import {
   authenticateSchoolAccount,
+  checkDuplicateStudent,
+  resolveSchoolActiveAdmissionStructure,
   sanitizeActorDisplayForRole,
 } from '../utils/adminAndTeacherIdentityEngine';
 import {
@@ -54,7 +57,7 @@ import {
   authenticateTeacherAccount,
 } from '../utils/authGuard';
 import { authenticateRegisteredParent } from '../utils/parentLinkingEngine';
-import { ALL_CLASSES, AVATARS, CENTRAL_ADMIN_CREDENTIALS } from '../config/systemDefaults';
+import { AVATARS, CENTRAL_ADMIN_CREDENTIALS } from '../config/systemDefaults';
 import { b, tr } from '../i18n/translations';
 import { TrendLineChart } from './Charts';
 import { OfficialAppLogo } from './OfficialAppLogo';
@@ -690,32 +693,132 @@ export const AddStudentModal: React.FC<{
   schoolId: string;
   schoolNameBn: string;
   allowedClasses?: string[];
+  schoolSetup?: SchoolSetupConfig;
+  existingStudents?: StudentRecord[];
   nextSerial: number;
   onClose: () => void;
-  onAddStudent: (student: StudentRecord) => void;
-}> = ({ open, lang, schoolId, schoolNameBn, allowedClasses, nextSerial, onClose, onAddStudent }) => {
-  const classOptions = allowedClasses?.length ? allowedClasses : ALL_CLASSES;
+  onAddStudent: (
+    student: StudentRecord
+  ) => Promise<{ ok: boolean; error?: string } | void> | { ok: boolean; error?: string } | void;
+}> = ({
+  open,
+  lang,
+  schoolId,
+  schoolNameBn,
+  allowedClasses,
+  schoolSetup,
+  existingStudents,
+  nextSerial,
+  onClose,
+  onAddStudent,
+}) => {
+  const { classes: classOptions, sectionsByClass } = React.useMemo(() => {
+    if (schoolSetup && schoolSetup.schoolId === schoolId) {
+      const resolved = resolveSchoolActiveAdmissionStructure(
+        { id: schoolId, approvedClasses: allowedClasses ?? [] } as SchoolRecord,
+        schoolSetup
+      );
+      if (allowedClasses && allowedClasses.length > 0) {
+        const cleanAllowed = Array.from(
+          new Set(allowedClasses.map((c) => c.trim()).filter(Boolean))
+        );
+        return { classes: cleanAllowed, sectionsByClass: resolved.sectionsByClass };
+      }
+      return resolved;
+    }
+    const cleanAllowed = Array.from(
+      new Set((allowedClasses ?? []).map((c) => c.trim()).filter(Boolean))
+    );
+    return { classes: cleanAllowed, sectionsByClass: {} as Record<string, string[]> };
+  }, [schoolId, allowedClasses, schoolSetup]);
+
   const [nameBn, setNameBn] = useState('');
   const [nameEn, setNameEn] = useState('');
   const [fatherName, setFatherName] = useState('');
   const [motherName, setMotherName] = useState('');
   const [mobile, setMobile] = useState('');
   const [birthReg, setBirthReg] = useState('');
-  const [className, setClassName] = useState(classOptions[0] ?? 'Class 4');
+  const [className, setClassName] = useState(classOptions[0] ?? '');
   const [section, setSection] = useState('ক (A)');
   const [bloodGroup, setBloodGroup] = useState('O+');
   const [gender, setGender] = useState<'Male' | 'Female'>('Male');
   const [submitAsPending, setSubmitAsPending] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!open) return;
+    setError('');
+  }, [open, schoolId]);
+
+  useEffect(() => {
+    if (classOptions.length === 0) {
+      if (className !== '') setClassName('');
+      return;
+    }
+    if (!classOptions.includes(className)) {
+      setClassName(classOptions[0]);
+    }
+  }, [classOptions, className]);
+
+  const sectionOptions = React.useMemo(() => {
+    if (!className) return [];
+    const configured = sectionsByClass[className] ?? [];
+    return configured.length > 0 ? configured : ['ক (A)', 'খ (B)'];
+  }, [className, sectionsByClass]);
+
+  useEffect(() => {
+    if (sectionOptions.length === 0) return;
+    if (!sectionOptions.includes(section)) {
+      setSection(sectionOptions[0]);
+    }
+  }, [sectionOptions, section]);
 
   if (!open) return null;
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const hasConfiguredClasses = classOptions.length > 0;
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setError('');
+    if (!hasConfiguredClasses) {
+      setError(
+        b(
+          'এই বিদ্যালয়ে কোনো সক্রিয় শ্রেণি কনফিগার করা নেই। আগে Institution Setup থেকে শ্রেণি যুক্ত করুন।',
+          'No active classes configured for this school. Please configure classes in Institution Setup first.',
+          lang
+        )
+      );
+      return;
+    }
+    if (!classOptions.includes(className)) {
+      setError(
+        b(
+          'নির্বাচিত শ্রেণি এই বিদ্যালয়ের সক্রিয় তালিকায় নেই।',
+          'Selected class is not in this school’s active class list.',
+          lang
+        )
+      );
+      return;
+    }
     if (!nameBn.trim() || !nameEn.trim() || !mobile.trim()) {
       setError(b('শিক্ষার্থীর নাম ও অভিভাবকের মোবাইল নম্বর আবশ্যক।', 'Student name and guardian mobile are required.', lang));
       return;
     }
+    if (existingStudents && existingStudents.length > 0) {
+      const dup = checkDuplicateStudent(existingStudents, {
+        schoolId,
+        className,
+        section,
+        roll: nextSerial,
+        birthRegNo: birthReg.trim(),
+      });
+      if (dup.isDuplicate) {
+        setError(b(dup.warningBn ?? 'ডুপ্লিকেট শিক্ষার্থী পাওয়া গেছে।', dup.warningEn ?? 'Duplicate student detected.', lang));
+        return;
+      }
+    }
+
     const codes = generateStudentCodes(nextSerial, schoolId, 2026);
     const todayIso = new Date().toISOString().slice(0, 10);
     const newStudent: StudentRecord = {
@@ -774,17 +877,32 @@ export const AddStudentModal: React.FC<{
         },
       ],
     };
-    onAddStudent(newStudent);
-    setNameBn('');
-    setNameEn('');
-    setFatherName('');
-    setMotherName('');
-    setMobile('');
-    setBirthReg('');
-    setGender('Male');
-    setSubmitAsPending(false);
-    setError('');
-    onClose();
+
+    setSubmitting(true);
+    try {
+      const res = await Promise.resolve(onAddStudent(newStudent));
+      if (res && res.ok === false) {
+        setError(
+          res.error ??
+            b('ভর্তি সংরক্ষণ করা যায়নি। আবার চেষ্টা করুন।', 'Failed to persist student admission.', lang)
+        );
+        return;
+      }
+      setNameBn('');
+      setNameEn('');
+      setFatherName('');
+      setMotherName('');
+      setMobile('');
+      setBirthReg('');
+      setGender('Male');
+      setSubmitAsPending(false);
+      setError('');
+      onClose();
+    } catch {
+      setError(b('সার্ভারে ভর্তি সংরক্ষণ ব্যর্থ হয়েছে।', 'Failed to save admission to server.', lang));
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -813,6 +931,22 @@ export const AddStudentModal: React.FC<{
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-3 text-sm">
+          {!hasConfiguredClasses && (
+            <div
+              data-testid="add-student-no-classes-warning"
+              className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-xs font-semibold flex items-start gap-2"
+            >
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+              <span>
+                {b(
+                  'এই বিদ্যালয়ে কোনো সক্রিয় শ্রেণি কনফিগার করা নেই। ভর্তির আগে Institution Setup > Class Configuration থেকে শ্রেণি নির্ধারণ করুন।',
+                  'No active classes configured for this school. Please configure classes in Institution Setup before admitting students.',
+                  lang
+                )}
+              </span>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-semibold mb-1">{b('বাংলা নাম *', 'Name (Bangla) *', lang)}</label>
@@ -900,25 +1034,42 @@ export const AddStudentModal: React.FC<{
             <div>
               <label className="block text-xs font-semibold mb-1">{b('শ্রেণি', 'Class', lang)}</label>
               <select
+                data-testid="add-student-class-select"
                 value={className}
+                disabled={!hasConfiguredClasses}
                 onChange={(e) => setClassName(e.target.value)}
-                className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 outline-none"
+                className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 outline-none disabled:opacity-60"
               >
-                {classOptions.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
+                {!hasConfiguredClasses ? (
+                  <option value="">{b('কোনো শ্রেণি নেই', 'No classes', lang)}</option>
+                ) : (
+                  classOptions.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))
+                )}
               </select>
             </div>
             <div>
               <label className="block text-xs font-semibold mb-1">{b('শাখা', 'Section', lang)}</label>
-              <input
-                type="text"
+              <select
+                data-testid="add-student-section-select"
                 value={section}
+                disabled={!hasConfiguredClasses}
                 onChange={(e) => setSection(e.target.value)}
-                className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 outline-none"
-              />
+                className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 outline-none disabled:opacity-60"
+              >
+                {sectionOptions.length === 0 ? (
+                  <option value="">{b('শাখা নেই', 'No sections', lang)}</option>
+                ) : (
+                  sectionOptions.map((sec) => (
+                    <option key={sec} value={sec}>
+                      {sec}
+                    </option>
+                  ))
+                )}
+              </select>
             </div>
           </div>
           <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer pt-1">
@@ -948,10 +1099,14 @@ export const AddStudentModal: React.FC<{
               {tr('cancel', lang)}
             </button>
             <button
+              data-testid="add-student-submit-btn"
               type="submit"
-              className="px-4 py-2 text-xs font-semibold rounded-lg bg-blue-700 hover:bg-blue-800 text-white cursor-pointer"
+              disabled={!hasConfiguredClasses || submitting}
+              className="px-4 py-2 text-xs font-semibold rounded-lg bg-blue-700 hover:bg-blue-800 disabled:opacity-50 disabled:cursor-not-allowed text-white cursor-pointer"
             >
-              {b('ভর্তি সম্পন্ন ও ID তৈরি করুন', 'Complete Admission & Generate ID', lang)}
+              {submitting
+                ? b('সংরক্ষণ হচ্ছে...', 'Saving...', lang)
+                : b('ভর্তি সম্পন্ন ও ID তৈরি করুন', 'Complete Admission & Generate ID', lang)}
             </button>
           </div>
         </form>

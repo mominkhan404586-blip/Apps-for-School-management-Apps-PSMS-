@@ -157,13 +157,13 @@ export const AccountLifecycleSettingsPanel: React.FC<AccountLifecycleSettingsPan
       setModalMode(null);
       if (modalMode === 'deactivate') {
         onForceSignOutAfterLifecycleChange(
-          'আপনার অ্যাকাউন্টটি সাময়িকভাবে ডিঅ্যাক্টিভেট করা হয়েছে। সকল প্রাতিষ্ঠানিক ও ব্যক্তিগত তথ্য সুরক্ষিত রয়েছে।',
-          'Your account has been temporarily deactivated. All school and personal data remain preserved.'
+          'আপনার অ্যাকাউন্টটি সাময়িকভাবে ডিঅ্যাক্টিভেট করা হয়েছে ও নিশ্চিতকরণ বার্তা নথিভুক্ত হয়েছে। সকল প্রাতিষ্ঠানিক ও ব্যক্তিগত তথ্য সুরক্ষিত রয়েছে।',
+          'Your account has been temporarily deactivated and a status alert has been logged. All school and personal data remain preserved.'
         );
       } else {
         onForceSignOutAfterLifecycleChange(
-          '৩০ দিনের গ্রেস পিরিয়ডসহ অ্যাকাউন্ট স্থায়ীভাবে ডিলিটের অনুরোধ গৃহীত হয়েছে। ৩০ দিনের মধ্যে লগইন করে বাতিল করতে পারবেন।',
-          'Permanent deletion scheduled with a 30-day grace window. Sign in within 30 days to cancel anytime.'
+          '৩০ দিনের গ্রেস পিরিয়ডসহ অ্যাকাউন্ট স্থায়ীভাবে ডিলিটের অনুরোধ গৃহীত হয়েছে ও সতর্কবার্তা নথিভুক্ত হয়েছে। ৩০ দিনের মধ্যে লগইন করে বাতিল করতে পারবেন।',
+          'Permanent deletion scheduled with a 30-day grace window and alert logged. Sign in within 30 days to cancel anytime.'
         );
       }
     } catch (err) {
@@ -181,8 +181,8 @@ export const AccountLifecycleSettingsPanel: React.FC<AccountLifecycleSettingsPan
             <ShieldAlert className="w-4 h-4 text-amber-600" />
             <span>
               {b(
-                'অ্যাকাউন্ট সক্রিয়তা, সাময়িক ডিঅ্যাক্টিভেশন ও স্থায়ী ডিলিট নিয়ন্ত্রণ',
-                'Account Activation, Temporary Deactivation & Deletion Controls',
+                'অ্যাকাউন্ট স্ট্যাটাস, সাময়িক ডিঅ্যাক্টিভেশন ও স্থায়ী ডিলিট নিয়ন্ত্রণ',
+                'Account Status, Temporary Deactivation & Deletion',
                 lang
               )}
             </span>

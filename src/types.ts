@@ -628,6 +628,22 @@ export interface StudentRecord {
   academicSnapshots?: StudentYearSnapshot[];
 }
 
+export interface StudentEnrollmentRecord {
+  id: string;
+  studentId: string;
+  schoolId: string;
+  academicYear: string;
+  className: string;
+  section: string;
+  roll: number;
+  status: 'active' | 'pending' | 'approved' | 'rejected' | 'withdrawn' | 'promoted' | 'released';
+  admittedByRole: Role;
+  admittedByTeacherId?: string;
+  admittedByName?: string;
+  enrolledAt: string;
+  updatedAt?: string;
+}
+
 export type TeacherStatus =
   | 'active'
   | 'pending'
@@ -2081,6 +2097,7 @@ export interface UserLoginEventRecord {
     | 'login_failed'
     | 'password_changed'
     | 'email_change_requested'
+    | 'email_changed'
     | 'mobile_verified'
     | 'logout_all_devices'
     | 'two_factor_updated'

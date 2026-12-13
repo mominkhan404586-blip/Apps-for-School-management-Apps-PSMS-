@@ -239,6 +239,7 @@ interface TeacherAcademicWorkspaceProps {
   onOpenPhotoEditor?: () => void;
   rtdbSyncTick?: number;
   settingsCenterElement?: React.ReactNode;
+  helpCenterElement?: React.ReactNode;
   // Operations, Leave, Structure, Centralized Subjects, Promotion & Entry/Exit QR
   dailyOps?: SchoolDailyOperationsState[];
   holidays?: HolidayPlanRecord[];
@@ -352,6 +353,7 @@ export const TeacherAcademicWorkspace: React.FC<TeacherAcademicWorkspaceProps> =
   onOpenPhotoEditor,
   rtdbSyncTick = 0,
   settingsCenterElement,
+  helpCenterElement,
   dailyOps = [],
   holidays = [],
   teacherLeaves = [],
@@ -470,6 +472,9 @@ export const TeacherAcademicWorkspace: React.FC<TeacherAcademicWorkspaceProps> =
     if (activeTab === 'settings' && settingsCenterElement) {
       return <div className="space-y-5">{settingsCenterElement}</div>;
     }
+    if (activeTab === 'support' && helpCenterElement) {
+      return <div className="space-y-5">{helpCenterElement}</div>;
+    }
     return (
       <div
         data-testid="teacher-empty-state"
@@ -538,6 +543,7 @@ export const TeacherAcademicWorkspace: React.FC<TeacherAcademicWorkspaceProps> =
   if (activeTab === 'subject_registry') {
     return (
       <SchoolClassSubjectWorkspace
+        key={scopedSchoolId}
         lang={lang}
         role="teacher"
         schoolId={scopedSchoolId}
@@ -1491,6 +1497,17 @@ export const TeacherAcademicWorkspace: React.FC<TeacherAcademicWorkspaceProps> =
             </div>
           ))}
         </div>
+      </div>
+    );
+  }
+
+  if (activeTab === 'support' && helpCenterElement) {
+    return (
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5">
+        <h1 className="text-lg font-extrabold text-slate-900 dark:text-white mb-4">
+          {b('সহায়তা, গাইড ও সাপোর্ট কেন্দ্র', 'Help, Guide & Support Center', lang)}
+        </h1>
+        {helpCenterElement}
       </div>
     );
   }

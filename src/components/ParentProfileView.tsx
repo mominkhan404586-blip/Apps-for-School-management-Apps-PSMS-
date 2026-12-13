@@ -1232,9 +1232,6 @@ export const ParentProfileView: React.FC<ParentProfileViewProps> = ({
             onOpenPhotoEditor={() =>
               notifyReadOnly('প্রোফাইল ছবি পরিবর্তন', 'Update Profile Photo')
             }
-            onOpenUserProfileManager={() =>
-              notifyReadOnly('ইউজার প্রোফাইল সেটিংস', 'User Profile Settings')
-            }
           />
         </div>
       )}

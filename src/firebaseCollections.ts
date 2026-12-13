@@ -2,6 +2,7 @@ import {
   addDoc,
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -12,6 +13,7 @@ import {
   setDoc,
   updateDoc,
   where,
+  writeBatch,
   type QueryConstraint,
 } from 'firebase/firestore';
 import {
@@ -45,6 +47,7 @@ import {
   buildFirestoreAppSettingsPayload,
   buildFirestoreAttendancePayload,
   buildFirestoreClassPayload,
+  buildFirestoreEnrollmentPayload,
   buildFirestoreExamPayload,
   buildFirestoreExamRoutinePayload,
   buildFirestoreFeePayload,
@@ -95,6 +98,7 @@ import type {
   SchoolSetupConfig,
   SchoolSubjectRecord,
   StudentAttendanceHistoryEntry,
+  StudentEnrollmentRecord,
   StudentRecord,
   SubjectResultSubmission,
   SubstitutePermissionRecord,
@@ -491,6 +495,77 @@ export async function syncStudentToFirestore(student: StudentRecord): Promise<Cl
   return { ok: true };
 }
 
+export async function syncStudentWithEnrollmentAtomicToFirestore(
+  student: StudentRecord,
+  enrollment: StudentEnrollmentRecord,
+  nextSchoolStudentCount?: number
+): Promise<CloudSyncOutcome> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    return { ok: false, errorCode: 'NOT_AUTHENTICATED', errorMessage: 'Verified Firebase sign-in required.' };
+  }
+  const stuPayload = buildFirestoreStudentPayload(student, user.uid);
+  const enrPayload = buildFirestoreEnrollmentPayload(enrollment, user.uid);
+  try {
+    const batch = writeBatch(db);
+    const stuRef = doc(db, 'students', stuPayload.studentId);
+    const enrRef = doc(db, 'enrollments', enrPayload.enrollmentId);
+    batch.set(
+      stuRef,
+      {
+        ...stuPayload,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+    batch.set(
+      enrRef,
+      {
+        ...enrPayload,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+    if (typeof nextSchoolStudentCount === 'number' && Number.isFinite(nextSchoolStudentCount)) {
+      const schRef = doc(db, 'schools', stuPayload.schoolId);
+      batch.set(
+        schRef,
+        {
+          studentCount: Math.max(0, Math.trunc(nextSchoolStudentCount)),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    }
+    await batch.commit();
+
+    await rtdbUpdate(rtdbRef(rtdb, `schools/${stuPayload.schoolId}/students/${stuPayload.studentId}`), {
+      studentId: stuPayload.studentId,
+      schoolId: stuPayload.schoolId,
+      nameBn: stuPayload.nameBn,
+      nameEn: (student.nameEn || '').slice(0, 120),
+      className: (student.className || '').slice(0, 64),
+      section: (student.section || '').slice(0, 64),
+      roll: student.roll,
+      guardianMobile: (student.guardianMobile || '').slice(0, 24),
+      status: stuPayload.status,
+      updatedByUid: user.uid,
+      updatedAt: rtdbServerTimestamp(),
+    }).catch(() => {});
+
+    return { ok: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      errorCode: classifyFirestoreErrorCode(msg),
+      errorMessage: msg,
+    };
+  }
+}
+
 export async function syncParentToFirestore(
   parent: ParentAccountRecord,
   schoolId?: string
@@ -568,49 +643,84 @@ export async function syncSchoolHierarchyToFirestore(
   if (!user || !user.emailVerified) {
     return { ok: false, errorCode: 'NOT_AUTHENTICATED', errorMessage: 'Verified Firebase sign-in required.' };
   }
-  const instPayload = buildFirestoreInstitutionPayload(setup, user.uid, school);
-  const instOutcome = await upsertFirestoreDocPathStrict(
-    ['institutions', instPayload.institutionId],
-    instPayload
-  );
-  if (!instOutcome.ok) return instOutcome;
+  try {
+    const instPayload = buildFirestoreInstitutionPayload(setup, user.uid, school);
+    const yearPayload = buildFirestoreInstitutionYearPayload(
+      instPayload.institutionId,
+      academicYear,
+      user.uid,
+      setup
+    );
 
-  const yearPayload = buildFirestoreInstitutionYearPayload(
-    instPayload.institutionId,
-    academicYear,
-    user.uid,
-    setup
-  );
-  await upsertFirestoreDocPathStrict(
-    ['institutions', instPayload.institutionId, 'academicYears', yearPayload.yearId],
-    yearPayload
-  );
+    const activeList = setup.selectedClasses ?? [];
+    const archivedList = setup.archivedClasses ?? [];
+    const allClasses = [
+      ...activeList.map((name, idx) => ({ name, idx, status: 'active' as const })),
+      ...archivedList.map((name, idx) => ({ name, idx: activeList.length + idx, status: 'archived' as const })),
+    ];
 
-  const activeList = setup.selectedClasses ?? [];
-  const archivedList = setup.archivedClasses ?? [];
-  const allClasses = [
-    ...activeList.map((name, idx) => ({ name, idx, status: 'active' as const })),
-    ...archivedList.map((name, idx) => ({ name, idx: activeList.length + idx, status: 'archived' as const })),
-  ];
-  await Promise.allSettled(
-    allClasses.map(({ name, idx, status }) => {
-      const cfg = setup.classConfigs?.[name];
-      const clsPayload = buildFirestoreInstitutionClassPayload(
-        instPayload.institutionId,
-        yearPayload.yearId,
-        name,
-        user.uid,
-        cfg,
-        idx,
-        status
-      );
-      return upsertFirestoreDocPathStrict(
-        ['institutions', instPayload.institutionId, 'academicYears', yearPayload.yearId, 'classes', clsPayload.classId],
-        clsPayload
-      );
-    })
-  );
-  return { ok: true };
+    const writes: Array<{ ref: ReturnType<typeof doc>; data: Record<string, unknown> }> = [
+      {
+        ref: doc(db, 'institutions', instPayload.institutionId),
+        data: {
+          ...instPayload,
+          updatedAt: serverTimestamp(),
+        },
+      },
+      {
+        ref: doc(db, 'institutions', instPayload.institutionId, 'academicYears', yearPayload.yearId),
+        data: {
+          ...yearPayload,
+          updatedAt: serverTimestamp(),
+        },
+      },
+      ...allClasses.map(({ name, idx, status }) => {
+        const cfg = setup.classConfigs?.[name];
+        const clsPayload = buildFirestoreInstitutionClassPayload(
+          instPayload.institutionId,
+          yearPayload.yearId,
+          name,
+          user.uid,
+          cfg,
+          idx,
+          status
+        );
+        return {
+          ref: doc(
+            db,
+            'institutions',
+            instPayload.institutionId,
+            'academicYears',
+            yearPayload.yearId,
+            'classes',
+            clsPayload.classId
+          ),
+          data: {
+            ...clsPayload,
+            updatedAt: serverTimestamp(),
+          },
+        };
+      }),
+    ];
+
+    const CHUNK_SIZE = 400;
+    for (let i = 0; i < writes.length; i += CHUNK_SIZE) {
+      const batch = writeBatch(db);
+      const chunk = writes.slice(i, i + CHUNK_SIZE);
+      for (const op of chunk) {
+        batch.set(op.ref, op.data, { merge: true });
+      }
+      await batch.commit();
+    }
+    return { ok: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      errorCode: classifyFirestoreErrorCode(msg),
+      errorMessage: msg,
+    };
+  }
 }
 
 export async function syncSchoolSubjectHierarchyToFirestore(
@@ -1617,6 +1727,7 @@ const HYDRATED_COLLECTIONS = [
   ['schools', 100],
   ['teachers', 150],
   ['students', 250],
+  ['enrollments', 300],
   ['parents', 120],
   ['applications', 100],
   ['classes', 500],
@@ -1867,10 +1978,18 @@ export async function saveAccountLifecycleToFirestore(
     await setDoc(ref, basePayload);
 
     if (user.uid === cleanId) {
+      const isRestoredActive = record.status === 'active';
       await updateDoc(doc(db, 'users', cleanId), {
         accountLifecycleStatus: record.status,
-        ...(record.deletionRequestedAt ? { deletionRequestedAt: record.deletionRequestedAt } : {}),
-        ...(record.deletionScheduledAt ? { deletionScheduledAt: record.deletionScheduledAt } : {}),
+        ...(isRestoredActive
+          ? {
+              deletionRequestedAt: deleteField(),
+              deletionScheduledAt: deleteField(),
+            }
+          : {
+              ...(record.deletionRequestedAt ? { deletionRequestedAt: record.deletionRequestedAt } : {}),
+              ...(record.deletionScheduledAt ? { deletionScheduledAt: record.deletionScheduledAt } : {}),
+            }),
         ...(record.deletionCancelledAt ? { deletionCancelledAt: record.deletionCancelledAt } : {}),
         sessionEpoch: Math.max(1, Math.round(record.sessionEpoch || 1)),
         updatedAt: serverTimestamp(),

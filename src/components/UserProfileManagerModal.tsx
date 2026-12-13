@@ -76,16 +76,9 @@ export const UserProfileManagerModal: React.FC<UserProfileManagerModalProps> = (
     [username, uniqueIdCode, currentProfile.entityId, admins, schools, teachers, parents, students, extraProfiles]
   );
 
-  if (!open) return null;
+  if (!open || currentRole !== 'central_admin') return null;
 
-  const roleTitle =
-    currentRole === 'central_admin'
-      ? 'Super Central Admin'
-      : currentRole === 'school_admin'
-        ? 'School Admin'
-        : currentRole === 'teacher'
-          ? 'Teacher'
-          : 'Parent';
+  const roleTitle = 'Super Central Admin';
 
   const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -102,6 +95,17 @@ export const UserProfileManagerModal: React.FC<UserProfileManagerModalProps> = (
 
   const handleSubmitUpdate = (e: React.FormEvent) => {
     e.preventDefault();
+    if (currentRole !== 'central_admin') {
+      setFeedback({
+        ok: false,
+        text: b(
+          'অননুমোদিত প্রবেশাধিকার: শুধু Super Admin এই তথ্য পরিবর্তন করতে পারবেন।',
+          'Access denied: Only Super Admin can update Account Profile & Unique ID.',
+          lang
+        ),
+      });
+      return;
+    }
     const res = applyUserProfileUpdate(
       currentProfile,
       {
@@ -137,6 +141,7 @@ export const UserProfileManagerModal: React.FC<UserProfileManagerModalProps> = (
   };
 
   const handleVerifyProfile = () => {
+    if (currentRole !== 'central_admin') return;
     const verified = verifyUserProfile({
       ...currentProfile,
       displayName,

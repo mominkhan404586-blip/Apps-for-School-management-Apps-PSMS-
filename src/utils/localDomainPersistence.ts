@@ -30,6 +30,7 @@ import type {
   SchoolSubjectRecord,
   StudentAttendanceHistoryEntry,
   StudentChangeRequest,
+  StudentEnrollmentRecord,
   StudentRecord,
   SubjectResultSubmission,
   SubjectYearLockConfig,
@@ -85,6 +86,7 @@ export interface PersistedDomainState {
   schools?: SchoolRecord[];
   teachers?: TeacherRecord[];
   students?: StudentRecord[];
+  studentEnrollments?: StudentEnrollmentRecord[];
   parents?: ParentAccountRecord[];
   adminAccounts?: AdminAccount[];
   notices?: NoticeItem[];

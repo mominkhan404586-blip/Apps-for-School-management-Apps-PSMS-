@@ -228,6 +228,19 @@ export function getActiveDivisions(db: BdLocationDatabase, lang: Language = 'bn'
   );
 }
 
+function matchesCanonicalRef(
+  candidate: string | null | undefined,
+  rawTarget: string,
+  canonTarget: string
+): boolean {
+  if (!candidate) return false;
+  return (
+    candidate === rawTarget ||
+    candidate === canonTarget ||
+    resolveCanonicalId(candidate) === canonTarget
+  );
+}
+
 export function getDistrictsByDivision(
   db: BdLocationDatabase,
   divisionId: string,
@@ -239,7 +252,8 @@ export function getDistrictsByDivision(
     db.districts.filter(
       (d) =>
         d.isActive &&
-        (d.parentId === divisionId || d.parentId === canonDivId || d.divisionId === canonDivId)
+        (matchesCanonicalRef(d.parentId, divisionId, canonDivId) ||
+          matchesCanonicalRef(d.divisionId, divisionId, canonDivId))
     ),
     lang
   );
@@ -262,7 +276,8 @@ export function getUpazilasByDistrict(
       (u) =>
         u.isActive &&
         u.locationType !== 'metro_thana' &&
-        (u.parentId === districtId || u.parentId === canonDistId || u.districtId === canonDistId)
+        (matchesCanonicalRef(u.parentId, districtId, canonDistId) ||
+          matchesCanonicalRef(u.districtId, districtId, canonDistId))
     ),
     lang
   );
@@ -280,7 +295,8 @@ export function getCityCorporationsByDistrict(
       (c) =>
         c.isActive &&
         c.locationType === 'city_corporation' &&
-        (c.parentId === districtId || c.parentId === canonDistId || c.districtId === canonDistId)
+        (matchesCanonicalRef(c.parentId, districtId, canonDistId) ||
+          matchesCanonicalRef(c.districtId, districtId, canonDistId))
     ),
     lang
   );
@@ -312,10 +328,13 @@ export function getPaurashavasByUpazilaOrDistrict(
     (db.cities || []).filter((c) => {
       if (!c.isActive || c.locationType !== 'paurashava') return false;
       if (canonUpzId) {
-        return c.parentId === upazilaId || c.parentId === canonUpzId || c.upazilaId === canonUpzId;
+        return (
+          matchesCanonicalRef(c.parentId, upazilaId, canonUpzId) ||
+          matchesCanonicalRef(c.upazilaId, upazilaId, canonUpzId)
+        );
       }
       if (canonDistId) {
-        return c.districtId === canonDistId;
+        return matchesCanonicalRef(c.districtId, districtId, canonDistId);
       }
       return false;
     }),
@@ -334,7 +353,8 @@ export function getUnionsByUpazila(
     db.unions.filter(
       (u) =>
         u.isActive &&
-        (u.parentId === upazilaId || u.parentId === canonUpzId || u.upazilaId === canonUpzId)
+        (matchesCanonicalRef(u.parentId, upazilaId, canonUpzId) ||
+          matchesCanonicalRef(u.upazilaId, upazilaId, canonUpzId))
     ),
     lang
   );
@@ -365,10 +385,9 @@ export function getVillagesByParent(
     db.villages.filter(
       (v) =>
         v.isActive &&
-        (v.parentId === parentId ||
-          v.parentId === canonParentId ||
-          v.unionId === canonParentId ||
-          v.wardId === canonParentId)
+        (matchesCanonicalRef(v.parentId, parentId, canonParentId) ||
+          matchesCanonicalRef(v.unionId, parentId, canonParentId) ||
+          matchesCanonicalRef(v.wardId, parentId, canonParentId))
     ),
     lang
   );

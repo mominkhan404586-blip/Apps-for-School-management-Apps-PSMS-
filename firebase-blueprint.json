@@ -1110,6 +1110,29 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["eventId", "userId", "eventType", "deviceName", "browser", "status", "timestamp", "createdAt"]
+    },
+    "StudentEnrollmentRecord": {
+      "title": "StudentEnrollmentRecord",
+      "description": "Linked admission and enrollment record tied atomically to a student and institution.",
+      "type": "object",
+      "properties": {
+        "enrollmentId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "schoolId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "academicYear": { "type": "string", "maxLength": 32 },
+        "className": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "section": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "roll": { "type": "integer" },
+        "status": { "type": "string", "enum": ["pending", "active", "withdrawn", "rejected"] },
+        "admittedByRole": { "type": "string", "enum": ["central_admin", "school_admin", "teacher"] },
+        "admittedByTeacherId": { "type": "string", "maxLength": 64 },
+        "admittedByName": { "type": "string", "maxLength": 120 },
+        "enrolledAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["enrollmentId", "studentId", "schoolId", "ownerUid", "academicYear", "className", "section", "roll", "status", "admittedByRole", "enrolledAt", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -1136,6 +1159,10 @@
     "/students/{studentId}": {
       "schema": { "$ref": "#/entities/StudentProfile" },
       "description": "School-scoped student records linked to school and guardian."
+    },
+    "/enrollments/{enrollmentId}": {
+      "schema": { "$ref": "#/entities/StudentEnrollmentRecord" },
+      "description": "Atomic enrollment ledger linking each admitted student to their active institution and class."
     },
     "/parents/{parentId}": {
       "schema": { "$ref": "#/entities/ParentAccountRecord" },

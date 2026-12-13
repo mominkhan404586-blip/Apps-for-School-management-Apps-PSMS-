@@ -14,7 +14,6 @@ import {
   MessageSquare,
   Printer,
   Send,
-  UserCog,
   UserPlus,
 } from 'lucide-react';
 import type {
@@ -127,6 +126,7 @@ interface GuardianViewsProps {
   onOpenUserProfileManager?: () => void;
   rtdbSyncTick?: number;
   settingsCenterElement?: React.ReactNode;
+  helpCenterElement?: React.ReactNode;
 }
 
 export const GuardianViews: React.FC<GuardianViewsProps> = ({
@@ -179,6 +179,7 @@ export const GuardianViews: React.FC<GuardianViewsProps> = ({
   onOpenUserProfileManager,
   rtdbSyncTick = 0,
   settingsCenterElement,
+  helpCenterElement,
 }) => {
   const [leaveReason, setLeaveReason] = useState('অসুস্থতা');
   const [leaveDates, setLeaveDates] = useState(() => new Date().toISOString().slice(0, 10));
@@ -284,6 +285,17 @@ export const GuardianViews: React.FC<GuardianViewsProps> = ({
     return <>{settingsCenterElement}</>;
   }
 
+  if (activeTab === 'support' && helpCenterElement) {
+    return (
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5">
+        <h1 className="text-lg font-extrabold text-slate-900 dark:text-white mb-4">
+          {b('সহায়তা, গাইড ও সাপোর্ট কেন্দ্র', 'Help, Guide & Support Center', lang)}
+        </h1>
+        {helpCenterElement}
+      </div>
+    );
+  }
+
   if (activeTab === 'notifications') {
     return (
       <NotificationCenterPanel
@@ -323,16 +335,6 @@ export const GuardianViews: React.FC<GuardianViewsProps> = ({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {onOpenUserProfileManager && (
-              <button
-                type="button"
-                onClick={onOpenUserProfileManager}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 cursor-pointer"
-              >
-                <UserCog className="w-3.5 h-3.5" />
-                {b('অ্যাকাউন্ট প্রোফাইল ও ইউনিক আইডি', 'Manage Parent Profile', lang)}
-              </button>
-            )}
             {onOpenPhotoEditor && (
               <button
                 type="button"
@@ -499,16 +501,6 @@ export const GuardianViews: React.FC<GuardianViewsProps> = ({
             )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {onOpenUserProfileManager && (
-              <button
-                type="button"
-                onClick={onOpenUserProfileManager}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white text-xs font-semibold cursor-pointer"
-              >
-                <UserCog className="w-4 h-4" />
-                {b('প্রোফাইল ও ইউনিক আইডি', 'Account Profile', lang)}
-              </button>
-            )}
             {onOpenPhotoEditor && (
               <button
                 type="button"
@@ -1100,16 +1092,6 @@ export const GuardianViews: React.FC<GuardianViewsProps> = ({
             {b('সন্তানের প্রোফাইল ও ডিজিটাল QR আইডি কার্ড', 'Child Profile & Printable Digital QR ID Card', lang)}
           </h1>
           <div className="flex flex-wrap items-center gap-2">
-            {onOpenUserProfileManager && (
-              <button
-                type="button"
-                onClick={onOpenUserProfileManager}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 cursor-pointer"
-              >
-                <UserCog className="w-3.5 h-3.5" />
-                {b('অ্যাকাউন্ট প্রোফাইল ও ইউনিক আইডি', 'Manage Parent Profile', lang)}
-              </button>
-            )}
             {onOpenPhotoEditor && (
               <button
                 type="button"

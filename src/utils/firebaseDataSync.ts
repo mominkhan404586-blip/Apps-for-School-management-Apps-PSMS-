@@ -24,6 +24,7 @@ import type {
   SchoolSetupConfig,
   SchoolSubjectRecord,
   StudentAttendanceHistoryEntry,
+  StudentEnrollmentRecord,
   StudentRecord,
   SubjectResultSubmission,
   SubstitutePermissionRecord,
@@ -2051,6 +2052,34 @@ export type SchoolConfigRecordKind =
   | 'promotion'
   | 'official_doc';
 
+export function buildFirestoreEnrollmentPayload(
+  enrollment: StudentEnrollmentRecord,
+  ownerUid: string
+) {
+  const enrollmentId = sanitizeFirestoreId(enrollment.id, 'ENR').slice(0, 64);
+  const studentId = sanitizeFirestoreId(enrollment.studentId, 'STU').slice(0, 64);
+  const schoolId = sanitizeFirestoreId(enrollment.schoolId, 'SCH').slice(0, 64);
+  return stripUndefinedDeep({
+    enrollmentId,
+    studentId,
+    schoolId,
+    ownerUid: sanitizeFirestoreId(ownerUid, 'uid'),
+    academicYear: clampBoundedText(enrollment.academicYear, 32, '2026'),
+    className: clampBoundedText(enrollment.className, 64, ''),
+    section: clampBoundedText(enrollment.section, 32, 'Section A'),
+    roll: Math.min(99999, Math.max(1, Math.trunc(Number(enrollment.roll) || 1))),
+    status: clampBoundedText(enrollment.status, 32, 'pending'),
+    admittedByRole: clampBoundedText(enrollment.admittedByRole, 32, 'school_admin'),
+    ...(enrollment.admittedByTeacherId
+      ? { admittedByTeacherId: clampBoundedText(enrollment.admittedByTeacherId, 64) }
+      : {}),
+    ...(enrollment.admittedByName
+      ? { admittedByName: clampBoundedText(enrollment.admittedByName, 120) }
+      : {}),
+    enrolledAt: clampBoundedText(enrollment.enrolledAt, 64, new Date().toISOString()),
+  });
+}
+
 export function buildFirestoreSchoolConfigPayload(
   recordKind: SchoolConfigRecordKind,
   configId: string,
@@ -2058,8 +2087,15 @@ export function buildFirestoreSchoolConfigPayload(
   ownerUid: string,
   payload: Record<string, unknown>
 ) {
+  const cleanBaseId = sanitizeFirestoreId(configId, 'CFG').slice(0, 88);
+  const scopedConfigId =
+    recordKind === 'school_setup' && !cleanBaseId.startsWith('setup__')
+      ? `setup__${cleanBaseId}`
+      : recordKind === 'teacher_permission' && !cleanBaseId.startsWith('perm__')
+        ? `perm__${cleanBaseId}`
+        : cleanBaseId;
   return stripUndefinedDeep({
-    configId: sanitizeFirestoreId(configId, 'CFG').slice(0, 96),
+    configId: scopedConfigId.slice(0, 96),
     recordKind,
     schoolId: sanitizeFirestoreId(schoolId || 'global', 'global').slice(0, 64),
     ownerUid: sanitizeFirestoreId(ownerUid, 'uid'),

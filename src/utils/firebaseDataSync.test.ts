@@ -5,6 +5,7 @@ import {
   buildFirestoreActivityLogPayload,
   buildFirestoreAttendancePayload,
   buildFirestoreClassPayload,
+  buildFirestoreEnrollmentPayload,
   buildFirestoreExamPayload,
   buildFirestoreInstitutionClassPayload,
   buildFirestoreInstitutionPayload,
@@ -12,6 +13,7 @@ import {
   buildFirestoreInstitutionYearPayload,
   buildFirestoreMediaAssetPayload,
   buildFirestoreResultPayload,
+  buildFirestoreSchoolConfigPayload,
   buildFirestoreSchoolPayload,
   buildFirestoreStudentPayload,
   buildFirestoreSubjectPayload,
@@ -445,3 +447,41 @@ test('Scalable /institutions hierarchy builders & class/subject payloads support
   assert.equal(flatSub.isOptional, true);
   assert.equal(flatSub.institutionType, 'HIGHER_SECONDARY');
 });
+
+test('school_configs namespaces school_setup and teacher_permission IDs and buildFirestoreEnrollmentPayload validates fields', () => {
+  const setupCfg = buildFirestoreSchoolConfigPayload('school_setup', 'SCH-1', 'SCH-1', 'uid-admin', {
+    schoolType: 'PRIMARY',
+  });
+  const permCfg = buildFirestoreSchoolConfigPayload('teacher_permission', 'SCH-1', 'SCH-1', 'uid-admin', {
+    teacherPermissions: {},
+  });
+  assert.equal(setupCfg.configId, 'setup__SCH-1');
+  assert.equal(permCfg.configId, 'perm__SCH-1');
+  assert.notEqual(setupCfg.configId, permCfg.configId);
+
+  const enr = buildFirestoreEnrollmentPayload(
+    {
+      id: 'ENR-stu-1',
+      studentId: 'stu-1',
+      schoolId: 'SCH-1',
+      academicYear: '2026',
+      className: 'Class 4',
+      section: 'ক (A)',
+      roll: 12,
+      status: 'active',
+      admittedByRole: 'school_admin',
+      admittedByName: 'Head Teacher',
+      enrolledAt: '2026-12-12',
+      updatedAt: '2026-12-12T00:00:00.000Z',
+    },
+    'uid-admin'
+  );
+  assert.equal(enr.enrollmentId, 'ENR-stu-1');
+  assert.equal(enr.studentId, 'stu-1');
+  assert.equal(enr.schoolId, 'SCH-1');
+  assert.equal(enr.className, 'Class 4');
+  assert.equal(enr.roll, 12);
+  assert.equal(enr.status, 'active');
+  assert.equal(enr.admittedByRole, 'school_admin');
+});
+

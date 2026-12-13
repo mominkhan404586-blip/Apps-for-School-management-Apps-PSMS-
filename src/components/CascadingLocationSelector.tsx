@@ -94,8 +94,11 @@ const SearchableLocationCombobox: React.FC<SearchableLocationComboboxProps> = ({
 
   const selectedOption = useMemo(
     () =>
-      options.find((opt) => opt.id === selectedId || opt.id === resolveCanonicalId(selectedId)) ||
-      null,
+      options.find(
+        (opt) =>
+          opt.id === selectedId ||
+          (selectedId && resolveCanonicalId(opt.id) === resolveCanonicalId(selectedId))
+      ) || null,
     [options, selectedId]
   );
 

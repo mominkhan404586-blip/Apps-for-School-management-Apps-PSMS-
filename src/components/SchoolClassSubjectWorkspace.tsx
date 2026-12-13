@@ -46,8 +46,8 @@ import {
   copySubjectsFromPreviousYear,
   createEmptySchoolSetupConfig,
   deleteClassFromSetup,
-  EXTENDED_DEFAULT_CLASS_LEVELS,
   getPresetClassesForInstitutionType,
+  getStrictClassOptionsForWorkspace,
   importSubjectsFromMasterFramework,
   isUpperSecondaryClass,
   isYearOrClassLocked,
@@ -61,9 +61,9 @@ import {
   saveClassGroupsAndSubjectsStep,
   saveClassSectionsStep,
   saveClassSubjectsStep,
-  saveSchoolTypePermanently,
   saveSelectedClassesStep,
   SCHOOL_SETUP_TYPE_OPTIONS,
+  switchInstitutionTypeAndPruneClasses,
   updateSchoolSubject,
 } from '../utils/centralSubjectAndStructureEngine';
 
@@ -113,8 +113,8 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
   const [workspaceTab, setWorkspaceTab] = useState<'setup' | 'subjects'>(initialMode);
   const setup = schoolSetup ?? createEmptySchoolSetupConfig(schoolId);
 
-  const [pendingType, setPendingType] = useState<SchoolSetupType>(
-    setup.schoolType ?? 'PRIMARY_SECONDARY'
+  const [pendingType, setPendingType] = useState<SchoolSetupType | null>(
+    setup.schoolType ?? null
   );
   const [selectedClassSet, setSelectedClassSet] = useState<string[]>(setup.selectedClasses);
   const [customClassInput, setCustomClassInput] = useState('');
@@ -122,27 +122,35 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
   const [renamingClass, setRenamingClass] = useState<string | null>(null);
   const [renameClassDraft, setRenameClassDraft] = useState('');
   const [activeClassTab, setActiveClassTab] = useState<string>(
-    setup.selectedClasses[0] || 'Class 1'
+    setup.selectedClasses[0] || ''
   );
   const [classNotice, setClassNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
-  // Sync draft state whenever hydrated setup updates from Firebase / backend
   useEffect(() => {
-    if (schoolSetup?.schoolType) {
-      setPendingType(schoolSetup.schoolType);
-    }
-    if (schoolSetup?.academicYear) {
-      setSetupAcademicYear(schoolSetup.academicYear);
-    }
-    if (schoolSetup?.selectedClasses) {
-      setSelectedClassSet(schoolSetup.selectedClasses);
-      setActiveClassTab((prev) =>
-        schoolSetup.selectedClasses.includes(prev)
-          ? prev
-          : schoolSetup.selectedClasses[0] || prev || 'Class 1'
-      );
-    }
-  }, [schoolSetup]);
+    setWorkspaceTab(initialMode);
+  }, [initialMode]);
+
+  // Reset all school-scoped draft state cleanly whenever active school or hydrated setup changes
+  useEffect(() => {
+    const hydratedType = schoolSetup?.schoolType ?? null;
+    const hydratedYear = schoolSetup?.academicYear || '2026';
+    const hydratedClasses = Array.isArray(schoolSetup?.selectedClasses)
+      ? schoolSetup.selectedClasses
+      : [];
+    setPendingType(hydratedType);
+    setSetupAcademicYear(hydratedYear);
+    setSelectedClassSet(hydratedClasses);
+    setActiveClassTab((prev) =>
+      hydratedClasses.includes(prev) ? prev : hydratedClasses[0] || ''
+    );
+    setCustomClassInput('');
+    setRenamingClass(null);
+    setRenameClassDraft('');
+    setClassNotice(null);
+    setRegistryBanner(null);
+    setEditingSubjectId(null);
+    setBulkTargetClasses([]);
+  }, [schoolId, schoolSetup]);
 
   const activeClassConfig = setup.classConfigs[activeClassTab];
   const [subDraftNameBn, setSubDraftNameBn] = useState('');
@@ -157,14 +165,16 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
   );
 
   useEffect(() => {
-    const existing = setup.classConfigs[activeClassTab];
+    const existing = activeClassTab ? setup.classConfigs[activeClassTab] : undefined;
     if (existing?.sections?.length) {
       setSectionDrafts(existing.sections);
-    } else {
+    } else if (activeClassTab) {
       setSectionDrafts([
         { id: `sec-${activeClassTab}-a`, divisionNameBn: 'বিভাগ ক', divisionNameEn: 'Section A', includedGroups: [] },
         { id: `sec-${activeClassTab}-b`, divisionNameBn: 'বিভাগ খ', divisionNameEn: 'Section B', includedGroups: [] },
       ]);
+    } else {
+      setSectionDrafts([]);
     }
   }, [activeClassTab, setup.classConfigs]);
 
@@ -172,7 +182,7 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
   const [academicYear, setAcademicYear] = useState('২০২৬');
   const [copySourceYear, setCopySourceYear] = useState('২০২৫');
   const [registryClassFilter, setRegistryClassFilter] = useState<string>(
-    setup.selectedClasses[0] || 'Class 4'
+    setup.selectedClasses[0] || ''
   );
   const [registryGroupFilter, setRegistryGroupFilter] = useState<ClassStreamGroup | ''>('');
   const [showArchivedSubjects, setShowArchivedSubjects] = useState(true);
@@ -206,11 +216,18 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
     isSchoolAdmin ||
     (role === 'teacher' && Boolean(teacherPermission?.allowAdd || teacherPermission?.allowEdit));
 
-  const effectiveInstitutionType = setup.schoolType ?? pendingType;
+  const effectiveInstitutionType = setup.schoolTypeLocked
+    ? setup.schoolType
+    : pendingType ?? setup.schoolType;
 
   const presetClassesForType = useMemo(
     () => getPresetClassesForInstitutionType(effectiveInstitutionType),
     [effectiveInstitutionType]
+  );
+
+  const visibleStep2ClassChoices = useMemo(
+    () => getStrictClassOptionsForWorkspace(effectiveInstitutionType, selectedClassSet),
+    [effectiveInstitutionType, selectedClassSet]
   );
 
   const allAvailableClassOptions = useMemo(() => {
@@ -231,12 +248,17 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
     schoolSubjects
       .filter((s) => s.schoolId === schoolId)
       .forEach((s) => pushUnique(s.className));
-    EXTENDED_DEFAULT_CLASS_LEVELS.forEach(pushUnique);
     return merged;
   }, [setup.selectedClasses, selectedClassSet, presetClassesForType, schoolSubjects, schoolId]);
 
   useEffect(() => {
-    if (allAvailableClassOptions.length > 0 && !allAvailableClassOptions.includes(registryClassFilter)) {
+    if (allAvailableClassOptions.length === 0) {
+      if (registryClassFilter !== '') {
+        setRegistryClassFilter('');
+      }
+      return;
+    }
+    if (!allAvailableClassOptions.includes(registryClassFilter)) {
       setRegistryClassFilter(setup.selectedClasses[0] || allAvailableClassOptions[0]);
     }
   }, [allAvailableClassOptions, registryClassFilter, setup.selectedClasses]);
@@ -310,28 +332,109 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
     );
   };
 
-  const handleSaveInstitutionType = (lockType = false) => {
-    const next = saveSchoolTypePermanently(
-      { ...setup, academicYear: setupAcademicYear },
-      pendingType,
-      lockType
+  const handleSelectPendingInstitutionType = (nextType: SchoolSetupType) => {
+    setPendingType(nextType);
+    const validForNext = new Set(
+      getPresetClassesForInstitutionType(nextType).map((c) => c.trim().toLowerCase())
     );
+    if (setup.schoolType === nextType) {
+      setSelectedClassSet(setup.selectedClasses);
+      setClassNotice(null);
+      return;
+    }
+    const filtered = selectedClassSet.filter((cls) =>
+      validForNext.has(cls.trim().toLowerCase())
+    );
+    const removedCount = selectedClassSet.length - filtered.length;
+    setSelectedClassSet(filtered);
+    if (removedCount > 0) {
+      setClassNotice({
+        ok: true,
+        text: b(
+          `ধরন পরিবর্তন হওয়ায় অসামঞ্জস্যপূর্ণ ${removedCount}টি পুরোনো শ্রেণি তালিকা থেকে সরানো হয়েছে। সংরক্ষণ করতে Save বাটনে ক্লিক করুন।`,
+          `Institution type changed: ${removedCount} incompatible class(es) pruned from draft. Click Save to persist.`,
+          lang
+        ),
+      });
+    } else {
+      setClassNotice(null);
+    }
+  };
+
+  const handleSaveInstitutionType = (lockType = false) => {
+    if (!effectiveInstitutionType) {
+      setClassNotice({
+        ok: false,
+        text: b(
+          'অনুগ্রহ করে প্রথমে প্রতিষ্ঠানের ধরন নির্বাচন করুন।',
+          'Please select an institution type before saving.',
+          lang
+        ),
+      });
+      return;
+    }
+    const { config: next, removedClasses } = switchInstitutionTypeAndPruneClasses(
+      { ...setup, academicYear: setupAcademicYear },
+      effectiveInstitutionType,
+      { lockType, academicYear: setupAcademicYear }
+    );
+    setSelectedClassSet(next.selectedClasses);
+    if (next.selectedClasses.length > 0) {
+      switchActiveClass(next.selectedClasses[0]);
+    } else {
+      setActiveClassTab('');
+    }
     onSaveSchoolSetup(next);
     setClassNotice({
       ok: true,
-      text: b(
-        'প্রতিষ্ঠানের ধরন ও শিক্ষাবর্ষ ডাটাবেজে সংরক্ষিত হয়েছে। এখন প্রয়োজনমতো শ্রেণি যোগ বা সম্পাদনা করুন।',
-        'Institution type and academic year saved to database. Add or edit unlimited classes below.',
-        lang
-      ),
+      text:
+        removedClasses.length > 0
+          ? b(
+              `প্রতিষ্ঠানের ধরন সংরক্ষিত হয়েছে ও ${removedClasses.length}টি অসামঞ্জস্যপূর্ণ শ্রেণি সরানো হয়েছে।`,
+              `Institution type saved and ${removedClasses.length} incompatible class(es) pruned.`,
+              lang
+            )
+          : b(
+              'প্রতিষ্ঠানের ধরন ও শিক্ষাবর্ষ ডাটাবেজে সংরক্ষিত হয়েছে। এখন প্রয়োজনমতো শ্রেণি যোগ বা সম্পাদনা করুন।',
+              'Institution type and academic year saved to database. Add or edit unlimited classes below.',
+              lang
+            ),
     });
   };
 
   const handleApplyPresetForType = () => {
-    const merged = Array.from(new Set([...selectedClassSet, ...presetClassesForType]));
+    if (!effectiveInstitutionType) {
+      setClassNotice({
+        ok: false,
+        text: b(
+          'অনুগ্রহ করে প্রথমে ধাপ ১ থেকে প্রতিষ্ঠানের ধরন নির্বাচন করুন।',
+          'Please select an institution type in Step 1 first.',
+          lang
+        ),
+      });
+      return;
+    }
+    const presets = getPresetClassesForInstitutionType(effectiveInstitutionType);
+    if (presets.length === 0) {
+      setClassNotice({
+        ok: false,
+        text: b(
+          'এই ধরনের জন্য কোনো ডিফল্ট প্রিসেট নেই; নিচ থেকে কাস্টম শ্রেণি যোগ করুন।',
+          'No preset classes mapped for this institution type; add custom classes below.',
+          lang
+        ),
+      });
+      return;
+    }
+    const { config: switched } = switchInstitutionTypeAndPruneClasses(
+      { ...setup, academicYear: setupAcademicYear },
+      effectiveInstitutionType,
+      { academicYear: setupAcademicYear }
+    );
+    const merged = Array.from(new Set([...switched.selectedClasses, ...presets]));
     setSelectedClassSet(merged);
     const res = saveSelectedClassesStep(
-      { ...setup, schoolType: pendingType, academicYear: setupAcademicYear },
+      switched,
       merged,
       { academicYear: setupAcademicYear }
     );
@@ -352,8 +455,24 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
   };
 
   const handleSaveClassSelection = () => {
+    if (!effectiveInstitutionType) {
+      setClassNotice({
+        ok: false,
+        text: b(
+          'শ্রেণি সংরক্ষণের আগে অনুগ্রহ করে ধাপ ১ থেকে প্রতিষ্ঠানের ধরন নির্বাচন করুন।',
+          'Please select an institution type in Step 1 before saving classes.',
+          lang
+        ),
+      });
+      return;
+    }
+    const { config: baseCfg } = switchInstitutionTypeAndPruneClasses(
+      { ...setup, academicYear: setupAcademicYear },
+      effectiveInstitutionType,
+      { academicYear: setupAcademicYear }
+    );
     const res = saveSelectedClassesStep(
-      { ...setup, schoolType: setup.schoolType ?? pendingType, academicYear: setupAcademicYear },
+      baseCfg,
       selectedClassSet,
       { academicYear: setupAcademicYear }
     );
@@ -365,6 +484,7 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
       return;
     }
     onSaveSchoolSetup(res.config);
+    setSelectedClassSet(res.config.selectedClasses);
     if (res.config.selectedClasses.length > 0 && !res.config.selectedClasses.includes(activeClassTab)) {
       switchActiveClass(res.config.selectedClasses[0]);
     }
@@ -380,8 +500,24 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
 
   const handleAddCustomClass = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+    if (!effectiveInstitutionType) {
+      setClassNotice({
+        ok: false,
+        text: b(
+          'কাস্টম শ্রেণি যোগ করার আগে ধাপ ১ থেকে প্রতিষ্ঠানের ধরন নির্বাচন করুন।',
+          'Please select an institution type in Step 1 before adding classes.',
+          lang
+        ),
+      });
+      return;
+    }
+    const { config: baseCfg } = switchInstitutionTypeAndPruneClasses(
+      { ...setup, academicYear: setupAcademicYear },
+      effectiveInstitutionType,
+      { academicYear: setupAcademicYear }
+    );
     const res = addCustomClassToSetup(
-      { ...setup, schoolType: setup.schoolType ?? pendingType, academicYear: setupAcademicYear },
+      baseCfg,
       customClassInput,
       { academicYear: setupAcademicYear }
     );
@@ -655,8 +791,9 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
                 <button
                   key={opt.id}
                   type="button"
+                  data-testid={`institution-type-btn-${opt.id}`}
                   disabled={setup.schoolTypeLocked}
-                  onClick={() => setPendingType(opt.id)}
+                  onClick={() => handleSelectPendingInstitutionType(opt.id)}
                   className={`px-3.5 py-2 rounded-xl border font-semibold cursor-pointer disabled:opacity-65 ${
                     (setup.schoolTypeLocked ? setup.schoolType : pendingType) === opt.id
                       ? 'border-emerald-600 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300'
@@ -727,27 +864,50 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
               </span>
             </div>
 
-            {/* Preset Quick-Checkboxes (Unlimited) */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-2">
-              {Array.from(new Set([...presetClassesForType, ...EXTENDED_DEFAULT_CLASS_LEVELS, ...selectedClassSet])).map((cls) => {
-                const checked = selectedClassSet.includes(cls);
-                return (
-                  <button
-                    key={cls}
-                    type="button"
-                    onClick={() => toggleClassInSetup(cls)}
-                    className={`px-3 py-2 rounded-xl border font-semibold text-left cursor-pointer truncate ${
-                      checked
-                        ? 'border-blue-600 bg-blue-50 dark:bg-blue-950/30 text-blue-800 dark:text-blue-300'
-                        : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
-                    }`}
-                    title={cls}
-                  >
-                    {checked ? '✓ ' : ''}{cls}
-                  </button>
-                );
-              })}
-            </div>
+            {/* Strict Institution-Type Preset Checkboxes + Selected Custom Classes */}
+            {visibleStep2ClassChoices.length === 0 ? (
+              <div
+                data-testid="empty-institution-type-classes-notice"
+                className="p-3.5 rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/20 text-amber-900 dark:text-amber-300"
+              >
+                {!effectiveInstitutionType
+                  ? b(
+                      'শ্রেণি তালিকা দেখার জন্য প্রথমে ধাপ ১ থেকে প্রতিষ্ঠানের ধরন নির্বাচন করুন।',
+                      'Please select an Institution Type in Step 1 first to view mapped classes.',
+                      lang
+                    )
+                  : b(
+                      'এই প্রতিষ্ঠানের ধরনের জন্য কোনো ডিফল্ট শ্রেণি পাওয়া যায়নি। নিচ থেকে কাস্টম শ্রেণি যোগ করুন।',
+                      'No preset classes found for this institution type. Use the custom class input below.',
+                      lang
+                    )}
+              </div>
+            ) : (
+              <div
+                data-testid="institution-type-preset-class-grid"
+                className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-2"
+              >
+                {visibleStep2ClassChoices.map((cls) => {
+                  const checked = selectedClassSet.includes(cls);
+                  return (
+                    <button
+                      key={cls}
+                      type="button"
+                      data-testid={`class-preset-toggle-${cls}`}
+                      onClick={() => toggleClassInSetup(cls)}
+                      className={`px-3 py-2 rounded-xl border font-semibold text-left cursor-pointer truncate ${
+                        checked
+                          ? 'border-blue-600 bg-blue-50 dark:bg-blue-950/30 text-blue-800 dark:text-blue-300'
+                          : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                      }`}
+                      title={cls}
+                    >
+                      {checked ? '✓ ' : ''}{cls}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
             {/* Custom Unlimited Class Input + Save Selected */}
             {isSchoolAdmin && (
@@ -1341,7 +1501,7 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
                         targetClasses: targetImportClasses,
                         actorName,
                         lockConfigs,
-                        institutionType: effectiveInstitutionType,
+                        institutionType: effectiveInstitutionType ?? undefined,
                       });
                       onChangeSchoolSubjects(res.nextSubjects);
                       setShowImportPreview(false);
@@ -1395,7 +1555,7 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
                     academicYear,
                     className: registryClassFilter,
                     groupName: registryGroupFilter || undefined,
-                    institutionType: effectiveInstitutionType,
+                    institutionType: effectiveInstitutionType ?? undefined,
                     category: newSubCategory || undefined,
                     code: newSubCode,
                     nameBn: newSubBn,

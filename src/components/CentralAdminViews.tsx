@@ -384,6 +384,7 @@ interface CentralAdminViewsProps {
   onEditTeacherPhoto?: (teacher: TeacherRecord) => void;
   onEditSchoolCover?: (school: SchoolRecord) => void;
   settingsCenterElement?: React.ReactNode;
+  helpCenterElement?: React.ReactNode;
   onRtdbUserUpdated?: (record: import('../utils/realtimeDatabaseSync').RealtimeUserAccountRecord) => void;
   // Centralized Master Framework, Per-School Operations, Structure & Promotion
   masterFramework?: MasterSubjectFrameworkItem[];
@@ -543,6 +544,7 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
   onEditTeacherPhoto,
   onEditSchoolCover,
   settingsCenterElement,
+  helpCenterElement,
   onRtdbUserUpdated,
   masterFramework = INITIAL_GOVERNMENT_SUBJECT_FRAMEWORK,
   onChangeMasterFramework,
@@ -3218,6 +3220,17 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
     return <>{settingsCenterElement}</>;
   }
 
+  if (activeTab === 'support' && helpCenterElement) {
+    return (
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5">
+        <h1 className="text-lg font-extrabold text-slate-900 dark:text-white mb-4">
+          {b('সহায়তা, টিউটোরিয়াল ও সাপোর্ট কেন্দ্র', 'Help, Tutorial & Support Center', lang)}
+        </h1>
+        {helpCenterElement}
+      </div>
+    );
+  }
+
   // Security & Admin Management (Single Main Owner Security + Sub-Admins + Manual Provisioning + Contact Admin Inbox)
   if (activeTab === 'security') {
     const activeAdmin =
@@ -4867,6 +4880,7 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
               </select>
             </div>
             <SchoolClassSubjectWorkspace
+              key={selectedOversightSchool.id}
               lang={lang}
               role="central_admin"
               schoolId={selectedOversightSchool.id}

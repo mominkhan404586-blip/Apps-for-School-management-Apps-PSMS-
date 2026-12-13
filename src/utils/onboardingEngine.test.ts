@@ -108,3 +108,27 @@ test('sanitizeOnboardingProgress clamps out-of-range steps safely', () => {
   assert.equal(sanitized.currentTutorialStep, getRoleTutorialSteps('teacher').length - 1);
   assert.equal(sanitized.userId, 'uid-3');
 });
+
+import {
+  getContextualHelpGuide,
+  getHelpFaqsForRole,
+  getManualChaptersForRole,
+} from './onboardingEngine';
+
+test('contextual help, FAQs, and user manual respect user roles cleanly', () => {
+  const secGuide = getContextualHelpGuide('account_security');
+  assert.ok(secGuide);
+  assert.ok(secGuide.rulesEn.length >= 2);
+  assert.equal(getContextualHelpGuide('non_existent_topic'), null);
+
+  const guardianFaqs = getHelpFaqsForRole('guardian');
+  const adminFaqs = getHelpFaqsForRole('central_admin');
+  assert.ok(guardianFaqs.length >= 3);
+  assert.ok(adminFaqs.length >= 3);
+
+  const teacherManual = getManualChaptersForRole('teacher');
+  const schoolAdminManual = getManualChaptersForRole('school_admin');
+  assert.ok(teacherManual.length >= 2);
+  assert.ok(schoolAdminManual.length >= 2);
+});
+

@@ -4,6 +4,8 @@ import type {
   ApprovalStatus,
   Role,
   SchoolRecord,
+  SchoolSetupConfig,
+  StudentEnrollmentRecord,
   StudentRecord,
   TeacherRecord,
   TeacherSchoolAssignment,
@@ -755,22 +757,126 @@ export interface Student6PartAdmissionPayload {
   autoActivate?: boolean;
 }
 
+export function resolveSchoolActiveAdmissionStructure(
+  school: SchoolRecord | undefined | null,
+  schoolSetup?: SchoolSetupConfig | null
+): {
+  classes: string[];
+  sectionsByClass: Record<string, string[]>;
+  hasExplicitSetup: boolean;
+} {
+  if (!school) {
+    return { classes: [], sectionsByClass: {}, hasExplicitSetup: false };
+  }
+  const setupMatchesSchool =
+    Boolean(schoolSetup) &&
+    schoolSetup!.schoolId === school.id &&
+    (Boolean(schoolSetup!.schoolType) ||
+      (schoolSetup!.selectedClasses?.length ?? 0) > 0 ||
+      (schoolSetup!.archivedClasses?.length ?? 0) > 0 ||
+      Object.keys(schoolSetup!.classConfigs ?? {}).length > 0);
+
+  const rawClasses = setupMatchesSchool
+    ? schoolSetup!.selectedClasses ?? []
+    : school.approvedClasses ?? [];
+
+  const classes: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of rawClasses) {
+    const clean = String(raw || '').trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      classes.push(clean);
+    }
+  }
+
+  const sectionsByClass: Record<string, string[]> = {};
+  for (const cls of classes) {
+    const cfg = setupMatchesSchool ? schoolSetup?.classConfigs?.[cls] : undefined;
+    const rawSections = cfg?.sections ?? [];
+    const mapped = rawSections
+      .map((sec) => {
+        const bn = String(sec.divisionNameBn || '').trim();
+        const en = String(sec.divisionNameEn || '').trim();
+        if (bn && en && bn !== en) return `${bn} (${en})`;
+        return en || bn;
+      })
+      .filter((s) => s.length > 0);
+    sectionsByClass[cls] = Array.from(new Set(mapped));
+  }
+
+  return { classes, sectionsByClass, hasExplicitSetup: setupMatchesSchool };
+}
+
+export function buildStudentEnrollmentRecord(
+  student: StudentRecord,
+  admittedByRole: Role = 'school_admin',
+  admittedByTeacherId?: string
+): StudentEnrollmentRecord {
+  const nowIso = new Date().toISOString();
+  const status: StudentEnrollmentRecord['status'] =
+    student.status === 'active'
+      ? 'active'
+      : student.status === 'rejected'
+        ? 'rejected'
+        : student.status === 'withdrawn' || student.status === 'deactivated' || student.status === 'archived'
+          ? 'withdrawn'
+          : 'pending';
+  return {
+    id: `ENR-${student.id}`,
+    studentId: student.id,
+    schoolId: student.schoolId,
+    academicYear: student.academicYear || '2026',
+    className: student.className,
+    section: student.section || 'Section A',
+    roll: student.roll,
+    status,
+    admittedByRole,
+    ...(admittedByTeacherId ? { admittedByTeacherId } : {}),
+    ...(student.admittedByTeacherName ? { admittedByName: student.admittedByTeacherName } : {}),
+    enrolledAt: student.admissionDate || nowIso.slice(0, 10),
+    updatedAt: nowIso,
+  };
+}
+
 export function admitStudent6Part(
   existingStudents: StudentRecord[],
   school: SchoolRecord,
-  payload: Student6PartAdmissionPayload
+  payload: Student6PartAdmissionPayload,
+  schoolSetup?: SchoolSetupConfig | null
 ): {
   ok: boolean;
   student?: StudentRecord;
+  enrollment?: StudentEnrollmentRecord;
   credentials?: ReturnType<typeof generateAutoStudentCredentials>;
   errorBn?: string;
   errorEn?: string;
 } {
-  if (!school.approvedClasses.includes(payload.className)) {
+  if (payload.schoolId && payload.schoolId !== school.id) {
+    return {
+      ok: false,
+      errorBn: 'নির্বাচিত বিদ্যালয়ের সাথে শিক্ষার্থীর বিদ্যালয় মিলছে না।',
+      errorEn: 'Cross-school admission mismatch denied.',
+    };
+  }
+  const { classes: activeClasses, sectionsByClass } = resolveSchoolActiveAdmissionStructure(
+    school,
+    schoolSetup
+  );
+  if (activeClasses.length === 0) {
+    return {
+      ok: false,
+      errorBn: `${school.nameBn}-এ কোনো সক্রিয় শ্রেণি কনফিগার করা নেই। আগে Institution Setup থেকে শ্রেণি যুক্ত করুন।`,
+      errorEn: `No active classes configured for ${school.nameEn}. Please configure classes in Institution Setup first.`,
+    };
+  }
+  if (!activeClasses.includes(payload.className)) {
     return {
       ok: false,
       errorBn: `${school.nameBn}-এর অনুমোদিত শ্রেণির মধ্যে "${payload.className}" নেই।`,
-      errorEn: `"${payload.className}" is not in ${school.nameEn}'s approved classes.`,
+      errorEn: `"${payload.className}" is not in ${school.nameEn}'s configured active classes.`,
     };
   }
   if (!payload.nameBn.trim() || !payload.fatherName.trim() || !payload.guardianMobile.trim()) {
@@ -780,10 +886,23 @@ export function admitStudent6Part(
       errorEn: 'Student name, father name, and guardian mobile are required.',
     };
   }
+  const configuredSections = sectionsByClass[payload.className] ?? [];
+  const resolvedSection =
+    (payload.section || '').trim() || configuredSections[0] || 'ক (A)';
+  if (
+    configuredSections.length > 0 &&
+    !configuredSections.includes(resolvedSection)
+  ) {
+    return {
+      ok: false,
+      errorBn: `"${payload.className}" শ্রেণির নির্ধারিত শাখার মধ্যে "${resolvedSection}" নেই।`,
+      errorEn: `Section "${resolvedSection}" is not configured for class "${payload.className}".`,
+    };
+  }
   const dup = checkDuplicateStudent(existingStudents, {
     schoolId: school.id,
     className: payload.className,
-    section: payload.section,
+    section: resolvedSection,
     roll: payload.roll,
     birthRegNo: payload.birthRegNo,
   });
@@ -822,7 +941,7 @@ export function admitStudent6Part(
     previousSchoolInfo: payload.previousSchoolInfo,
     bloodGroup: payload.bloodGroup,
     className: payload.className,
-    section: payload.section,
+    section: resolvedSection,
     roll: payload.roll,
     academicYear: payload.academicYear,
     admissionDate: payload.admissionDate,
@@ -839,7 +958,7 @@ export function admitStudent6Part(
     admittedByTeacherId: payload.admittedByTeacherId,
     admittedByTeacherName: payload.admittedByTeacherName,
     admissionHistory: [
-      `${payload.admissionDate}: ${payload.admittedByTeacherName ?? 'School Admin'} কর্তৃক ${payload.className} (${payload.section}, Roll #${payload.roll}) এ ভর্তি। ID: ${credentials.permanentId}`,
+      `${payload.admissionDate}: ${payload.admittedByTeacherName ?? 'School Admin'} কর্তৃক ${payload.className} (${resolvedSection}, Roll #${payload.roll}) এ ভর্তি। ID: ${credentials.permanentId}`,
     ],
     documents: payload.documents.map((docName, idx) => ({
       id: `sdoc-${Date.now()}-${idx}`,
@@ -863,5 +982,16 @@ export function admitStudent6Part(
     ],
   };
 
-  return { ok: true, student, credentials };
+  const admittedByRole: StudentEnrollmentRecord['admittedByRole'] = payload.admittedByTeacherId
+    ? 'teacher'
+    : payload.autoActivate
+      ? 'school_admin'
+      : 'central_admin';
+  const enrollment = buildStudentEnrollmentRecord(
+    student,
+    admittedByRole,
+    payload.admittedByTeacherId
+  );
+
+  return { ok: true, student, enrollment, credentials };
 }

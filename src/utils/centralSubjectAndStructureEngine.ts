@@ -8,9 +8,11 @@ import type {
   MasterRoutineRecord,
   MasterSubjectFrameworkItem,
   RoutineSlot,
+  SchoolRecord,
   SchoolSetupConfig,
   SchoolSetupType,
   SchoolSubjectRecord,
+  SchoolTypeCode,
   SubjectYearLockConfig,
   TeacherSubjectAssignment,
 } from '../types';
@@ -47,6 +49,22 @@ export const EXTENDED_DEFAULT_CLASS_LEVELS = [
   'Class 12',
 ] as const;
 
+export const KNOWN_SCHOOL_SETUP_TYPES: readonly SchoolSetupType[] = [
+  'PRIMARY',
+  'SECONDARY',
+  'PRIMARY_SECONDARY',
+  'HIGHER_SECONDARY',
+  'KINDERGARTEN',
+  'MADRASA',
+] as const;
+
+export function isKnownInstitutionType(value: unknown): value is SchoolSetupType {
+  return (
+    typeof value === 'string' &&
+    KNOWN_SCHOOL_SETUP_TYPES.includes(value as SchoolSetupType)
+  );
+}
+
 let uniqueStructureCounter = 0;
 
 export function nextUniqueStructureId(prefix = 'id'): string {
@@ -81,7 +99,7 @@ export const SCHOOL_SETUP_TYPE_OPTIONS: {
 ];
 
 export function getPresetClassesForInstitutionType(
-  schoolType: SchoolSetupType | null | undefined
+  schoolType: SchoolSetupType | string | null | undefined
 ): string[] {
   switch (schoolType) {
     case 'PRIMARY':
@@ -110,7 +128,7 @@ export function getPresetClassesForInstitutionType(
         'আলিম ১২শ',
       ];
     default:
-      return [...SETUP_CLASS_RANGE_1_TO_10];
+      return [];
   }
 }
 
@@ -315,6 +333,127 @@ export function saveSchoolTypePermanently(
   };
 }
 
+export function switchInstitutionTypeAndPruneClasses(
+  config: SchoolSetupConfig,
+  nextType: SchoolSetupType | null,
+  options?: { lockType?: boolean; academicYear?: string; autoLoadPresets?: boolean }
+): { config: SchoolSetupConfig; removedClasses: string[] } {
+  const validNext = nextType && isKnownInstitutionType(nextType) ? nextType : null;
+  const presets = validNext ? getPresetClassesForInstitutionType(validNext) : [];
+  const validPresetSet = new Set(presets.map((c) => c.trim().toLowerCase()));
+  const academicYear = options?.academicYear ?? config.academicYear;
+
+  const isSameType = config.schoolType === validNext && validNext !== null;
+  const removedClasses: string[] = [];
+  let keptClasses: string[] = [];
+  let nextArchived: string[] = [];
+
+  if (!validNext) {
+    removedClasses.push(...config.selectedClasses);
+    keptClasses = [];
+    nextArchived = [];
+  } else if (isSameType) {
+    keptClasses = [...config.selectedClasses];
+    nextArchived = [...(config.archivedClasses ?? [])];
+  } else {
+    for (const cls of config.selectedClasses) {
+      if (validPresetSet.has(cls.trim().toLowerCase())) {
+        keptClasses.push(cls);
+      } else {
+        removedClasses.push(cls);
+      }
+    }
+    nextArchived = (config.archivedClasses ?? []).filter((c) =>
+      validPresetSet.has(c.trim().toLowerCase())
+    );
+  }
+
+  if (options?.autoLoadPresets && validNext && keptClasses.length === 0) {
+    keptClasses = [...presets];
+  }
+
+  const nextClassConfigs: Record<string, ClassStructureConfig> = {};
+  keptClasses.forEach((cls, idx) => {
+    const existing = config.classConfigs[cls];
+    nextClassConfigs[cls] = buildDefaultClassConfig(
+      cls,
+      idx + 1,
+      academicYear,
+      existing ? { ...existing, orderIndex: idx + 1 } : undefined
+    );
+  });
+  nextArchived.forEach((cls, idx) => {
+    const existing = config.classConfigs[cls];
+    if (existing) {
+      nextClassConfigs[cls] = {
+        ...existing,
+        orderIndex: keptClasses.length + idx + 1,
+        status: 'archived',
+      };
+    }
+  });
+
+  return {
+    removedClasses,
+    config: {
+      ...config,
+      ...(academicYear ? { academicYear } : {}),
+      schoolType: validNext,
+      schoolTypeLocked: options?.lockType ?? config.schoolTypeLocked,
+      selectedClasses: keptClasses,
+      archivedClasses: nextArchived,
+      classConfigs: nextClassConfigs,
+      updatedAt: new Date().toISOString(),
+    },
+  };
+}
+
+export function getStrictClassOptionsForWorkspace(
+  schoolType: SchoolSetupType | string | null | undefined,
+  selectedClasses: string[]
+): string[] {
+  const presets = getPresetClassesForInstitutionType(schoolType);
+  const merged: string[] = [];
+  const seen = new Set<string>();
+  const pushUnique = (name: string) => {
+    const clean = String(name || '').trim();
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      merged.push(clean);
+    }
+  };
+  presets.forEach(pushUnique);
+  selectedClasses.forEach(pushUnique);
+  return merged;
+}
+
+export function syncSchoolRecordFromSetup(
+  school: SchoolRecord,
+  setup: SchoolSetupConfig
+): SchoolRecord {
+  if (!school || !setup || school.id !== setup.schoolId) {
+    return school;
+  }
+  const orderedClasses = [...(setup.selectedClasses ?? [])];
+  const nextSchoolType: SchoolTypeCode = (setup.schoolType ?? school.schoolType) as SchoolTypeCode;
+  const nextClassRange =
+    orderedClasses.length === 0
+      ? ''
+      : orderedClasses.length === 1
+        ? orderedClasses[0]
+        : `${orderedClasses[0]} – ${orderedClasses[orderedClasses.length - 1]}`;
+
+  return {
+    ...school,
+    schoolType: nextSchoolType,
+    approvedClasses: orderedClasses,
+    classRange: nextClassRange,
+    academicYear: setup.academicYear || school.academicYear,
+  };
+}
+
 function buildDefaultClassConfig(
   className: string,
   orderIndex: number,
@@ -325,8 +464,8 @@ function buildDefaultClassConfig(
     return {
       ...existing,
       className,
-      orderIndex: existing.orderIndex ?? orderIndex,
-      academicYear: existing.academicYear ?? academicYear,
+      orderIndex,
+      academicYear: academicYear ?? existing.academicYear,
       status: existing.status ?? 'active',
     };
   }
@@ -376,19 +515,29 @@ export function saveSelectedClassesStep(
     };
   }
 
-  const nextClassConfigs: Record<string, ClassStructureConfig> = { ...config.classConfigs };
+  const nextArchived = (config.archivedClasses ?? []).filter(
+    (c) => !unique.some((u) => u.toLowerCase() === c.toLowerCase())
+  );
+
+  const nextClassConfigs: Record<string, ClassStructureConfig> = {};
   unique.forEach((cls, idx) => {
     nextClassConfigs[cls] = buildDefaultClassConfig(
       cls,
       idx + 1,
       options?.academicYear ?? config.academicYear,
-      nextClassConfigs[cls]
+      config.classConfigs[cls]
     );
   });
-
-  const nextArchived = (config.archivedClasses ?? []).filter(
-    (c) => !unique.some((u) => u.toLowerCase() === c.toLowerCase())
-  );
+  nextArchived.forEach((cls, idx) => {
+    const existing = config.classConfigs[cls];
+    if (existing) {
+      nextClassConfigs[cls] = {
+        ...existing,
+        orderIndex: unique.length + idx + 1,
+        status: 'archived',
+      };
+    }
+  });
 
   return {
     ok: true,

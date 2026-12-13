@@ -42,6 +42,7 @@ import type {
   SchoolSubjectRecord,
   StudentAttendanceHistoryEntry,
   StudentChangeRequest,
+  StudentEnrollmentRecord,
   StudentRecord,
   SubjectResultSubmission,
   SubjectYearLockConfig,
@@ -101,7 +102,18 @@ import {
   maskEmailAddress,
   reconcileApprovedPortalEntity,
 } from './src/utils/firebaseDataSync';
-import { evaluateParentAccountAccess } from './src/utils/parentLifecycle';
+import {
+  evaluateParentAccountAccess,
+} from './src/utils/parentLifecycle';
+import {
+  buildStudentEnrollmentRecord,
+  checkDuplicateStudent,
+  resolveSchoolActiveAdmissionStructure,
+} from './src/utils/adminAndTeacherIdentityEngine';
+import {
+  isKnownInstitutionType,
+  syncSchoolRecordFromSetup,
+} from './src/utils/centralSubjectAndStructureEngine';
 import {
   canLoginWithLifecycleStatus,
   computeGraceDeletionDates,
@@ -137,6 +149,7 @@ interface SharedDatabaseSchema {
   schools: SchoolRecord[];
   teachers: TeacherRecord[];
   students: StudentRecord[];
+  studentEnrollments: StudentEnrollmentRecord[];
   parents: ParentAccountRecord[];
   adminAccounts: AdminAccount[];
   requests: ApprovalRequest[];
@@ -233,6 +246,7 @@ function createEmptySharedDb(): SharedDatabaseSchema {
     schools: [],
     teachers: [],
     students: [],
+    studentEnrollments: [],
     parents: [],
     adminAccounts: [
       {
@@ -354,6 +368,7 @@ function ensureDbFile(): SharedDatabaseSchema {
       schools: arrOrEmpty(parsed.schools),
       teachers: arrOrEmpty(parsed.teachers),
       students: arrOrEmpty(parsed.students),
+      studentEnrollments: arrOrEmpty(parsed.studentEnrollments),
       parents: arrOrEmpty(parsed.parents),
       adminAccounts:
         Array.isArray(parsed.adminAccounts) && parsed.adminAccounts.length > 0
@@ -427,6 +442,21 @@ function saveDbFile(db: SharedDatabaseSchema): void {
 function sanitizeSchoolForOutput(s: SchoolRecord): SchoolRecord {
   const { loginPassword: _lp, ...rest } = s;
   return rest as SchoolRecord;
+}
+
+function recalculateServerSchoolStudentCount(dbRef: SharedDatabaseSchema, schoolId?: string): void {
+  const cleanId = String(schoolId || '').trim();
+  if (!cleanId) return;
+  const idx = dbRef.schools.findIndex((s) => s.id === cleanId);
+  if (idx === -1) return;
+  const count = dbRef.students.filter((st) => {
+    const statusStr = String(st.status || '');
+    return (
+      st.schoolId === cleanId &&
+      (statusStr === 'active' || statusStr === 'approved' || statusStr === 'verified')
+    );
+  }).length;
+  dbRef.schools[idx] = { ...dbRef.schools[idx], studentCount: count };
 }
 
 function sanitizeParentForOutput(p: ParentAccountRecord): ParentAccountRecord {
@@ -1898,6 +1928,7 @@ async function startServer() {
           schools: safeSchools,
           teachers: db.teachers,
           students: db.students,
+          studentEnrollments: db.studentEnrollments,
           parents: db.parents.map(sanitizeParentForOutput),
           adminAccounts: db.adminAccounts,
           requests: db.requests,
@@ -1981,6 +2012,7 @@ async function startServer() {
           schools: safeSchools,
           teachers: db.teachers.filter((t) => inSchool(t.schoolId)),
           students: db.students.filter((s) => inSchool(s.schoolId)),
+          studentEnrollments: db.studentEnrollments.filter((e) => inSchool(e.schoolId)),
           parents: db.parents
             .filter(
               (p) =>
@@ -2089,6 +2121,7 @@ async function startServer() {
             photoUrl: t.photoUrl,
           })),
         students: myStudents,
+        studentEnrollments: db.studentEnrollments.filter((e) => linkedIds.has(e.studentId)),
         parents: selfParent ? [sanitizeParentForOutput(selfParent)] : [],
         academicYears: db.academicYears,
         calendarEvents: db.calendarEvents,
@@ -2129,6 +2162,7 @@ async function startServer() {
     'schools',
     'teachers',
     'students',
+    'studentEnrollments',
     'parents',
     'adminAccounts',
     'requests',
@@ -2174,6 +2208,7 @@ async function startServer() {
     'schools',
     'teachers',
     'students',
+    'studentEnrollments',
     'parents',
     'requests',
     'teacherRequests',
@@ -2218,6 +2253,7 @@ async function startServer() {
   const TEACHER_MUTABLE = new Set<string>([
     'teachers',
     'students',
+    'studentEnrollments',
     'requests',
     'teacherRequests',
     'studentRequests',
@@ -2395,10 +2431,46 @@ async function startServer() {
         res.status(400).json({ ok: false, error: 'mapKey and item required for config map update.' });
         return;
       }
+      if (!caller.isCentralAdmin && caller.schoolId && caller.schoolId !== key) {
+        res.status(403).json({ ok: false, error: 'Cross-school configuration update denied.' });
+        return;
+      }
+      const itemSchoolId = String(body.item.schoolId || key).trim();
+      if (itemSchoolId !== key) {
+        res.status(400).json({
+          ok: false,
+          error: `School configuration mismatch: payload schoolId "${itemSchoolId}" does not match target "${key}".`,
+        });
+        return;
+      }
       if (collection === 'schoolSetupConfigs') {
-        db.schoolSetupConfigs[key] = body.item as unknown as SchoolSetupConfig;
+        const rawSetup = body.item as unknown as SchoolSetupConfig;
+        if (rawSetup.schoolType && !isKnownInstitutionType(rawSetup.schoolType)) {
+          res.status(400).json({
+            ok: false,
+            error: `Unsupported institution type "${rawSetup.schoolType}".`,
+          });
+          return;
+        }
+        const normalizedClasses = Array.isArray(rawSetup.selectedClasses)
+          ? Array.from(new Set(rawSetup.selectedClasses.map((c) => String(c || '').trim()).filter(Boolean)))
+          : [];
+        const cleanSetup: SchoolSetupConfig = {
+          ...rawSetup,
+          schoolId: key,
+          selectedClasses: normalizedClasses,
+          updatedAt: rawSetup.updatedAt || new Date().toISOString(),
+        };
+        db.schoolSetupConfigs[key] = cleanSetup;
+        const schIdx = db.schools.findIndex((s) => s.id === key);
+        if (schIdx !== -1) {
+          db.schools[schIdx] = syncSchoolRecordFromSetup(db.schools[schIdx], cleanSetup);
+        }
       } else {
-        db.teacherSubjectPermissions[key] = body.item as unknown as TeacherSubjectPermissionConfig;
+        db.teacherSubjectPermissions[key] = {
+          ...(body.item as unknown as TeacherSubjectPermissionConfig),
+          schoolId: key,
+        };
       }
       saveDbFile(db);
       res.json({ ok: true, collection, action, lastSyncedAt: db.lastSyncedAt });
@@ -2419,11 +2491,25 @@ async function startServer() {
         res.status(400).json({ ok: false, error: 'Target id is required for delete.' });
         return;
       }
+      const deletedTarget = currentList.find((entry) => entry.id === targetId);
+      if (
+        !caller.isCentralAdmin &&
+        caller.schoolId &&
+        deletedTarget?.schoolId &&
+        deletedTarget.schoolId !== caller.schoolId
+      ) {
+        res.status(403).json({ ok: false, error: 'Cross-school delete denied.' });
+        return;
+      }
       (db[key] as unknown as Array<{ id: string }>) = currentList.filter(
         (entry) => entry.id !== targetId
       );
-      if (collection === 'students' && !db.deletedStudentIds.includes(targetId)) {
-        db.deletedStudentIds = [...db.deletedStudentIds, targetId];
+      if (collection === 'students') {
+        if (!db.deletedStudentIds.includes(targetId)) {
+          db.deletedStudentIds = [...db.deletedStudentIds, targetId];
+        }
+        db.studentEnrollments = db.studentEnrollments.filter((e) => e.studentId !== targetId);
+        recalculateServerSchoolStudentCount(db, deletedTarget?.schoolId || body.schoolId);
       }
       if (collection === 'teachers' && !db.deletedTeacherIds.includes(targetId)) {
         db.deletedTeacherIds = [...db.deletedTeacherIds, targetId];
@@ -2440,6 +2526,10 @@ async function startServer() {
         res.status(400).json({ ok: false, error: 'schoolId required for replace_school_scope.' });
         return;
       }
+      if (!caller.isCentralAdmin && caller.schoolId && scopeSchoolId !== caller.schoolId) {
+        res.status(403).json({ ok: false, error: 'Cross-school scope replacement denied.' });
+        return;
+      }
       const preservedOtherSchools = currentList.filter(
         (entry) => entry.schoolId && entry.schoolId !== scopeSchoolId
       );
@@ -2447,6 +2537,9 @@ async function startServer() {
         ...preservedOtherSchools,
         ...incomingItems.map((it) => sanitizeMutationItem(it)),
       ];
+      if (collection === 'students') {
+        recalculateServerSchoolStudentCount(db, scopeSchoolId);
+      }
       saveDbFile(db);
       res.json({
         ok: true,
@@ -2472,7 +2565,18 @@ async function startServer() {
       return;
     }
 
+    if (collection === 'students' && caller.role === 'teacher') {
+      const teacherRec = caller.teacherId
+        ? db.teachers.find((t) => t.id === caller.teacherId)
+        : undefined;
+      if (teacherRec && teacherRec.status !== 'active') {
+        res.status(403).json({ ok: false, error: 'Inactive teacher cannot admit or modify students.' });
+        return;
+      }
+    }
+
     let updated = currentList as Array<{ id: string }>;
+    const affectedSchoolIds = new Set<string>();
     for (const rawItem of itemsToUpsert) {
       const sanitized = sanitizeMutationItem(rawItem) as {
         id: string;
@@ -2480,14 +2584,115 @@ async function startServer() {
         status?: string;
         loginPassword?: string;
         password?: string;
+        uniqueIdCode?: string;
+        username?: string;
+        adminUsername?: string;
+        permanentId?: string;
+        className?: string;
+        section?: string;
+        roll?: number;
+        birthRegNo?: string;
       };
       if (!sanitized.id || typeof sanitized.id !== 'string') continue;
+
+      if (
+        !caller.isCentralAdmin &&
+        caller.schoolId &&
+        sanitized.schoolId &&
+        sanitized.schoolId !== 'global' &&
+        sanitized.schoolId !== caller.schoolId
+      ) {
+        res.status(403).json({ ok: false, error: 'Cross-school record write denied.' });
+        return;
+      }
+
+      if (!caller.isCentralAdmin) {
+        const existingRec = updated.find((entry) => entry.id === sanitized.id) as
+          | Record<string, unknown>
+          | undefined;
+        if (existingRec) {
+          if (typeof existingRec.uniqueIdCode === 'string' && existingRec.uniqueIdCode) {
+            sanitized.uniqueIdCode = existingRec.uniqueIdCode;
+          }
+          if (typeof existingRec.username === 'string' && existingRec.username) {
+            sanitized.username = existingRec.username;
+          }
+          if (collection === 'schools' && typeof existingRec.adminUsername === 'string' && existingRec.adminUsername) {
+            sanitized.adminUsername = existingRec.adminUsername;
+          }
+          if (collection === 'students' && typeof existingRec.permanentId === 'string' && existingRec.permanentId) {
+            sanitized.permanentId = existingRec.permanentId;
+          }
+        }
+      }
 
       if (collection === 'schools' && !caller.isCentralAdmin) {
         const existing = updated.find((s) => s.id === sanitized.id) as SchoolRecord | undefined;
         if (existing) {
           sanitized.status = existing.status;
           (sanitized as Partial<SchoolRecord>).resultPublishAllowed = existing.resultPublishAllowed;
+          (sanitized as Partial<SchoolRecord>).studentCount = existing.studentCount;
+        }
+      }
+
+      if (collection === 'students') {
+        const stuPayload = sanitized as unknown as StudentRecord;
+        const existingStu = (updated as unknown as StudentRecord[]).find((s) => s.id === stuPayload.id);
+        if (existingStu?.schoolId) affectedSchoolIds.add(existingStu.schoolId);
+        if (stuPayload.schoolId) affectedSchoolIds.add(stuPayload.schoolId);
+
+        if (!existingStu && stuPayload.schoolId) {
+          const targetSchool = db.schools.find((s) => s.id === stuPayload.schoolId);
+          if (targetSchool) {
+            if (caller.role === 'teacher' && targetSchool.status !== 'active' && targetSchool.status !== 'approved') {
+              res.status(403).json({ ok: false, error: 'Teachers can only admit students into active schools.' });
+              return;
+            }
+            if (caller.role === 'teacher' && caller.teacherId) {
+              const assignment = db.teacherSchoolAssignments.find(
+                (a) =>
+                  a.teacherId === caller.teacherId &&
+                  a.schoolId === targetSchool.id &&
+                  a.approvalStatus === 'approved'
+              );
+              if (assignment && assignment.permissions && !assignment.permissions.addStudent) {
+                res.status(403).json({ ok: false, error: 'Teacher does not have student admission permission for this school.' });
+                return;
+              }
+            }
+            const activeStructure = resolveSchoolActiveAdmissionStructure(
+              targetSchool,
+              db.schoolSetupConfigs[targetSchool.id]
+            );
+            if (activeStructure.classes.length === 0) {
+              res.status(400).json({
+                ok: false,
+                error: `No active classes configured for school "${targetSchool.id}".`,
+              });
+              return;
+            }
+            if (!activeStructure.classes.includes(stuPayload.className)) {
+              res.status(400).json({
+                ok: false,
+                error: `Class "${stuPayload.className}" is not configured for school "${targetSchool.id}".`,
+              });
+              return;
+            }
+          }
+          const dupCheck = checkDuplicateStudent(updated as unknown as StudentRecord[], {
+            schoolId: stuPayload.schoolId,
+            className: stuPayload.className,
+            section: stuPayload.section,
+            roll: stuPayload.roll,
+            birthRegNo: stuPayload.birthRegNo,
+          });
+          if (dupCheck.isDuplicate) {
+            res.status(409).json({
+              ok: false,
+              error: dupCheck.warningEn || 'Duplicate student admission rejected.',
+            });
+            return;
+          }
         }
       }
 
@@ -2504,6 +2709,34 @@ async function startServer() {
     }
 
     (db[key] as unknown as Array<{ id: string }>) = updated;
+    if (collection === 'students') {
+      for (const rawItem of itemsToUpsert) {
+        const stu = rawItem as unknown as StudentRecord;
+        if (!stu?.id || !stu?.schoolId) continue;
+        const existingEnrIdx = db.studentEnrollments.findIndex((e) => e.studentId === stu.id);
+        const actorRole: StudentEnrollmentRecord['admittedByRole'] =
+          stu.admittedByTeacherId
+            ? 'teacher'
+            : caller.isCentralAdmin
+              ? 'central_admin'
+              : 'school_admin';
+        const nextEnr = buildStudentEnrollmentRecord(stu, actorRole, stu.admittedByTeacherId);
+        if (existingEnrIdx >= 0) {
+          db.studentEnrollments[existingEnrIdx] = {
+            ...db.studentEnrollments[existingEnrIdx],
+            schoolId: stu.schoolId,
+            className: stu.className,
+            section: stu.section,
+            roll: stu.roll,
+            status: nextEnr.status,
+            updatedAt: nextEnr.updatedAt,
+          };
+        } else {
+          db.studentEnrollments.unshift(nextEnr);
+        }
+      }
+      affectedSchoolIds.forEach((sid) => recalculateServerSchoolStudentCount(db, sid));
+    }
     saveDbFile(db);
     res.json({
       ok: true,
@@ -2511,6 +2744,38 @@ async function startServer() {
       action,
       mutatedCount: itemsToUpsert.length,
       lastSyncedAt: db.lastSyncedAt,
+    });
+  });
+
+  // Strict Super Admin ONLY Account Profile & Unique ID Manager Endpoint
+  app.all('/api/admin/user-profile', async (req, res) => {
+    const caller = await authenticateCaller(req);
+    if (!caller) {
+      res.status(401).json({ ok: false, error: 'Authentication required.' });
+      return;
+    }
+    if (!caller.isCentralAdmin) {
+      res.status(403).json({
+        ok: false,
+        error: 'Forbidden: Only Super Admin can access Account Profile & Unique ID management.',
+      });
+      return;
+    }
+    const db = ensureDbFile();
+    if (req.method === 'GET') {
+      res.json({
+        ok: true,
+        schools: db.schools.map(sanitizeSchoolForOutput),
+        teachers: db.teachers,
+        students: db.students,
+        parents: db.parents.map(sanitizeParentForOutput),
+        adminAccounts: db.adminAccounts,
+      });
+      return;
+    }
+    res.json({
+      ok: true,
+      message: 'Super Admin user-profile verification succeeded.',
     });
   });
 
@@ -3625,15 +3890,25 @@ async function startServer() {
       ).length
     );
 
-    const activeSchoolAdminsForSchoolCount = caller.schoolId
+    const targetSchool = caller.schoolId
+      ? db.schools.find((s) => s.id === caller.schoolId)
+      : undefined;
+    const explicitActiveAdmins = (targetSchool?.schoolAdmins ?? []).filter(
+      (a) => a.status === 'active'
+    ).length;
+    const activeHeadTeachersForSchool = caller.schoolId
       ? db.teachers.filter(
           (t) =>
             t.schoolId === caller.schoolId &&
             t.status === 'active' &&
             (t.designation.toLowerCase().includes('head') ||
               t.designation.includes('প্রধান'))
-        ).length +
-        (db.schools.some((s) => s.id === caller.schoolId && s.status === 'active') ? 1 : 0)
+        ).length
+      : 0;
+    const activeSchoolAdminsForSchoolCount = caller.schoolId
+      ? explicitActiveAdmins > 0
+        ? explicitActiveAdmins
+        : Math.max(1, activeHeadTeachersForSchool)
       : 1;
 
     const guard = evaluateSelfDeactivationOrDeletionGuard({
@@ -3721,10 +3996,31 @@ async function startServer() {
     db.loginHistory = db.loginHistory ?? {};
     db.loginHistory[caller.uid] = [lifecycleEvt, ...(db.loginHistory[caller.uid] ?? [])].slice(0, 40);
 
+    const lifecycleAudit: AuditLogEntry = {
+      id: `AUD-LC-${now.getTime()}`,
+      who: caller.email || caller.uid,
+      role,
+      when: nowIso.replace('T', ' ').slice(0, 16),
+      what:
+        action === 'temporarily_deactivate'
+          ? 'Self-Service Account Temporarily Deactivated'
+          : 'Self-Service Account Deletion Scheduled (30-Day Grace)',
+      targetName: `${caller.email || caller.uid} (${role})`,
+      schoolId: caller.schoolId,
+      requestId: `LC-${now.getTime()}`,
+      oldValue: 'active',
+      newValue:
+        action === 'temporarily_deactivate'
+          ? 'temporarily_deactivated'
+          : `pending_deletion (${grace?.deletionScheduledAt?.slice(0, 10) ?? ''})`,
+    };
+    db.auditLogs = [lifecycleAudit, ...db.auditLogs].slice(0, 400);
+
     saveDbFile(db);
     res.json({
       ok: true,
       lifecycle: record,
+      notificationSent: true,
       preservedScopeNoteBn: guard.schoolDataPreservedSummaryBn,
       preservedScopeNoteEn: guard.schoolDataPreservedSummaryEn,
     });
@@ -3884,6 +4180,24 @@ async function startServer() {
     };
     db.loginHistory = db.loginHistory ?? {};
     db.loginHistory[targetUid] = [recoverEvt, ...(db.loginHistory[targetUid] ?? [])].slice(0, 40);
+
+    const recoverAudit: AuditLogEntry = {
+      id: `AUD-REC-${Date.now()}`,
+      who: currentLc?.email || resolvedEmail || targetUid,
+      role: currentLc?.role || resolvedRole,
+      when: nowIso.replace('T', ' ').slice(0, 16),
+      what:
+        action === 'reactivate'
+          ? 'Account Reactivated by Owner'
+          : 'Scheduled Account Deletion Cancelled (Grace Window)',
+      targetName: `${currentLc?.email || resolvedEmail || targetUid}`,
+      schoolId: currentLc?.schoolId || resolvedSchoolId,
+      requestId: `REC-${Date.now()}`,
+      oldValue: currentLc?.status ?? 'inactive',
+      newValue: 'active',
+    };
+    db.auditLogs = [recoverAudit, ...db.auditLogs].slice(0, 400);
+
     saveDbFile(db);
 
     const portalToken = isPortalTokenAuth
@@ -3907,6 +4221,7 @@ async function startServer() {
     res.json({
       ok: true,
       lifecycle: db.accountLifecycles[targetUid],
+      notificationSent: true,
       ...(portalToken ? { portalToken } : {}),
     });
   });

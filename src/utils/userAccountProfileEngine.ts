@@ -327,3 +327,25 @@ export function verifyUserProfile(profile: UserProfileRecord): UserProfileRecord
     reverificationReason: undefined,
   };
 }
+
+export const ACCOUNT_PROFILE_UNIQUE_ID_ALLOWED_ROLES: readonly Role[] = ['central_admin'] as const;
+
+export function canAccessAccountProfileUniqueIdManager(
+  role: Role | string | null | undefined
+): boolean {
+  return role === 'central_admin';
+}
+
+export function assertAccountProfileUniqueIdAccess(
+  role: Role | string | null | undefined
+): { allowed: boolean; errorBn?: string; errorEn?: string } {
+  if (canAccessAccountProfileUniqueIdManager(role)) {
+    return { allowed: true };
+  }
+  return {
+    allowed: false,
+    errorBn: 'অননুমোদিত প্রবেশাধিকার: শুধু Super Admin "Account Profile & Unique ID" পরিচালনা করতে পারবেন।',
+    errorEn: 'Access denied: Only Super Admin can access or manage Account Profile & Unique ID.',
+  };
+}
+

@@ -30,13 +30,18 @@ interface HelpCenterPanelProps {
   onToggleHideFutureIntro: (hide: boolean) => void;
   onMarkWhatsNewSeen: () => void;
   onOpenContactAdmin?: () => void;
-  ticketType: 'support' | 'bug' | 'feedback' | 'feature_request';
-  setTicketType: (v: 'support' | 'bug' | 'feedback' | 'feature_request') => void;
-  ticketSubject: string;
-  setTicketSubject: (v: string) => void;
-  ticketMessage: string;
-  setTicketMessage: (v: string) => void;
-  onSubmitSupportTicket: (e: React.FormEvent) => void;
+  ticketType?: 'support' | 'bug' | 'feedback' | 'feature_request';
+  setTicketType?: (v: 'support' | 'bug' | 'feedback' | 'feature_request') => void;
+  ticketSubject?: string;
+  setTicketSubject?: (v: string) => void;
+  ticketMessage?: string;
+  setTicketMessage?: (v: string) => void;
+  onSubmitSupportTicket?: (e: React.FormEvent) => void;
+  onCreateSupportTicket?: (ticket: {
+    type: 'support' | 'bug' | 'feedback' | 'feature_request';
+    subject: string;
+    message: string;
+  }) => void;
 }
 
 export const HelpCenterPanel: React.FC<HelpCenterPanelProps> = ({
@@ -48,14 +53,47 @@ export const HelpCenterPanel: React.FC<HelpCenterPanelProps> = ({
   onToggleHideFutureIntro,
   onMarkWhatsNewSeen,
   onOpenContactAdmin,
-  ticketType,
-  setTicketType,
-  ticketSubject,
-  setTicketSubject,
-  ticketMessage,
-  setTicketMessage,
+  ticketType: propTicketType,
+  setTicketType: propSetTicketType,
+  ticketSubject: propTicketSubject,
+  setTicketSubject: propSetTicketSubject,
+  ticketMessage: propTicketMessage,
+  setTicketMessage: propSetTicketMessage,
   onSubmitSupportTicket,
+  onCreateSupportTicket,
 }) => {
+  const [localTicketType, setLocalTicketType] = useState<'support' | 'bug' | 'feedback' | 'feature_request'>('feedback');
+  const [localTicketSubject, setLocalTicketSubject] = useState('');
+  const [localTicketMessage, setLocalTicketMessage] = useState('');
+  const [localTicketSavedMsg, setLocalTicketSavedMsg] = useState('');
+
+  const ticketType = propTicketType ?? localTicketType;
+  const setTicketType = propSetTicketType ?? setLocalTicketType;
+  const ticketSubject = propTicketSubject ?? localTicketSubject;
+  const setTicketSubject = propSetTicketSubject ?? setLocalTicketSubject;
+  const ticketMessage = propTicketMessage ?? localTicketMessage;
+  const setTicketMessage = propSetTicketMessage ?? setLocalTicketMessage;
+
+  const handleFormSubmit = (e: React.FormEvent) => {
+    if (onSubmitSupportTicket) {
+      onSubmitSupportTicket(e);
+      return;
+    }
+    e.preventDefault();
+    if (!ticketSubject.trim() || !ticketMessage.trim()) return;
+    onCreateSupportTicket?.({
+      type: ticketType,
+      subject: ticketSubject.trim(),
+      message: ticketMessage.trim(),
+    });
+    setLocalTicketSubject('');
+    setLocalTicketMessage('');
+    setLocalTicketSavedMsg(
+      b('আপনার সাপোর্ট টিকেট / মতামত জমা হয়েছে।', 'Your support ticket / feedback has been submitted.', lang)
+    );
+    setTimeout(() => setLocalTicketSavedMsg(''), 3500);
+  };
+
   const roleTutorials = getTutorialsForRole(role);
   const roleFaqs = getHelpFaqsForRole(role);
   const roleChapters = getManualChaptersForRole(role);
@@ -341,10 +379,15 @@ export const HelpCenterPanel: React.FC<HelpCenterPanelProps> = ({
       </div>
 
       {/* 6. Support Ticket Form */}
-      <form onSubmit={onSubmitSupportTicket} className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3">
+      <form onSubmit={handleFormSubmit} className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3">
         <h4 className="text-sm font-bold text-slate-900 dark:text-white">
           {b('সমস্যা রিপোর্ট, মতামত বা নতুন ফিচার অনুরোধ', 'Report a Problem, Feedback or Feature Request', lang)}
         </h4>
+        {localTicketSavedMsg && (
+          <div className="rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 px-3 py-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+            {localTicketSavedMsg}
+          </div>
+        )}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
           <select
             value={ticketType}

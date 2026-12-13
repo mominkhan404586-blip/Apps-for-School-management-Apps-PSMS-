@@ -1288,6 +1288,21 @@ export async function resolveAndSyncFirebaseUser(
         handleFirestoreError(error, OperationType.WRITE, userPath);
       }
     }
+  } else if (
+    existingData &&
+    firebaseUser.emailVerified &&
+    firebaseUser.email &&
+    existingData.email !== firebaseUser.email
+  ) {
+    try {
+      await updateDoc(doc(db, 'users', firebaseUser.uid), {
+        email: firebaseUser.email,
+        updatedAt: serverTimestamp(),
+      });
+      existingData = { ...existingData, email: firebaseUser.email };
+    } catch {
+      // Non-blocking if pending/inactive or rules disallow
+    }
   }
 
   const effectiveDisplayName =
@@ -2188,6 +2203,47 @@ export async function requestFirebaseEmailChangeSafely(
         errorEn: 'Email change verification must be enabled in Firebase Authentication settings.',
       };
     }
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, errorBn: msg, errorEn: msg };
+  }
+}
+
+export async function refreshCurrentFirebaseEmailAndSync(): Promise<{
+  ok: boolean;
+  email?: string;
+  emailVerified?: boolean;
+  errorBn?: string;
+  errorEn?: string;
+}> {
+  const user = auth.currentUser;
+  if (!user) {
+    return {
+      ok: false,
+      errorBn: 'সক্রিয় Firebase লগইন পাওয়া যায়নি।',
+      errorEn: 'No active Firebase session found.',
+    };
+  }
+  try {
+    await user.reload();
+    const reloaded = auth.currentUser;
+    if (!reloaded) return { ok: false };
+    if (reloaded.emailVerified && reloaded.email) {
+      await updateDoc(doc(db, 'users', reloaded.uid), {
+        email: reloaded.email,
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+      await rtdbUpdate(rtdbRef(rtdb, `users/${reloaded.uid}`), {
+        email: reloaded.email,
+        updatedByUid: reloaded.uid,
+        updatedAt: rtdbServerTimestamp(),
+      }).catch(() => {});
+    }
+    return {
+      ok: true,
+      email: reloaded.email ?? undefined,
+      emailVerified: Boolean(reloaded.emailVerified),
+    };
+  } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return { ok: false, errorBn: msg, errorEn: msg };
   }

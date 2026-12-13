@@ -34,6 +34,7 @@ import {
   confirmFirebasePhoneOtpVerification,
   finishFirebasePhoneMfaEnrollment,
   getFirebaseEnrolledMfaFactors,
+  refreshCurrentFirebaseEmailAndSync,
   requestFirebaseEmailChangeSafely,
   sendEmailVerificationSafely,
   sendFirebasePasswordReset,
@@ -127,6 +128,7 @@ export const AccountSecurityHub: React.FC<AccountSecurityHubProps> = ({
   const [otpTargetE164, setOtpTargetE164] = useState('');
   const [otpCodeInput, setOtpCodeInput] = useState('');
   const [otpCountdownSec, setOtpCountdownSec] = useState(0);
+  const [otpExpirySec, setOtpExpirySec] = useState(0);
   const [otpBusy, setOtpBusy] = useState(false);
   const [otpNotice, setOtpNotice] = useState('');
   const [mobileVerifiedState, setMobileVerifiedState] = useState(false);
@@ -163,6 +165,12 @@ export const AccountSecurityHub: React.FC<AccountSecurityHubProps> = ({
     const t = window.setTimeout(() => setOtpCountdownSec((s) => Math.max(0, s - 1)), 1000);
     return () => window.clearTimeout(t);
   }, [otpCountdownSec]);
+
+  useEffect(() => {
+    if (otpExpirySec <= 0) return;
+    const t = window.setTimeout(() => setOtpExpirySec((s) => Math.max(0, s - 1)), 1000);
+    return () => window.clearTimeout(t);
+  }, [otpExpirySec]);
 
   useEffect(() => {
     let active = true;
@@ -499,6 +507,59 @@ export const AccountSecurityHub: React.FC<AccountSecurityHubProps> = ({
     }
   };
 
+  const handleRefreshEmailStatus = async () => {
+    setEmailUpdating(true);
+    try {
+      const res = await refreshCurrentFirebaseEmailAndSync();
+      if (!res.ok) {
+        setEmailStatusNote(b(res.errorBn || 'রিফ্রেশ ব্যর্থ', res.errorEn || 'Refresh failed', lang));
+        return;
+      }
+      if (res.email && res.emailVerified) {
+        if (res.email.toLowerCase() !== actorEmail.trim().toLowerCase()) {
+          await authorizedApiFetch('/api/account/profile', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ displayName, email: res.email, phone }),
+          }).catch(() => {});
+          if (auth.currentUser) {
+            await recordSecurityDeviceAndLoginEvent({
+              uid: auth.currentUser.uid,
+              deviceId: currentDeviceId,
+              deviceName: currentDevice.deviceName,
+              browser: currentDevice.browser,
+              os: currentDevice.os,
+              eventType: 'email_changed',
+              status: 'success',
+              note: `Verified email updated to ${res.email}`,
+            }).catch(() => {});
+          }
+          onUpdateActorProfile?.(
+            { displayName, email: res.email, phone },
+            { skipCloudUserSync: true }
+          );
+          setEmailStatusNote(
+            b(
+              `✓ নতুন যাচাইকৃত ইমেইল (${res.email}) সফলভাবে যুক্ত ও সিঙ্ক হয়েছে।`,
+              `✓ Verified email updated and synced to ${res.email}.`,
+              lang
+            )
+          );
+        } else {
+          setEmailStatusNote(
+            b(
+              `✓ ইমেইল (${res.email}) যাচাইকৃত অবস্থায় সিঙ্ক আছে।`,
+              `✓ Email (${res.email}) verification status is active and synced.`,
+              lang
+            )
+          );
+        }
+      }
+    } finally {
+      setEmailUpdating(false);
+    }
+  };
+
   const handleSendMobileOtp = async () => {
     setOtpNotice('');
     setOtpBusy(true);
@@ -511,6 +572,7 @@ export const AccountSecurityHub: React.FC<AccountSecurityHubProps> = ({
       setOtpConfirmation(res.confirmationResult);
       setOtpTargetE164(res.e164Phone || otpPhoneInput);
       setOtpCountdownSec(60);
+      setOtpExpirySec(300);
       setOtpNotice(
         b(
           `✓ ${res.e164Phone} নম্বরে SMS OTP পাঠানো হয়েছে।`,
@@ -525,6 +587,16 @@ export const AccountSecurityHub: React.FC<AccountSecurityHubProps> = ({
 
   const handleVerifyMobileOtp = async () => {
     if (!otpConfirmation || !otpCodeInput.trim()) return;
+    if (otpExpirySec <= 0) {
+      setOtpNotice(
+        b(
+          'OTP-এর মেয়াদ (৫ মিনিট) শেষ হয়ে গেছে। অনুগ্রহ করে পুনরায় OTP পাঠান।',
+          'OTP expired after 5 minutes. Please request a new SMS OTP.',
+          lang
+        )
+      );
+      return;
+    }
     setOtpBusy(true);
     setOtpNotice('');
     try {
@@ -933,15 +1005,28 @@ export const AccountSecurityHub: React.FC<AccountSecurityHubProps> = ({
                 </span>
               </p>
             </div>
-            {auth.currentUser && !auth.currentUser.emailVerified && (
-              <button
-                type="button"
-                onClick={() => void handleResendEmailVerification()}
-                className="h-9 px-3 rounded-lg border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 text-xs font-bold cursor-pointer"
-              >
-                {b('ভেরিফিকেশন লিংক পুনরায় পাঠান', 'Resend Verification Email', lang)}
-              </button>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {auth.currentUser && (
+                <button
+                  type="button"
+                  data-testid="refresh-email-verification-btn"
+                  disabled={emailUpdating}
+                  onClick={() => void handleRefreshEmailStatus()}
+                  className="h-9 px-3 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {b('যাচাই স্থিতি রিফ্রেশ করুন', 'Refresh Email Status', lang)}
+                </button>
+              )}
+              {auth.currentUser && !auth.currentUser.emailVerified && (
+                <button
+                  type="button"
+                  onClick={() => void handleResendEmailVerification()}
+                  className="h-9 px-3 rounded-lg border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 text-xs font-bold cursor-pointer"
+                >
+                  {b('ভেরিফিকেশন লিংক পুনরায় পাঠান', 'Resend Verification Email', lang)}
+                </button>
+              )}
+            </div>
           </div>
 
           <form onSubmit={handleRequestEmailChange} className="grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -1010,9 +1095,9 @@ export const AccountSecurityHub: React.FC<AccountSecurityHubProps> = ({
                 />
                 <button
                   type="button"
-                  disabled={otpBusy}
+                  disabled={otpBusy || otpExpirySec <= 0}
                   onClick={() => void handleVerifyMobileOtp()}
-                  className="h-10 px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                  className="h-10 px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
                 >
                   {b('যাচাই করুন', 'Confirm OTP', lang)}
                 </button>
@@ -1029,6 +1114,17 @@ export const AccountSecurityHub: React.FC<AccountSecurityHubProps> = ({
                 : b('লাইভ SMS OTP পাঠান', 'Send SMS OTP', lang)}
             </button>
           </div>
+          {otpConfirmation && (
+            <div data-testid="otp-expiry-countdown" className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
+              {otpExpirySec > 0
+                ? b(
+                    `OTP মেয়াদ বাকি: ${String(Math.floor(otpExpirySec / 60)).padStart(2, '0')}:${String(otpExpirySec % 60).padStart(2, '0')}`,
+                    `OTP expires in: ${String(Math.floor(otpExpirySec / 60)).padStart(2, '0')}:${String(otpExpirySec % 60).padStart(2, '0')}`,
+                    lang
+                  )
+                : b('OTP-এর মেয়াদ শেষ হয়েছে। নতুন OTP পাঠান।', 'OTP expired. Send a new SMS OTP.', lang)}
+            </div>
+          )}
           {otpNotice && (
             <div className="text-xs font-medium text-amber-700 dark:text-amber-300">{otpNotice}</div>
           )}

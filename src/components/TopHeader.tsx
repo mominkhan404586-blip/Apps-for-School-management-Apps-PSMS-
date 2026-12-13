@@ -750,7 +750,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                 {tr('profile', lang)}
               </button>
 
-              {onOpenUserProfileManager && (
+              {role === 'central_admin' && onOpenUserProfileManager && (
                 <button
                   type="button"
                   data-testid="header-user-profile-manager-btn"

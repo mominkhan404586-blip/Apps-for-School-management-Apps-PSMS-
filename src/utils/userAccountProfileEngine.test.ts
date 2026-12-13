@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   applyUserProfileUpdate,
+  assertAccountProfileUniqueIdAccess,
+  canAccessAccountProfileUniqueIdManager,
   checkUsernameAndUniqueIdUniqueness,
   getSuggestedAvatarsByGender,
   verifyUserProfile,
@@ -88,4 +90,16 @@ test('getSuggestedAvatarsByGender returns gender-specific SVG presets', () => {
   assert.ok(female.length >= 2);
   assert.ok(male.every((m) => m.gender === 'Male' && m.dataUrl.startsWith('data:image/svg+xml')));
   assert.ok(female.every((f) => f.gender === 'Female' && f.dataUrl.startsWith('data:image/svg+xml')));
+});
+
+test('Account Profile & Unique ID manager is strictly restricted to Super Admin (central_admin)', () => {
+  assert.equal(canAccessAccountProfileUniqueIdManager('central_admin'), true);
+  assert.equal(assertAccountProfileUniqueIdAccess('central_admin').allowed, true);
+
+  for (const deniedRole of ['school_admin', 'teacher', 'student', 'guardian', 'pending', null, undefined] as const) {
+    assert.equal(canAccessAccountProfileUniqueIdManager(deniedRole), false);
+    const decision = assertAccountProfileUniqueIdAccess(deniedRole);
+    assert.equal(decision.allowed, false);
+    assert.ok(decision.errorEn && decision.errorEn.length > 10);
+  }
 });

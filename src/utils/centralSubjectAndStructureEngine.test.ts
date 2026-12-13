@@ -11,7 +11,9 @@ import {
   deleteClassFromSetup,
   getActiveSubjectsForDropdown,
   getPresetClassesForInstitutionType,
+  getStrictClassOptionsForWorkspace,
   importSubjectsFromMasterFramework,
+  isKnownInstitutionType,
   nextUniqueStructureId,
   previewMasterFrameworkImport,
   removeOrArchiveSchoolSubject,
@@ -23,8 +25,11 @@ import {
   saveClassSubjectsStep,
   saveSchoolTypePermanently,
   saveSelectedClassesStep,
+  switchInstitutionTypeAndPruneClasses,
+  syncSchoolRecordFromSetup,
   updateSchoolSubject,
 } from './centralSubjectAndStructureEngine';
+import { INITIAL_SCHOOLS } from './testFixtures';
 import type { RoutineSlot, SubjectYearLockConfig } from '../types';
 
 test('School Setup Wizard allows 1+ unlimited classes, HIGHER_SECONDARY & incremental group/section persistence', () => {
@@ -369,5 +374,56 @@ test('Bengali academic year formats match 2026 registry subjects and locks, and 
     lockConfigs: [{ schoolId, academicYear: '২০২৬ শিক্ষাবর্ষ', yearLocked: true, lockedClasses: [] }],
   });
   assert.equal(bnLock.ok, false);
+});
+
+test('BUG 1/2/3 (Tests 1-10): Strict institution type filtering, pruning on type switch, null/unmapped -> [], and cross-school isolation', () => {
+  // Null / unknown types must return [] (never leak Class 1-10)
+  assert.equal(isKnownInstitutionType(null), false);
+  assert.equal(isKnownInstitutionType('UNKNOWN_TYPE'), false);
+  assert.deepEqual(getPresetClassesForInstitutionType(null), []);
+  assert.deepEqual(getPresetClassesForInstitutionType(undefined), []);
+  assert.deepEqual(getPresetClassesForInstitutionType('INVALID_TYPE'), []);
+  assert.deepEqual(getStrictClassOptionsForWorkspace(null, []), []);
+
+  // Test 1 & Test 2: Primary vs Secondary strict preset mapping
+  const primaryPresets = getPresetClassesForInstitutionType('PRIMARY');
+  assert.ok(primaryPresets.includes('Class 1') && primaryPresets.includes('Class 5'));
+  assert.equal(primaryPresets.includes('Class 6'), false);
+  assert.equal(primaryPresets.includes('Class 10'), false);
+
+  const secondaryPresets = getPresetClassesForInstitutionType('SECONDARY');
+  assert.deepEqual(secondaryPresets, ['Class 6', 'Class 7', 'Class 8', 'Class 9', 'Class 10']);
+
+  // Test 3: Switching type on the same school removes incompatible classes & keeps compatible ones
+  let setupA = createEmptySchoolSetupConfig('SCH-A');
+  setupA = switchInstitutionTypeAndPruneClasses(setupA, 'PRIMARY_SECONDARY', { autoLoadPresets: true }).config;
+  setupA = saveSelectedClassesStep(setupA, ['Class 1', 'Class 5', 'Class 6', 'Class 9', 'Custom Primary Lab']).config!;
+  const switchedToSec = switchInstitutionTypeAndPruneClasses(setupA, 'SECONDARY');
+  assert.deepEqual(switchedToSec.config.selectedClasses, ['Class 6', 'Class 9']);
+  assert.ok(switchedToSec.removedClasses.includes('Class 1'));
+  assert.ok(switchedToSec.removedClasses.includes('Class 5'));
+  assert.ok(switchedToSec.removedClasses.includes('Custom Primary Lab'));
+  assert.equal(switchedToSec.config.classConfigs['Class 6'].orderIndex, 1);
+  assert.equal(switchedToSec.config.classConfigs['Class 9'].orderIndex, 2);
+
+  // Test 4 & 5: Cross-institution isolation & syncSchoolRecordFromSetup
+  const schoolA = { ...INITIAL_SCHOOLS[0], id: 'SCH-A' };
+  const schoolB = { ...INITIAL_SCHOOLS[0], id: 'SCH-B', schoolType: 'HIGHER_SECONDARY' as const, approvedClasses: ['Class 11', 'Class 12'] };
+  const syncedA = syncSchoolRecordFromSetup(schoolA, switchedToSec.config);
+  assert.equal(syncedA.schoolType, 'SECONDARY');
+  assert.deepEqual(syncedA.approvedClasses, ['Class 6', 'Class 9']);
+  assert.equal(syncedA.classRange, 'Class 6 – Class 9');
+
+  // Mismatched schoolId guard ensures School B cannot be overwritten by School A's setup
+  const unchangedB = syncSchoolRecordFromSetup(schoolB, switchedToSec.config);
+  assert.deepEqual(unchangedB.approvedClasses, ['Class 11', 'Class 12']);
+  assert.equal(unchangedB.schoolType, 'HIGHER_SECONDARY');
+
+  // Test 9 & 10: Custom class on same type stays intact and preserves orderIndex
+  const customAdded = addCustomClassToSetup(switchedToSec.config, 'Class 9 (Vocational)');
+  assert.equal(customAdded.ok, true);
+  assert.equal(customAdded.config!.classConfigs['Class 9 (Vocational)'].orderIndex, 3);
+  const sameTypeRetained = switchInstitutionTypeAndPruneClasses(customAdded.config!, 'SECONDARY');
+  assert.deepEqual(sameTypeRetained.config.selectedClasses, ['Class 6', 'Class 9', 'Class 9 (Vocational)']);
 });
 

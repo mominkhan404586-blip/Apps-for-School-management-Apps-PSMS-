@@ -113,6 +113,7 @@ import {
   computeEntryTotalMarks,
 } from '../utils/academicEngine';
 import { getSchoolTypeConfig } from '../utils/schoolConfigAndAddress';
+import { resolveSchoolActiveAdmissionStructure } from '../utils/adminAndTeacherIdentityEngine';
 import { b, tr } from '../i18n/translations';
 import { AttendanceDonutChart, ClassBarChart, ProgressMeter } from './Charts';
 import type { ConfirmDialogState } from './Modals';
@@ -380,6 +381,7 @@ interface SchoolAdminViewsProps {
   onEditTeacherPhoto?: (teacher: TeacherRecord) => void;
   rtdbSyncTick?: number;
   settingsCenterElement?: React.ReactNode;
+  helpCenterElement?: React.ReactNode;
   // Operations, Leave, Structure, Centralized Subjects, Promotion/Release & Entry/Exit QR
   dailyOps?: SchoolDailyOperationsState[];
   holidays?: HolidayPlanRecord[];
@@ -558,6 +560,7 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
   onEditTeacherPhoto,
   rtdbSyncTick = 0,
   settingsCenterElement,
+  helpCenterElement,
   dailyOps = [],
   holidays = [],
   teacherLeaves = [],
@@ -628,13 +631,9 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
     setParentPage(1);
   }, [parentSearch, parentStatusFilter, searchQuery]);
 
-  const safeSchoolType = ownSchool?.schoolType ?? 'PRIMARY';
-  const safeApprovedClasses = ownSchool?.approvedClasses ?? [];
-  const typeConfig = getSchoolTypeConfig(safeSchoolType, safeApprovedClasses);
-  const allowedClasses =
-    schoolSetup?.selectedClasses && schoolSetup.selectedClasses.length > 0
-      ? schoolSetup.selectedClasses
-      : typeConfig.defaultClasses;
+  const activeStructure = resolveSchoolActiveAdmissionStructure(ownSchool, schoolSetup);
+  const allowedClasses = activeStructure.classes;
+  const typeConfig = getSchoolTypeConfig(ownSchool?.schoolType ?? 'PRIMARY');
   const effectiveClassFilter = classFilter === 'all' || allowedClasses.includes(classFilter) ? classFilter : 'all';
   const filteredStudents = filterStudents(students, searchQuery, effectiveClassFilter);
 
@@ -679,6 +678,9 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
   if (!ownSchool) {
     if (activeTab === 'settings' && settingsCenterElement) {
       return <div className="space-y-5">{settingsCenterElement}</div>;
+    }
+    if (activeTab === 'support' && helpCenterElement) {
+      return <div className="space-y-5">{helpCenterElement}</div>;
     }
     return (
       <div
@@ -908,6 +910,19 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
 
   if (activeTab === 'settings' && settingsCenterElement) {
     return <>{settingsCenterElement}</>;
+  }
+
+  if (activeTab === 'support' && helpCenterElement) {
+    return (
+      <div className="space-y-4">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5">
+          <h1 className="text-lg font-extrabold text-slate-900 dark:text-white mb-4">
+            {b('সহায়তা, টিউটোরিয়াল ও সাপোর্ট কেন্দ্র', 'Help, Tutorial & Support Center', lang)}
+          </h1>
+          {helpCenterElement}
+        </div>
+      </div>
+    );
   }
 
   if (activeTab === 'performance') {
@@ -2115,6 +2130,7 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
   if (activeTab === 'school_setup' || activeTab === 'subject_registry') {
     return (
       <SchoolClassSubjectWorkspace
+        key={ownSchool.id}
         lang={lang}
         role="school_admin"
         schoolId={ownSchool.id}

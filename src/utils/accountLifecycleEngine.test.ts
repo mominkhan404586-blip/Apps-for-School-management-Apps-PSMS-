@@ -127,3 +127,47 @@ test('parseDeviceLabelFromUserAgent identifies browser and OS cleanly', () => {
   assert.equal(apk.os, 'Android');
   assert.equal(apk.platform, 'Android App');
 });
+
+test('personal profile patch validation rejects invalid name, phone, email, and DOB', () => {
+  const shortName = validatePersonalProfilePatch('guardian', { displayName: 'A' });
+  assert.equal(shortName.valid, false);
+
+  const badPhone = validatePersonalProfilePatch('guardian', {
+    displayName: 'Karim Mia',
+    phone: 'abc',
+  });
+  assert.equal(badPhone.valid, false);
+
+  const badEmail = validatePersonalProfilePatch('guardian', {
+    displayName: 'Karim Mia',
+    email: 'not-an-email',
+  });
+  assert.equal(badEmail.valid, false);
+
+  const badDob = validatePersonalProfilePatch('guardian', {
+    displayName: 'Karim Mia',
+    dob: '14-05-1990',
+  });
+  assert.equal(badDob.valid, false);
+});
+
+test('sole central_admin without another active super admin or succession email is blocked', () => {
+  const blocked = evaluateSelfDeactivationOrDeletionGuard({
+    action: 'temporarily_deactivate',
+    role: 'central_admin',
+    email: 'co-admin@example.com',
+    otherActiveSuperAdminsCount: 0,
+  });
+  assert.equal(blocked.allowed, false);
+  assert.equal(blocked.reasonCode, 'LAST_SUPER_ADMIN_REQUIRES_SUCCESSION');
+
+  const withReplacement = evaluateSelfDeactivationOrDeletionGuard({
+    action: 'request_permanent_deletion',
+    role: 'school_admin',
+    otherActiveSchoolAdminsCount: 0,
+    replacementAdminEmail: 'delegate@school.edu.bd',
+  });
+  assert.equal(withReplacement.allowed, true);
+  assert.equal(calculateGraceDaysRemaining('invalid-date'), 0);
+});
+
