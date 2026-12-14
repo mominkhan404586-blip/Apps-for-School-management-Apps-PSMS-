@@ -405,7 +405,11 @@ export function resolveDeploymentLinksState(
 }
 
 export function resolveApiUrl(apiPath: string, configuredBaseUrl?: string): string {
-  const normalizedPath = apiPath.startsWith('/') ? apiPath : `/${apiPath}`;
+  const trimmedPath = String(apiPath ?? '').trim();
+  if (/^https?:\/\//i.test(trimmedPath)) {
+    return trimmedPath;
+  }
+  const normalizedPath = trimmedPath.startsWith('/') ? trimmedPath : `/${trimmedPath}`;
   if (configuredBaseUrl !== undefined) {
     const check = validateDeploymentUrl(configuredBaseUrl, 'api');
     if (check.valid && check.normalized) {

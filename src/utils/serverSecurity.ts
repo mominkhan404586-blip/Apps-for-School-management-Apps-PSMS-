@@ -37,6 +37,60 @@ export interface VerifiedCaller extends VerifiedFirebaseCaller {
   sessionEpoch?: number;
 }
 
+export interface ResolvedFirestoreIdentity {
+  role: VerifiedFirebaseCaller['role'];
+  schoolId?: string;
+  teacherId?: string;
+  parentId?: string;
+  studentId?: string;
+}
+
+export interface DbCallerEnrichment {
+  role?: 'school_admin' | 'teacher' | 'guardian';
+  schoolId?: string;
+  teacherId?: string;
+  parentId?: string;
+  guardianMobile?: string;
+  linkedStudentIds?: string[];
+}
+
+export function mergeFirebaseAndDbCallerIdentity(
+  resolved: ResolvedFirestoreIdentity,
+  dbMatch: DbCallerEnrichment
+): {
+  role: VerifiedCaller['role'];
+  isCentralAdmin: boolean;
+  schoolId?: string;
+  teacherId?: string;
+  parentId?: string;
+  guardianMobile?: string;
+  linkedStudentIds?: string[];
+} {
+  const finalRole: VerifiedCaller['role'] =
+    resolved.role !== 'authenticated_user'
+      ? resolved.role
+      : dbMatch.role ?? 'authenticated_user';
+  const cleanResolvedSchool =
+    resolved.schoolId && resolved.schoolId.toLowerCase() !== 'global'
+      ? resolved.schoolId
+      : undefined;
+  return {
+    role: finalRole,
+    isCentralAdmin: finalRole === 'central_admin',
+    schoolId: cleanResolvedSchool ?? dbMatch.schoolId ?? resolved.schoolId,
+    teacherId:
+      finalRole === 'teacher'
+        ? resolved.teacherId ?? (dbMatch.role === 'teacher' ? dbMatch.teacherId : undefined)
+        : resolved.teacherId,
+    parentId:
+      finalRole === 'guardian'
+        ? resolved.parentId ?? (dbMatch.role === 'guardian' ? dbMatch.parentId : undefined)
+        : resolved.parentId,
+    guardianMobile: finalRole === 'guardian' ? dbMatch.guardianMobile : undefined,
+    linkedStudentIds: finalRole === 'guardian' ? dbMatch.linkedStudentIds : undefined,
+  };
+}
+
 let ephemeralProcessSecret: string | null = null;
 
 export function getEphemeralProcessSigningSecret(): string {
@@ -190,7 +244,11 @@ export function resolveAllowedCorsOrigin(
   // Loopback dev / emulator / Capacitor HTTPS bridge
   if (
     (protocol === 'http:' || protocol === 'https:') &&
-    (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '10.0.2.2')
+    (hostname === 'localhost' ||
+      hostname === '127.0.0.1' ||
+      hostname === '10.0.2.2' ||
+      hostname === '[::1]' ||
+      hostname === '::1')
   ) {
     return `${protocol}//${parsed.host}`;
   }

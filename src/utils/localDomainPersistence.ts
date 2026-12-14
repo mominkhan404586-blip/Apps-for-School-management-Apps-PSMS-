@@ -5,6 +5,9 @@ import type {
   AdminAccount,
   ApprovalRequest,
   AssignmentItem,
+  BeneficiaryRecord,
+  BenefitDistributionRecord,
+  BenefitProgramRecord,
   ClassSectionRoomConfig,
   ClassworkItem,
   ContactAdminMessage,
@@ -35,6 +38,7 @@ import type {
   SubjectResultSubmission,
   SubjectYearLockConfig,
   SubstitutePermissionRecord,
+  TeacherAssignmentHistoryEntry,
   TeacherAttendanceLog,
   TeacherChangeRequest,
   TeacherLeaveRecord,
@@ -121,6 +125,10 @@ export interface PersistedDomainState {
   teacherSubjectPermissions?: Record<string, TeacherSubjectPermissionConfig>;
   promotionHistory?: PromotionReleaseHistoryEntry[];
   officialDocuments?: OfficialDocumentRecord[];
+  benefitPrograms?: BenefitProgramRecord[];
+  beneficiaryRecords?: BeneficiaryRecord[];
+  benefitDistributions?: BenefitDistributionRecord[];
+  teacherAssignmentHistory?: TeacherAssignmentHistoryEntry[];
   requests?: ApprovalRequest[];
   teacherRequests?: TeacherChangeRequest[];
   studentRequests?: StudentChangeRequest[];

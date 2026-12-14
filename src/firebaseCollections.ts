@@ -46,6 +46,9 @@ import {
   buildFirestoreApplicationPayload,
   buildFirestoreAppSettingsPayload,
   buildFirestoreAttendancePayload,
+  buildFirestoreBeneficiaryPayload,
+  buildFirestoreBenefitDistributionPayload,
+  buildFirestoreBenefitProgramPayload,
   buildFirestoreClassPayload,
   buildFirestoreEnrollmentPayload,
   buildFirestoreExamPayload,
@@ -65,6 +68,7 @@ import {
   buildFirestoreSchoolPayload,
   buildFirestoreStudentPayload,
   buildFirestoreSubjectPayload,
+  buildFirestoreTeacherAssignmentHistoryPayload,
   buildFirestoreTeacherAssignmentPayload,
   buildFirestoreTeacherPayload,
   resolveApprovalTransition,
@@ -80,6 +84,9 @@ import type {
   AcademicYearRecord,
   ApprovalRequest,
   AssignmentItem,
+  BeneficiaryRecord,
+  BenefitDistributionRecord,
+  BenefitProgramRecord,
   ClassSectionRoomConfig,
   ClassworkItem,
   DailyLessonHomeworkItem,
@@ -102,6 +109,7 @@ import type {
   StudentRecord,
   SubjectResultSubmission,
   SubstitutePermissionRecord,
+  TeacherAssignmentHistoryEntry,
   TeacherAttendanceLog,
   TeacherLeaveRecord,
   TeacherRecord,
@@ -399,7 +407,7 @@ export async function syncSchoolToFirestore(school: SchoolRecord): Promise<Cloud
       errorMessage: 'Verified Firebase sign-in required.',
     };
   }
-  const payload = buildFirestoreSchoolPayload(school, school.ownerUid || 'unclaimed');
+  const payload = buildFirestoreSchoolPayload(school, school.ownerUid || user.uid);
   const fsOutcome = await upsertFirestoreDocStrict('schools', payload.schoolId, payload);
 
   let rtdbError: string | undefined;
@@ -433,7 +441,7 @@ export async function syncTeacherToFirestore(teacher: TeacherRecord): Promise<Cl
   if (!user || !user.emailVerified) {
     return { ok: false, errorCode: 'NOT_AUTHENTICATED', errorMessage: 'Verified Firebase sign-in required.' };
   }
-  const payload = buildFirestoreTeacherPayload(teacher, teacher.ownerUid || 'unclaimed');
+  const payload = buildFirestoreTeacherPayload(teacher, teacher.ownerUid || user.uid);
   const fsOutcome = await upsertFirestoreDocStrict('teachers', payload.teacherId, payload);
 
   let rtdbError: string | undefined;
@@ -507,14 +515,25 @@ export async function syncStudentWithEnrollmentAtomicToFirestore(
   const stuPayload = buildFirestoreStudentPayload(student, user.uid);
   const enrPayload = buildFirestoreEnrollmentPayload(enrollment, user.uid);
   try {
-    const batch = writeBatch(db);
     const stuRef = doc(db, 'students', stuPayload.studentId);
     const enrRef = doc(db, 'enrollments', enrPayload.enrollmentId);
+    const [stuSnap, enrSnap] = await Promise.all([
+      getDoc(stuRef).catch(() => null),
+      getDoc(enrRef).catch(() => null),
+    ]);
+    const existingStu = stuSnap?.exists() ? (stuSnap.data() as Record<string, unknown>) : null;
+    const existingEnr = enrSnap?.exists() ? (enrSnap.data() as Record<string, unknown>) : null;
+
+    const batch = writeBatch(db);
     batch.set(
       stuRef,
       {
         ...stuPayload,
-        createdAt: serverTimestamp(),
+        ownerUid:
+          typeof existingStu?.ownerUid === 'string' && existingStu.ownerUid
+            ? existingStu.ownerUid
+            : stuPayload.ownerUid,
+        createdAt: existingStu?.createdAt ?? serverTimestamp(),
         updatedAt: serverTimestamp(),
       },
       { merge: true }
@@ -523,23 +542,33 @@ export async function syncStudentWithEnrollmentAtomicToFirestore(
       enrRef,
       {
         ...enrPayload,
-        createdAt: serverTimestamp(),
+        ownerUid:
+          typeof existingEnr?.ownerUid === 'string' && existingEnr.ownerUid
+            ? existingEnr.ownerUid
+            : enrPayload.ownerUid,
+        createdAt: existingEnr?.createdAt ?? serverTimestamp(),
         updatedAt: serverTimestamp(),
       },
       { merge: true }
     );
+    await batch.commit();
+
     if (typeof nextSchoolStudentCount === 'number' && Number.isFinite(nextSchoolStudentCount)) {
       const schRef = doc(db, 'schools', stuPayload.schoolId);
-      batch.set(
-        schRef,
-        {
-          studentCount: Math.max(0, Math.trunc(nextSchoolStudentCount)),
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
+      const schSnap = await getDoc(schRef).catch(() => null);
+      if (schSnap?.exists()) {
+        await setDoc(
+          schRef,
+          {
+            studentCount: Math.max(0, Math.trunc(nextSchoolStudentCount)),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        ).catch(() => {
+          // Teachers may lack permission to mutate parent school summary; enrollments remain authoritative
+        });
+      }
     }
-    await batch.commit();
 
     await rtdbUpdate(rtdbRef(rtdb, `schools/${stuPayload.schoolId}/students/${stuPayload.studentId}`), {
       studentId: stuPayload.studentId,
@@ -558,6 +587,7 @@ export async function syncStudentWithEnrollmentAtomicToFirestore(
     return { ok: true };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
+    console.error(`Firestore student/enrollment sync error (${stuPayload.studentId}):`, msg);
     return {
       ok: false,
       errorCode: classifyFirestoreErrorCode(msg),
@@ -574,7 +604,7 @@ export async function syncParentToFirestore(
   if (!user || !user.emailVerified) {
     return { ok: false, errorCode: 'NOT_AUTHENTICATED', errorMessage: 'Verified Firebase sign-in required.' };
   }
-  const payload = buildFirestoreParentPayload(parent, parent.ownerUid || 'unclaimed', schoolId);
+  const payload = buildFirestoreParentPayload(parent, parent.ownerUid || user.uid, schoolId);
   return upsertFirestoreDocStrict('parents', payload.parentId, payload);
 }
 
@@ -659,44 +689,89 @@ export async function syncSchoolHierarchyToFirestore(
       ...archivedList.map((name, idx) => ({ name, idx: activeList.length + idx, status: 'archived' as const })),
     ];
 
+    const instRef = doc(db, 'institutions', instPayload.institutionId);
+    const yearRef = doc(
+      db,
+      'institutions',
+      instPayload.institutionId,
+      'academicYears',
+      yearPayload.yearId
+    );
+    const classEntries = allClasses.map(({ name, idx, status }) => {
+      const cfg = setup.classConfigs?.[name];
+      const clsPayload = buildFirestoreInstitutionClassPayload(
+        instPayload.institutionId,
+        yearPayload.yearId,
+        name,
+        user.uid,
+        cfg,
+        idx,
+        status
+      );
+      return {
+        ref: doc(
+          db,
+          'institutions',
+          instPayload.institutionId,
+          'academicYears',
+          yearPayload.yearId,
+          'classes',
+          clsPayload.classId
+        ),
+        payload: clsPayload,
+      };
+    });
+
+    const [instSnap, yearSnap, ...classSnaps] = await Promise.all([
+      getDoc(instRef).catch(() => null),
+      getDoc(yearRef).catch(() => null),
+      ...classEntries.map((entry) => getDoc(entry.ref).catch(() => null)),
+    ]);
+
+    const existingInst = instSnap?.exists() ? (instSnap.data() as Record<string, unknown>) : null;
+    const instDocData = {
+      ...instPayload,
+      ownerUid:
+        typeof existingInst?.ownerUid === 'string' && existingInst.ownerUid
+          ? existingInst.ownerUid
+          : instPayload.ownerUid,
+      createdAt: existingInst?.createdAt ?? serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    // Ensure parent institutions/{institutionId} is committed first when newly created
+    // so subcollection security rules (hasActiveInstitutionParent) pass.
+    if (!existingInst) {
+      await setDoc(instRef, instDocData, { merge: true });
+    }
+
+    const existingYear = yearSnap?.exists() ? (yearSnap.data() as Record<string, unknown>) : null;
     const writes: Array<{ ref: ReturnType<typeof doc>; data: Record<string, unknown> }> = [
+      ...(existingInst ? [{ ref: instRef, data: instDocData }] : []),
       {
-        ref: doc(db, 'institutions', instPayload.institutionId),
-        data: {
-          ...instPayload,
-          updatedAt: serverTimestamp(),
-        },
-      },
-      {
-        ref: doc(db, 'institutions', instPayload.institutionId, 'academicYears', yearPayload.yearId),
+        ref: yearRef,
         data: {
           ...yearPayload,
+          ownerUid:
+            typeof existingYear?.ownerUid === 'string' && existingYear.ownerUid
+              ? existingYear.ownerUid
+              : yearPayload.ownerUid,
+          createdAt: existingYear?.createdAt ?? serverTimestamp(),
           updatedAt: serverTimestamp(),
         },
       },
-      ...allClasses.map(({ name, idx, status }) => {
-        const cfg = setup.classConfigs?.[name];
-        const clsPayload = buildFirestoreInstitutionClassPayload(
-          instPayload.institutionId,
-          yearPayload.yearId,
-          name,
-          user.uid,
-          cfg,
-          idx,
-          status
-        );
+      ...classEntries.map((entry, idx) => {
+        const snap = classSnaps[idx];
+        const existingCls = snap?.exists() ? (snap.data() as Record<string, unknown>) : null;
         return {
-          ref: doc(
-            db,
-            'institutions',
-            instPayload.institutionId,
-            'academicYears',
-            yearPayload.yearId,
-            'classes',
-            clsPayload.classId
-          ),
+          ref: entry.ref,
           data: {
-            ...clsPayload,
+            ...entry.payload,
+            ownerUid:
+              typeof existingCls?.ownerUid === 'string' && existingCls.ownerUid
+                ? existingCls.ownerUid
+                : entry.payload.ownerUid,
+            createdAt: existingCls?.createdAt ?? serverTimestamp(),
             updatedAt: serverTimestamp(),
           },
         };
@@ -715,6 +790,7 @@ export async function syncSchoolHierarchyToFirestore(
     return { ok: true };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
+    console.error(`Firestore school hierarchy sync error (${setup.schoolId}):`, msg);
     return {
       ok: false,
       errorCode: classifyFirestoreErrorCode(msg),
@@ -963,6 +1039,44 @@ export async function syncNoticeToFirestore(notice: NoticeItem): Promise<CloudSy
   }
   const payload = buildFirestoreNoticePayload(notice, user.uid);
   return upsertFirestoreDocStrict('notices', payload.noticeId, payload);
+}
+
+export async function syncBenefitProgramToFirestore(program: BenefitProgramRecord): Promise<CloudSyncOutcome> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    return { ok: false, errorCode: 'NOT_AUTHENTICATED', errorMessage: 'Verified Firebase sign-in required.' };
+  }
+  const payload = buildFirestoreBenefitProgramPayload(program, user.uid);
+  return upsertFirestoreDocStrict('benefit_programs', payload.programId, payload);
+}
+
+export async function syncBeneficiaryToFirestore(record: BeneficiaryRecord): Promise<CloudSyncOutcome> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    return { ok: false, errorCode: 'NOT_AUTHENTICATED', errorMessage: 'Verified Firebase sign-in required.' };
+  }
+  const payload = buildFirestoreBeneficiaryPayload(record, user.uid);
+  return upsertFirestoreDocStrict('beneficiaries', payload.beneficiaryId, payload);
+}
+
+export async function syncBenefitDistributionToFirestore(record: BenefitDistributionRecord): Promise<CloudSyncOutcome> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    return { ok: false, errorCode: 'NOT_AUTHENTICATED', errorMessage: 'Verified Firebase sign-in required.' };
+  }
+  const payload = buildFirestoreBenefitDistributionPayload(record, user.uid);
+  return upsertFirestoreDocStrict('benefit_distributions', payload.distributionId, payload);
+}
+
+export async function syncTeacherAssignmentHistoryToFirestore(
+  entry: TeacherAssignmentHistoryEntry
+): Promise<CloudSyncOutcome> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    return { ok: false, errorCode: 'NOT_AUTHENTICATED', errorMessage: 'Verified Firebase sign-in required.' };
+  }
+  const payload = buildFirestoreTeacherAssignmentHistoryPayload(entry, user.uid);
+  return upsertFirestoreDocStrict('teacher_assignment_history', payload.entryId, payload);
 }
 
 export async function submitApplicationToFirestore(
@@ -1451,6 +1565,16 @@ function buildScopedConstraints(
       ? [where('schoolId', '==', cleanSchoolId), limit(maxLimit)]
       : [where('createdByUid', '==', cleanUid), limit(maxLimit)];
   }
+  if (
+    scope?.role === 'guardian' &&
+    (collectionName === 'enrollments' ||
+      collectionName === 'benefit_programs' ||
+      collectionName === 'beneficiaries' ||
+      collectionName === 'benefit_distributions' ||
+      collectionName === 'teacher_assignment_history')
+  ) {
+    return [where('ownerUid', '==', cleanUid), limit(maxLimit)];
+  }
   if (collectionName === 'results') {
     return cleanSchoolId
       ? [where('schoolId', '==', cleanSchoolId), limit(maxLimit)]
@@ -1460,6 +1584,21 @@ function buildScopedConstraints(
   return cleanSchoolId
     ? [where('schoolId', '==', cleanSchoolId), limit(maxLimit)]
     : [where('ownerUid', '==', cleanUid), limit(maxLimit)];
+}
+
+function reportListenerError(
+  collectionName: string,
+  err: { message?: string; code?: string },
+  onError?: (err: string) => void
+): void {
+  const msg = err?.message || String(err);
+  console.error(`Firestore listener error (${collectionName}):`, {
+    code: err?.code ?? classifyFirestoreErrorCode(msg),
+    message: msg,
+    uid: auth.currentUser?.uid ?? null,
+    emailVerified: Boolean(auth.currentUser?.emailVerified),
+  });
+  onError?.(`${collectionName}: ${msg}`);
 }
 
 function subscribeCollectionGeneric<T>(
@@ -1476,7 +1615,7 @@ function subscribeCollectionGeneric<T>(
     (snap) => {
       onData(snap.docs.map((d) => d.data() as T));
     },
-    (err) => onError?.(err.message)
+    (err) => reportListenerError(collectionName, err, onError)
   );
 }
 
@@ -1520,7 +1659,7 @@ export function subscribeFirestoreApplications(
       });
       onData(rows);
     },
-    (err) => onError?.(err.message)
+    (err) => reportListenerError('applications', err, onError)
   );
 }
 
@@ -1550,7 +1689,7 @@ export function subscribeFirestoreActivityLogs(
       });
       onData(rows);
     },
-    (err) => onError?.(err.message)
+    (err) => reportListenerError('activityLogs', err, onError)
   );
 }
 
@@ -1744,6 +1883,10 @@ const HYDRATED_COLLECTIONS = [
   ['fees', 200],
   ['school_configs', 500],
   ['notices', 60],
+  ['benefit_programs', 100],
+  ['beneficiaries', 300],
+  ['benefit_distributions', 400],
+  ['teacher_assignment_history', 200],
 ] as const;
 
 export async function hydrateFirestoreCollections(

@@ -68,12 +68,15 @@ export async function authorizedApiFetch(
   const resolvedUrl = resolveApiUrl(apiPath);
   const headers = new Headers(init.headers ?? {});
   const hasExplicitAuth = headers.has('Authorization');
+  let usedPortalToken = false;
   if (!hasExplicitAuth) {
     const firebaseToken =
       auth.currentUser && auth.currentUser.emailVerified
         ? await getFirebaseIdToken(false).catch(() => null)
         : null;
-    const token = firebaseToken || loadPortalApiToken();
+    const portalToken = firebaseToken ? null : loadPortalApiToken();
+    const token = firebaseToken || portalToken;
+    usedPortalToken = Boolean(!firebaseToken && portalToken);
     if (token) {
       headers.set('Authorization', `Bearer ${token}`);
     }
@@ -82,7 +85,12 @@ export async function authorizedApiFetch(
     ...init,
     headers,
   });
-  if (firstResp.status === 401 && !hasExplicitAuth && auth.currentUser) {
+  if (
+    firstResp.status === 401 &&
+    !hasExplicitAuth &&
+    auth.currentUser &&
+    (auth.currentUser.emailVerified || usedPortalToken)
+  ) {
     const refreshedToken = await getFirebaseIdToken(true).catch(() => null);
     if (refreshedToken) {
       const retryHeaders = new Headers(init.headers ?? {});

@@ -277,10 +277,10 @@ export function authenticateRegisteredParent(
 
   const matchedParent = parents.find(
     (p) =>
-      p.id.toLowerCase() === idLower ||
-      p.username.toLowerCase() === idLower ||
-      p.uniqueIdCode.toLowerCase() === idLower ||
-      p.mobile.toLowerCase() === idLower ||
+      (p.id ?? '').toLowerCase() === idLower ||
+      (p.username ?? '').toLowerCase() === idLower ||
+      (p.uniqueIdCode ?? '').toLowerCase() === idLower ||
+      (p.mobile ?? '').toLowerCase() === idLower ||
       (p.email ?? '').toLowerCase() === idLower
   );
 

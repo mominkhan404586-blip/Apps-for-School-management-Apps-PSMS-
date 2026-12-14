@@ -44,6 +44,10 @@ interface TeacherStudentAdmissionModalProps {
   admittedByTeacherId?: string;
   admittedByTeacherName: string;
   autoActivate?: boolean;
+  initialClassName?: string;
+  initialSection?: string;
+  initialAcademicYear?: string;
+  initialAdmissionType?: 'new' | 'transfer_in';
   onClose: () => void;
   onStudentAdmitted: (
     student: StudentRecord,
@@ -65,6 +69,10 @@ export const TeacherStudentAdmissionModal: React.FC<TeacherStudentAdmissionModal
   admittedByTeacherId,
   admittedByTeacherName,
   autoActivate = false,
+  initialClassName,
+  initialSection,
+  initialAcademicYear,
+  initialAdmissionType = 'new',
   onClose,
   onStudentAdmitted,
 }) => {
@@ -97,11 +105,12 @@ export const TeacherStudentAdmissionModal: React.FC<TeacherStudentAdmissionModal
   const [bloodGroup, setBloodGroup] = useState('B+');
   const [birthRegNo, setBirthRegNo] = useState('');
 
-  const [academicYear, setAcademicYear] = useState(activeSchool.academicYear || '২০২৬');
-  const [className, setClassName] = useState(activeClasses[0] ?? '');
-  const [section, setSection] = useState('ক (A)');
+  const [academicYear, setAcademicYear] = useState(initialAcademicYear || activeSchool.academicYear || '2026');
+  const [className, setClassName] = useState(initialClassName || activeClasses[0] || '');
+  const [section, setSection] = useState(initialSection || 'ক (A)');
   const [roll, setRoll] = useState(1);
-  const [admissionDate, setAdmissionDate] = useState('2026-11-19');
+  const [admissionDate, setAdmissionDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [admissionType, setAdmissionType] = useState<'new' | 'transfer_in'>(initialAdmissionType);
 
   const [fatherName, setFatherName] = useState('');
   const [motherName, setMotherName] = useState('');
@@ -132,13 +141,22 @@ export const TeacherStudentAdmissionModal: React.FC<TeacherStudentAdmissionModal
   useEffect(() => {
     if (!open) return;
     setSelectedSchoolId(school.id);
+    setAdmissionType(initialAdmissionType);
+    if (initialAdmissionType === 'transfer_in') setPrevNotApplicable(false);
     setError('');
-  }, [open, school.id]);
+  }, [open, school.id, initialAdmissionType]);
 
   useEffect(() => {
     if (!open) return;
-    setAcademicYear(activeSchool.academicYear || '২০২৬');
-  }, [open, activeSchool.id, activeSchool.academicYear]);
+    setAcademicYear(initialAcademicYear || activeSchool.academicYear || '2026');
+  }, [open, activeSchool.id, activeSchool.academicYear, initialAcademicYear]);
+
+  useEffect(() => {
+    if (!open) return;
+    if (initialClassName && activeClasses.includes(initialClassName)) {
+      setClassName(initialClassName);
+    }
+  }, [open, initialClassName, activeClasses]);
 
   useEffect(() => {
     if (activeClasses.length === 0) {
@@ -155,6 +173,13 @@ export const TeacherStudentAdmissionModal: React.FC<TeacherStudentAdmissionModal
     const configured = sectionsByClass[className] ?? [];
     return configured.length > 0 ? configured : ['ক (A)'];
   }, [className, sectionsByClass]);
+
+  useEffect(() => {
+    if (!open) return;
+    if (initialSection && activeSectionOptions.includes(initialSection)) {
+      setSection(initialSection);
+    }
+  }, [open, initialSection, activeSectionOptions]);
 
   useEffect(() => {
     if (activeSectionOptions.length === 0) return;
@@ -251,6 +276,7 @@ export const TeacherStudentAdmissionModal: React.FC<TeacherStudentAdmissionModal
         admittedByTeacherId,
         admittedByTeacherName,
         autoActivate,
+        admissionType,
       },
       activeSchoolSetup
     );
@@ -442,7 +468,7 @@ export const TeacherStudentAdmissionModal: React.FC<TeacherStudentAdmissionModal
                 <div className="font-bold text-sm text-blue-800 dark:text-blue-400">
                   {b('২. একাডেমিক তথ্য (অনুমোদিত শ্রেণি ও শাখা)', '2. Academic Info (Configured Classes & Sections)', lang)}
                 </div>
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+                <div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5">
                   <input type="text" value={academicYear} onChange={(e) => setAcademicYear(e.target.value)} placeholder="Session" className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
                   <select
                     data-testid="admission-class-select"
@@ -476,6 +502,19 @@ export const TeacherStudentAdmissionModal: React.FC<TeacherStudentAdmissionModal
                   </select>
                   <input type="number" min={1} value={roll} onChange={(e) => setRoll(Number(e.target.value))} placeholder="Roll" className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
                   <input type="date" value={admissionDate} onChange={(e) => setAdmissionDate(e.target.value)} className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono" />
+                  <select
+                    data-testid="admission-type-select"
+                    value={admissionType}
+                    onChange={(e) => {
+                      const val = e.target.value as 'new' | 'transfer_in';
+                      setAdmissionType(val);
+                      if (val === 'transfer_in') setPrevNotApplicable(false);
+                    }}
+                    className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                  >
+                    <option value="new">{b('নতুন ভর্তি', 'New Admission', lang)}</option>
+                    <option value="transfer_in">{b('বদলি আগত', 'Transfer-In', lang)}</option>
+                  </select>
                 </div>
               </div>
 

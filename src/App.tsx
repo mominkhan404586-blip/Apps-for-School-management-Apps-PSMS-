@@ -16,6 +16,9 @@ import type {
   BdLocationDatabase,
   BdLocationDatasetBundle,
   BdPostcodeRecord,
+  BeneficiaryRecord,
+  BenefitDistributionRecord,
+  BenefitProgramRecord,
   ClassSectionRoomConfig,
   ClassTestQuizItem,
   ClassworkItem,
@@ -73,6 +76,7 @@ import type {
   SubjectYearLockConfig,
   SubstitutePermissionRecord,
   SubstituteReason,
+  TeacherAssignmentHistoryEntry,
   TeacherAttendanceLog,
   TeacherChangeRequest,
   TeacherLeaveRecord,
@@ -164,6 +168,10 @@ import {
   setCentralTermExamPublished,
   type CreateLocalExamPayload,
 } from './utils/examGovernanceEngine';
+import {
+  promoteStudentsToNextClass,
+  validateBenefitDistribution,
+} from './utils/classManagementEngine';
 import { INITIAL_BD_LOCATIONS } from './config/bdLocations';
 import {
   loadCompleteBangladeshLocations,
@@ -308,6 +316,9 @@ import {
   syncAcademicYearRecordToFirestore,
   syncAppSettingsToFirestore,
   syncAttendanceToFirestore,
+  syncBeneficiaryToFirestore,
+  syncBenefitDistributionToFirestore,
+  syncBenefitProgramToFirestore,
   syncClassToFirestore,
   syncEntityUserStatusInFirestore,
   syncExamRoutineToFirestore,
@@ -326,6 +337,7 @@ import {
   syncStudentToFirestore,
   syncStudentWithEnrollmentAtomicToFirestore,
   syncSubjectToFirestore,
+  syncTeacherAssignmentHistoryToFirestore,
   syncTeacherAssignmentToFirestore,
   syncTeacherToFirestore,
   loadUserOnboardingFromFirestore,
@@ -414,6 +426,12 @@ import {
   skipTutorial,
   type OnboardingProgressRecord,
 } from './utils/onboardingEngine';
+import {
+  isTransientNetworkSyncError,
+  loadOfflineSyncQueue,
+  saveOfflineSyncQueue,
+  type SerializedQueuedMutation,
+} from './utils/offlineSyncQueue';
 import {
   PREVIEW_ORIENTATION_STORAGE_KEY,
   PREVIEW_VIEW_MODE_STORAGE_KEY,
@@ -612,8 +630,11 @@ export default function App() {
   const [centralNavVersion, setCentralNavVersion] = useState(0);
 
   // Offline Queue & Sync State
-  const [isOffline, setIsOffline] = useState(false);
-  const [pendingSyncCount, setPendingSyncCount] = useState(0);
+  const initialOfflineQueue = useMemo(() => loadOfflineSyncQueue(), []);
+  const [isOffline, setIsOffline] = useState(
+    () => typeof navigator !== 'undefined' && navigator.onLine === false
+  );
+  const [pendingSyncCount, setPendingSyncCount] = useState(() => initialOfflineQueue.length);
 
   // Domain Data State (Auto-hydrated & persisted locally + synced to Firebase)
   const initialPersistedDomain = useMemo(() => loadPersistedDomainState(), []);
@@ -787,6 +808,23 @@ export default function App() {
   const [promotionHistory, setPromotionHistory] = useState<PromotionReleaseHistoryEntry[]>(
     () => initialPersistedDomain?.promotionHistory ?? []
   );
+  const [benefitPrograms, setBenefitPrograms] = useState<BenefitProgramRecord[]>(
+    () => initialPersistedDomain?.benefitPrograms ?? []
+  );
+  const [beneficiaryRecords, setBeneficiaryRecords] = useState<BeneficiaryRecord[]>(
+    () => initialPersistedDomain?.beneficiaryRecords ?? []
+  );
+  const [benefitDistributions, setBenefitDistributions] = useState<BenefitDistributionRecord[]>(
+    () => initialPersistedDomain?.benefitDistributions ?? []
+  );
+  const [teacherAssignmentHistory, setTeacherAssignmentHistory] = useState<TeacherAssignmentHistoryEntry[]>(
+    () => initialPersistedDomain?.teacherAssignmentHistory ?? []
+  );
+  const [admissionModalPrefill, setAdmissionModalPrefill] = useState<{
+    className: string;
+    section: string;
+    academicYear: string;
+  } | null>(null);
 
   const [academicYears, setAcademicYears] = useState<AcademicYearRecord[]>(
     () => initialPersistedDomain?.academicYears ?? []
@@ -1022,6 +1060,10 @@ export default function App() {
       teacherSubjectPermissions,
       promotionHistory,
       officialDocuments,
+      benefitPrograms,
+      beneficiaryRecords,
+      benefitDistributions,
+      teacherAssignmentHistory,
       requests,
       teacherRequests,
       studentRequests,
@@ -1036,6 +1078,7 @@ export default function App() {
     schools,
     teachers,
     students,
+    studentEnrollments,
     adminAccounts,
     registeredParents,
     notices,
@@ -1070,6 +1113,10 @@ export default function App() {
     teacherSubjectPermissions,
     promotionHistory,
     officialDocuments,
+    benefitPrograms,
+    beneficiaryRecords,
+    benefitDistributions,
+    teacherAssignmentHistory,
     requests,
     teacherRequests,
     studentRequests,
@@ -1243,19 +1290,192 @@ export default function App() {
     setTimeout(() => setToastMsg(null), 3200);
   }, []);
 
-  interface QueuedCloudMutation {
-    id: string;
-    collection: string;
-    action: 'upsert' | 'upsert_many' | 'delete' | 'set_map_entry' | 'replace_school_scope';
-    item?: Record<string, unknown>;
-    items?: Array<Record<string, unknown>>;
-    targetId?: string;
-    schoolId?: string;
-    mapKey?: string;
+  interface QueuedCloudMutation extends SerializedQueuedMutation {
     firestoreSync?: () => Promise<CloudSyncOutcome>;
   }
 
-  const offlineSyncQueueRef = useRef<QueuedCloudMutation[]>([]);
+  const offlineSyncQueueRef = useRef<QueuedCloudMutation[]>(initialOfflineQueue);
+  const lastListenerToastAtRef = useRef<number>(0);
+
+  const persistQueueSnapshot = useCallback(() => {
+    saveOfflineSyncQueue(
+      offlineSyncQueueRef.current.map(({ firestoreSync: _fn, ...serializable }) => serializable)
+    );
+    setPendingSyncCount(offlineSyncQueueRef.current.length);
+  }, []);
+
+  const replayFirestoreSyncForQueuedMutation = useCallback(
+    async (q: QueuedCloudMutation): Promise<CloudSyncOutcome> => {
+      if (!auth.currentUser?.emailVerified) {
+        return { ok: true };
+      }
+      if (q.firestoreSync) {
+        return q.firestoreSync();
+      }
+      if (q.needsFirestoreSync === false) {
+        return { ok: true };
+      }
+      if (q.action === 'delete' && q.targetId) {
+        const deleteMap: Record<string, string> = {
+          schools: 'schools',
+          teachers: 'teachers',
+          students: 'students',
+          parents: 'parents',
+          notices: 'notices',
+          fees: 'fees',
+          exams: 'exams',
+          examRoutines: 'exam_routines',
+          attendanceHistory: 'attendance',
+          classSections: 'classes',
+          academicSubjects: 'subjects',
+          academicYears: 'academic_years',
+          calendarEvents: 'academic_years',
+          routineSlots: 'routines',
+          masterRoutines: 'routines',
+          substitutePermissions: 'routines',
+          dailyLessons: 'lessons',
+          lessonPlans: 'lessons',
+          classworks: 'lessons',
+          assignments: 'lessons',
+          teacherAssignments: 'teacher_assignments',
+          teacherSchoolAssignments: 'teacher_assignments',
+          teacherAttendance: 'teacher_assignments',
+          teacherLeaves: 'teacher_assignments',
+          gradingRules: 'result_submissions',
+          subjectSubmissions: 'result_submissions',
+          resultAuditLogs: 'result_submissions',
+          schoolSubjects: 'school_configs',
+          masterSubjectFramework: 'school_configs',
+          subjectLockConfigs: 'school_configs',
+          dailyOpsList: 'school_configs',
+          holidayPlans: 'school_configs',
+          promotionHistory: 'school_configs',
+          officialDocuments: 'school_configs',
+          benefitPrograms: 'benefit_programs',
+          beneficiaryRecords: 'beneficiaries',
+          benefitDistributions: 'benefit_distributions',
+          teacherAssignmentHistory: 'teacher_assignment_history',
+        };
+        const fsCol = deleteMap[q.collection];
+        return fsCol ? deleteFirestoreDocStrict(fsCol, q.targetId) : { ok: true };
+      }
+
+      const syncSingleItem = async (item: Record<string, unknown>): Promise<CloudSyncOutcome> => {
+        const sid = q.schoolId || (typeof item.schoolId === 'string' ? item.schoolId : 'global');
+        switch (q.collection) {
+          case 'schools':
+            return syncSchoolToFirestore(item as unknown as SchoolRecord);
+          case 'teachers':
+            return syncTeacherToFirestore(item as unknown as TeacherRecord);
+          case 'students':
+            return syncStudentToFirestore(item as unknown as StudentRecord);
+          case 'parents':
+            return syncParentToFirestore(item as unknown as ParentAccountRecord, sid);
+          case 'notices':
+            return syncNoticeToFirestore(item as unknown as NoticeItem);
+          case 'fees':
+            return syncFeeToFirestore(item as unknown as FeeRecord);
+          case 'exams':
+            return syncExamToFirestore(item as unknown as ExamRecord);
+          case 'examRoutines':
+            return syncExamRoutineToFirestore(item as unknown as ExamRoutineRecord);
+          case 'attendanceHistory':
+            return syncAttendanceToFirestore(item as unknown as StudentAttendanceHistoryEntry);
+          case 'classSections':
+            return syncClassToFirestore(item as unknown as ClassSectionRoomConfig, sid);
+          case 'academicSubjects':
+            return syncSubjectToFirestore(item as unknown as AcademicSubjectConfig, sid);
+          case 'academicYears':
+            return syncAcademicYearRecordToFirestore('year', item as unknown as AcademicYearRecord, sid);
+          case 'calendarEvents':
+            return syncAcademicYearRecordToFirestore('calendar_event', item as unknown as AcademicCalendarEvent, sid);
+          case 'masterRoutines':
+            return syncRoutineToFirestore('master', item as unknown as MasterRoutineRecord, sid);
+          case 'routineSlots':
+            return syncRoutineToFirestore('slot', item as unknown as RoutineSlot, sid);
+          case 'substitutePermissions':
+            return syncRoutineToFirestore('substitute_permission', item as unknown as SubstitutePermissionRecord, sid);
+          case 'dailyLessons':
+            return syncLessonToFirestore('daily_lesson', item as unknown as DailyLessonHomeworkItem, sid);
+          case 'lessonPlans':
+            return syncLessonToFirestore('lesson_plan', item as unknown as LessonPlanItem, sid);
+          case 'classworks':
+            return syncLessonToFirestore('classwork', item as unknown as ClassworkItem, sid);
+          case 'assignments':
+            return syncLessonToFirestore('homework', item as unknown as AssignmentItem, sid);
+          case 'teacherAssignments':
+            return syncTeacherAssignmentToFirestore('subject_assignment', item as unknown as TeacherSubjectAssignment, sid);
+          case 'teacherSchoolAssignments':
+            return syncTeacherAssignmentToFirestore('school_assignment', item as unknown as TeacherSchoolAssignment, sid);
+          case 'teacherAttendance':
+            return syncTeacherAssignmentToFirestore('teacher_attendance', item as unknown as TeacherAttendanceLog, sid);
+          case 'teacherLeaves':
+            return syncTeacherAssignmentToFirestore('teacher_leave', item as unknown as TeacherLeaveRecord, sid);
+          case 'subjectSubmissions':
+            return syncResultSubmissionToFirestore('submission', item as unknown as SubjectResultSubmission, sid);
+          case 'gradingRules':
+            return syncResultSubmissionToFirestore('grading_rule', item as unknown as GradingRuleItem, sid);
+          case 'resultAuditLogs':
+            return syncResultSubmissionToFirestore('result_audit', item as unknown as ResultAuditEntry, sid);
+          case 'schoolSetupConfigs':
+            return syncSchoolConfigToFirestore('school_setup', q.mapKey || sid, sid, item);
+          case 'teacherSubjectPermissions':
+            return syncSchoolConfigToFirestore('teacher_permission', q.mapKey || sid, sid, item);
+          case 'schoolSubjects':
+            return syncSchoolSubjectHierarchyToFirestore(item as unknown as SchoolSubjectRecord);
+          case 'masterSubjectFramework':
+            return syncSchoolConfigToFirestore(
+              'master_framework',
+              String(item.id || ''),
+              'global',
+              item
+            );
+          case 'subjectLockConfigs':
+            return syncSchoolConfigToFirestore(
+              'subject_lock',
+              String(item.id || `${sid}__${String(item.academicYear || '2026')}`),
+              sid,
+              item
+            );
+          case 'dailyOpsList':
+            return syncSchoolConfigToFirestore(
+              'daily_ops',
+              String(item.id || `${sid}__${String(item.dateIso || '')}`),
+              sid,
+              item
+            );
+          case 'holidayPlans':
+            return syncSchoolConfigToFirestore('holiday', String(item.id || ''), sid, item);
+          case 'promotionHistory':
+            return syncSchoolConfigToFirestore('promotion', String(item.id || ''), sid, item);
+          case 'officialDocuments':
+            return syncSchoolConfigToFirestore('official_doc', String(item.id || ''), sid, item);
+          case 'benefitPrograms':
+            return syncBenefitProgramToFirestore(item as unknown as BenefitProgramRecord);
+          case 'beneficiaryRecords':
+            return syncBeneficiaryToFirestore(item as unknown as BeneficiaryRecord);
+          case 'benefitDistributions':
+            return syncBenefitDistributionToFirestore(item as unknown as BenefitDistributionRecord);
+          case 'teacherAssignmentHistory':
+            return syncTeacherAssignmentHistoryToFirestore(
+              item as unknown as TeacherAssignmentHistoryEntry
+            );
+          default:
+            return { ok: true };
+        }
+      };
+
+      if (q.action === 'upsert_many' && Array.isArray(q.items) && q.items.length > 0) {
+        const outcomes = await Promise.all(q.items.map((it) => syncSingleItem(it)));
+        return outcomes.find((r) => !r.ok) ?? { ok: true };
+      }
+      if (q.item) {
+        return syncSingleItem(q.item);
+      }
+      return { ok: true };
+    },
+    []
+  );
 
   const executeServerMutation = useCallback(
     async (payload: {
@@ -1329,9 +1549,11 @@ export default function App() {
           targetId: options.id,
           schoolId: options.schoolId,
           mapKey: options.mapKey,
+          needsFirestoreSync: Boolean(options.firestoreSync),
+          queuedAt: new Date().toISOString(),
           firestoreSync: options.firestoreSync,
         });
-        setPendingSyncCount(offlineSyncQueueRef.current.length);
+        persistQueueSnapshot();
         setRtdbSyncStatus('syncing');
         showToast(
           b(
@@ -1363,7 +1585,14 @@ export default function App() {
 
       const [fsOutcome, srvOutcome] = await Promise.all([fsPromise, srvPromise]);
 
-      if (fsOutcome.ok && !srvOutcome.ok && srvOutcome.errorCode === 'NETWORK_ERROR') {
+      const srvIsTransient =
+        !srvOutcome.ok &&
+        isTransientNetworkSyncError(srvOutcome.errorCode, srvOutcome.errorMessage);
+      const fsIsTransient =
+        !fsOutcome.ok &&
+        isTransientNetworkSyncError(fsOutcome.errorCode, fsOutcome.errorMessage);
+
+      if ((fsOutcome.ok && srvIsTransient) || (fsIsTransient && (srvOutcome.ok || srvIsTransient))) {
         offlineSyncQueueRef.current.push({
           id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           collection: options.collection,
@@ -1373,14 +1602,29 @@ export default function App() {
           targetId: options.id,
           schoolId: options.schoolId,
           mapKey: options.mapKey,
+          needsFirestoreSync: !fsOutcome.ok && Boolean(options.firestoreSync),
+          queuedAt: new Date().toISOString(),
+          firestoreSync: !fsOutcome.ok ? options.firestoreSync : undefined,
         });
-        setPendingSyncCount(offlineSyncQueueRef.current.length);
-        setRtdbSyncStatus('synced');
-        setRtdbSyncTick((v) => v + 1);
-        if (options.successToast) {
-          showToast(options.successToast);
+        persistQueueSnapshot();
+        if (fsOutcome.ok) {
+          setRtdbSyncStatus('synced');
+          setRtdbSyncTick((v) => v + 1);
+          if (options.successToast) {
+            showToast(options.successToast);
+          }
+          return { ok: true };
         }
-        return { ok: true };
+        setRtdbSyncStatus('syncing');
+        setRtdbSyncTick((v) => v + 1);
+        showToast(
+          b(
+            'নেটওয়ার্ক সংযোগ বিচ্ছিন্ন: পরিবর্তন লোকাল কিউতে রাখা হয়েছে, সংযোগ ফিরলে সিঙ্ক হবে।',
+            'Network interrupted: Change queued locally and will sync automatically when back online.',
+            lang
+          )
+        );
+        return { ok: false, errorCode: 'NETWORK_ERROR', errorMessage: 'Offline queued' };
       }
 
       if (!srvOutcome.ok || !fsOutcome.ok) {
@@ -1404,23 +1648,26 @@ export default function App() {
       }
       return { ok: true };
     },
-    [isOffline, lang, showToast, executeServerMutation]
+    [isOffline, lang, showToast, executeServerMutation, persistQueueSnapshot]
   );
 
   const flushOfflineSyncQueue = useCallback(async () => {
     if (offlineSyncQueueRef.current.length === 0) return;
+    if (authStatus !== 'authenticated') return;
     if (isOffline || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
 
     const pending = [...offlineSyncQueueRef.current];
     offlineSyncQueueRef.current = [];
     const failedBack: QueuedCloudMutation[] = [];
+    let syncedCount = 0;
+    let firstFatalError: string | undefined;
     setRtdbSyncStatus('syncing');
 
     for (const q of pending) {
       const fsRes =
-        auth.currentUser?.emailVerified && q.firestoreSync
-          ? await q.firestoreSync()
-          : { ok: true };
+        auth.currentUser?.emailVerified && q.needsFirestoreSync !== false
+          ? await replayFirestoreSyncForQueuedMutation(q)
+          : { ok: true as const };
       const srvRes = await executeServerMutation({
         collection: q.collection,
         action: q.action,
@@ -1430,26 +1677,57 @@ export default function App() {
         schoolId: q.schoolId,
         mapKey: q.mapKey,
       });
-      if (!fsRes.ok || !srvRes.ok) {
-        failedBack.push(q);
+
+      if (fsRes.ok && srvRes.ok) {
+        syncedCount += 1;
+        continue;
+      }
+
+      const fsRetryable =
+        fsRes.ok ||
+        isTransientNetworkSyncError(fsRes.errorCode, fsRes.errorMessage) ||
+        fsRes.errorCode === 'NOT_AUTHENTICATED';
+      const srvRetryable =
+        srvRes.ok ||
+        isTransientNetworkSyncError(srvRes.errorCode, srvRes.errorMessage) ||
+        srvRes.errorCode === 'NOT_AUTHENTICATED';
+
+      if (fsRetryable && srvRetryable) {
+        failedBack.push({
+          ...q,
+          needsFirestoreSync: !fsRes.ok,
+          firestoreSync: !fsRes.ok ? q.firestoreSync : undefined,
+        });
+      } else if (!firstFatalError) {
+        firstFatalError =
+          (!fsRes.ok ? fsRes.errorMessage : undefined) ||
+          srvRes.errorMessage ||
+          'Sync rejected by server rules';
       }
     }
 
     offlineSyncQueueRef.current = failedBack;
-    setPendingSyncCount(failedBack.length);
-    if (failedBack.length === 0) {
+    persistQueueSnapshot();
+    if (failedBack.length === 0 && !firstFatalError) {
       setRtdbSyncStatus('synced');
-      showToast(
-        b(
-          `${pending.length}টি অফলাইন পরিবর্তন সফলভাবে ডাটাবেজে সিঙ্ক হয়েছে।`,
-          `${pending.length} offline change(s) synced to cloud database.`,
-          lang
-        )
-      );
+      if (syncedCount > 0) {
+        showToast(
+          b(
+            `${syncedCount}টি অফলাইন পরিবর্তন সফলভাবে ডাটাবেজে সিঙ্ক হয়েছে।`,
+            `${syncedCount} offline change(s) synced to cloud database.`,
+            lang
+          )
+        );
+      }
     } else {
       setRtdbSyncStatus('error');
+      if (firstFatalError) {
+        showToast(
+          `${b('অফলাইন সিঙ্ক আংশিক ব্যর্থ', 'Offline sync partial error', lang)}: ${firstFatalError}`
+        );
+      }
     }
-  }, [isOffline, lang, showToast, executeServerMutation]);
+  }, [authStatus, isOffline, lang, showToast, executeServerMutation, persistQueueSnapshot, replayFirestoreSyncForQueuedMutation]);
 
   const examMarkDebounceRef = useRef<Record<string, number>>({});
   const pendingExamMarkRecordsRef = useRef<Record<string, ExamRecord>>({});
@@ -1536,10 +1814,10 @@ export default function App() {
   );
 
   useEffect(() => {
-    if (!isOffline) {
+    if (!isOffline && authStatus === 'authenticated') {
       void flushOfflineSyncQueue();
     }
-  }, [isOffline, flushOfflineSyncQueue]);
+  }, [isOffline, authStatus, flushOfflineSyncQueue]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -1744,9 +2022,6 @@ export default function App() {
       },
       ...prev,
     ]);
-    if (isOffline) {
-      setPendingSyncCount((c) => c + 1);
-    }
     if (auth.currentUser?.emailVerified) {
       void recordActivityLogInFirestore({
         actorRole: entry.role,
@@ -2352,6 +2627,10 @@ export default function App() {
             }
             mergeArr(setPromotionHistory, 'promotionHistory');
             mergeArr(setOfficialDocuments, 'officialDocuments');
+            mergeArr(setBenefitPrograms, 'benefitPrograms');
+            mergeArr(setBeneficiaryRecords, 'beneficiaryRecords');
+            mergeArr(setBenefitDistributions, 'benefitDistributions');
+            mergeArr(setTeacherAssignmentHistory, 'teacherAssignmentHistory');
             mergeArr(setLeaveRequests, 'leaveRequests');
             mergeArr(setMessages, 'messages');
             mergeArr(setContactAdminMessages, 'contactAdminMessages');
@@ -2372,7 +2651,7 @@ export default function App() {
               }
             }
           }
-        } else if (!resp.ok && resp.status >= 500) {
+        } else if (!resp.ok && (resp.status === 401 || resp.status === 403 || resp.status >= 500)) {
           hadError = true;
         }
       } catch {
@@ -2382,6 +2661,10 @@ export default function App() {
       if (!cancelled && auth.currentUser?.emailVerified) {
         try {
           const fsRes = await hydrateFirestoreCollections(fsScope);
+          if (!fsRes.ok && Object.keys(fsRes.errors).length > 0) {
+            console.warn('Firestore hydration partial errors:', fsRes.errors);
+            hadError = true;
+          }
           if (!cancelled) {
             const col = fsRes.collections;
             if (Array.isArray(col.schools) && col.schools.length > 0) {
@@ -2718,6 +3001,38 @@ export default function App() {
               if (proms.length > 0) setPromotionHistory((prev) => mergeDomainArraysById(prev, proms));
               if (docs.length > 0) setOfficialDocuments((prev) => mergeDomainArraysById(prev, docs));
             }
+            if (Array.isArray(col.benefit_programs) && col.benefit_programs.length > 0) {
+              setBenefitPrograms((prev) =>
+                mergeDomainArraysById(
+                  prev,
+                  col.benefit_programs.map((r) => ({ ...r, id: String(r.id || r.programId || r._docId) }) as unknown as BenefitProgramRecord)
+                )
+              );
+            }
+            if (Array.isArray(col.beneficiaries) && col.beneficiaries.length > 0) {
+              setBeneficiaryRecords((prev) =>
+                mergeDomainArraysById(
+                  prev,
+                  col.beneficiaries.map((r) => ({ ...r, id: String(r.id || r.beneficiaryId || r._docId) }) as unknown as BeneficiaryRecord)
+                )
+              );
+            }
+            if (Array.isArray(col.benefit_distributions) && col.benefit_distributions.length > 0) {
+              setBenefitDistributions((prev) =>
+                mergeDomainArraysById(
+                  prev,
+                  col.benefit_distributions.map((r) => ({ ...r, id: String(r.id || r.distributionId || r._docId) }) as unknown as BenefitDistributionRecord)
+                )
+              );
+            }
+            if (Array.isArray(col.teacher_assignment_history) && col.teacher_assignment_history.length > 0) {
+              setTeacherAssignmentHistory((prev) =>
+                mergeDomainArraysById(
+                  prev,
+                  col.teacher_assignment_history.map((r) => ({ ...r, id: String(r.id || r.entryId || r._docId) }) as unknown as TeacherAssignmentHistoryEntry)
+                )
+              );
+            }
           }
         } catch {
           hadError = true;
@@ -2753,6 +3068,18 @@ export default function App() {
       uid: authenticatedSession.uid,
     };
 
+    const handleFirestoreListenerError = (errMessage: string) => {
+      setRtdbSyncStatus('error');
+      setRtdbSyncTick((v) => v + 1);
+      const now = Date.now();
+      if (now - lastListenerToastAtRef.current > 15_000) {
+        lastListenerToastAtRef.current = now;
+        showToast(
+          `${b('রিয়েল-টাইম সিঙ্ক ত্রুটি', 'Real-time sync error', lang)}: ${errMessage}`
+        );
+      }
+    };
+
     const unsubSchools = subscribeFirestoreSchools(
       (remoteSchools) => {
         if (!remoteSchools || remoteSchools.length === 0) return;
@@ -2774,7 +3101,7 @@ export default function App() {
           return next;
         });
       },
-      undefined,
+      handleFirestoreListenerError,
       fsScope
     );
 
@@ -2815,7 +3142,7 @@ export default function App() {
           return next;
         });
       },
-      undefined,
+      handleFirestoreListenerError,
       fsScope
     );
 
@@ -2842,7 +3169,7 @@ export default function App() {
           return next;
         });
       },
-      undefined,
+      handleFirestoreListenerError,
       fsScope
     );
 
@@ -2869,7 +3196,7 @@ export default function App() {
           return next;
         });
       },
-      undefined,
+      handleFirestoreListenerError,
       fsScope
     );
 
@@ -2906,7 +3233,7 @@ export default function App() {
           }
         });
       },
-      undefined,
+      handleFirestoreListenerError,
       fsScope
     );
 
@@ -2922,7 +3249,7 @@ export default function App() {
           )
         );
       },
-      undefined,
+      handleFirestoreListenerError,
       fsScope
     );
 
@@ -2936,7 +3263,7 @@ export default function App() {
           )
         );
       },
-      undefined,
+      handleFirestoreListenerError,
       fsScope
     );
 
@@ -2950,7 +3277,7 @@ export default function App() {
           )
         );
       },
-      undefined,
+      handleFirestoreListenerError,
       fsScope
     );
 
@@ -2966,7 +3293,7 @@ export default function App() {
         if (years.length > 0) setAcademicYears((prev) => mergeDomainArraysById(prev, years));
         if (events.length > 0) setCalendarEvents((prev) => mergeDomainArraysById(prev, events));
       },
-      undefined,
+      handleFirestoreListenerError,
       fsScope
     );
 
@@ -2990,7 +3317,7 @@ export default function App() {
         if (att.length > 0) setTeacherAttendance((prev) => mergeDomainArraysById(prev, att));
         if (lvs.length > 0) setTeacherLeaves((prev) => mergeDomainArraysById(prev, lvs));
       },
-      undefined,
+      handleFirestoreListenerError,
       fsScope
     );
 
@@ -3010,7 +3337,7 @@ export default function App() {
         if (slots.length > 0) setRoutineSlots((prev) => mergeDomainArraysById(prev, slots));
         if (subs.length > 0) setSubstitutePermissions((prev) => mergeDomainArraysById(prev, subs));
       },
-      undefined,
+      handleFirestoreListenerError,
       fsScope
     );
 
@@ -3034,7 +3361,7 @@ export default function App() {
         if (cws.length > 0) setClassworks((prev) => mergeDomainArraysById(prev, cws));
         if (hws.length > 0) setAssignments((prev) => mergeDomainArraysById(prev, hws));
       },
-      undefined,
+      handleFirestoreListenerError,
       fsScope
     );
 
@@ -3048,7 +3375,7 @@ export default function App() {
           )
         );
       },
-      undefined,
+      handleFirestoreListenerError,
       fsScope
     );
 
@@ -3062,7 +3389,7 @@ export default function App() {
           )
         );
       },
-      undefined,
+      handleFirestoreListenerError,
       fsScope
     );
 
@@ -3078,7 +3405,7 @@ export default function App() {
           )
         );
       },
-      undefined,
+      handleFirestoreListenerError,
       fsScope
     );
 
@@ -3118,7 +3445,7 @@ export default function App() {
           })
         );
       },
-      undefined,
+      handleFirestoreListenerError,
       fsScope
     );
 
@@ -3138,7 +3465,7 @@ export default function App() {
         if (rules.length > 0) setGradingRules((prev) => mergeDomainArraysById(prev, rules));
         if (audits.length > 0) setResultAuditLogs((prev) => mergeDomainArraysById(prev, audits));
       },
-      undefined,
+      handleFirestoreListenerError,
       fsScope
     );
 
@@ -3152,7 +3479,7 @@ export default function App() {
           )
         );
       },
-      undefined,
+      handleFirestoreListenerError,
       fsScope
     );
 
@@ -3223,7 +3550,7 @@ export default function App() {
         if (proms.length > 0) setPromotionHistory((prev) => mergeDomainArraysById(prev, proms));
         if (docs.length > 0) setOfficialDocuments((prev) => mergeDomainArraysById(prev, docs));
       },
-      undefined,
+      handleFirestoreListenerError,
       fsScope
     );
 
@@ -3285,7 +3612,7 @@ export default function App() {
           setTeacherRequests((prev) => mergeDomainArraysById(prev, mappedTeacherReqs));
         }
       },
-      undefined,
+      handleFirestoreListenerError,
       fsScope
     );
 
@@ -4856,13 +5183,11 @@ export default function App() {
   const handleToggleOffline = () => {
     if (isOffline) {
       setIsOffline(false);
-      if (pendingSyncCount > 0) {
-        showToast(b(`${pendingSyncCount}টি অফলাইন রেকর্ড ক্লাউডে সিঙ্ক হয়েছে।`, `${pendingSyncCount} offline record(s) synced to cloud.`, lang));
-        setPendingSyncCount(0);
+      if (offlineSyncQueueRef.current.length === 0) {
+        showToast(b('অনলাইন সিঙ্ক পুনরায় সক্রিয় হয়েছে।', 'Online mode restored.', lang));
       }
     } else {
       setIsOffline(true);
-      setPendingSyncCount((c) => c + 1);
       showToast(b('অফলাইন কিউ সক্রিয় হয়েছে। পরিবর্তনগুলো সংরক্ষিত থাকবে।', 'Offline Queue enabled. Changes saved locally.', lang));
     }
   };
@@ -5243,7 +5568,7 @@ export default function App() {
     setRtdbSyncTick((v) => v + 1);
 
     try {
-      const resp = await authorizedApiFetch(resolveApiUrl('/api/portal/register'), {
+      const resp = await authorizedApiFetch('/api/portal/register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ entityType: 'school', payload: schoolWithUid }),
@@ -7797,7 +8122,7 @@ export default function App() {
     setRtdbSyncTick((v) => v + 1);
 
     try {
-      const resp = await authorizedApiFetch(resolveApiUrl('/api/portal/register'), {
+      const resp = await authorizedApiFetch('/api/portal/register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -11030,7 +11355,17 @@ export default function App() {
   };
 
   const handleCreateNoticeStructured = (payload: CreateNoticePayload) => {
-    const created = createNoticeRecord(payload);
+    const resolvedSchoolId =
+      payload.schoolId?.trim() ||
+      (role === 'school_admin'
+        ? schoolAdminOwnSchool?.id
+        : role === 'teacher'
+          ? teacherScopedSchoolId
+          : undefined);
+    const created = createNoticeRecord({
+      ...payload,
+      ...(resolvedSchoolId ? { schoolId: resolvedSchoolId } : {}),
+    });
     const prevNotices = notices;
     setNotices((prev) => [created, ...prev]);
     dispatchNotificationsForNotice(created);
@@ -11161,7 +11496,6 @@ export default function App() {
       action: 'upsert',
       item: updatedNotice as unknown as Record<string, unknown>,
       schoolId: updatedNotice.schoolId,
-      firestoreSync: () => syncNoticeToFirestore(updatedNotice),
     });
   };
 
@@ -11800,14 +12134,54 @@ export default function App() {
     historyEntry: PromotionReleaseHistoryEntry
   ) => {
     const prevStudents = students;
+    const prevEnrollments = studentEnrollments;
     const prevPromo = promotionHistory;
+    let nextEnrollments = prevEnrollments;
+    const affectedIds = new Set(historyEntry.studentIds);
+
+    if (historyEntry.actionType === 'promote' && historyEntry.targetClassName) {
+      const promoResult = promoteStudentsToNextClass({
+        studentIds: historyEntry.studentIds,
+        fromAcademicYear: historyEntry.sourceAcademicYear || '2026',
+        toAcademicYear: historyEntry.targetAcademicYear ?? String(Number(historyEntry.sourceAcademicYear || '2026') + 1),
+        toClassName: historyEntry.targetClassName,
+        toSection: 'A',
+        actorName: historyEntry.actorName,
+        actorRole: role === 'central_admin' || role === 'school_admin' || role === 'teacher' ? role : 'school_admin',
+        students: prevStudents,
+        enrollments: prevEnrollments,
+      });
+      nextEnrollments = promoResult.enrollments;
+    } else if (historyEntry.actionType === 'release') {
+      const stamp = new Date().toISOString();
+      nextEnrollments = prevEnrollments.map((enr) =>
+        enr.schoolId === historyEntry.schoolId &&
+        affectedIds.has(enr.studentId) &&
+        enr.isCurrent !== false
+          ? {
+              ...enr,
+              status: 'released',
+              isCurrent: false,
+              releasedAt: stamp,
+              updatedAt: stamp,
+            }
+          : enr
+      );
+    }
+
     setStudents(nextStudents);
+    setStudentEnrollments(nextEnrollments);
     setPromotionHistory((prev) => [historyEntry, ...prev]);
     persistArrayDelta({
       collection: 'students',
       prevList: prevStudents,
       nextList: nextStudents,
       firestoreSyncItem: (st) => syncStudentToFirestore(st),
+    });
+    persistArrayDelta({
+      collection: 'studentEnrollments',
+      prevList: prevEnrollments,
+      nextList: nextEnrollments,
     });
     void persistMutation({
       collection: 'promotionHistory',
@@ -11835,6 +12209,7 @@ export default function App() {
             ),
       onRollback: () => {
         setStudents(prevStudents);
+        setStudentEnrollments(prevEnrollments);
         setPromotionHistory(prevPromo);
       },
     });
@@ -11855,6 +12230,360 @@ export default function App() {
           : 'Released',
       reason: historyEntry.note,
     });
+  };
+
+  // === Complete Class Management & Beneficiary Handlers ===
+  const handleUpdateStudentAndEnrollments = (
+    nextStudents: StudentRecord[],
+    nextEnrollments: StudentEnrollmentRecord[],
+    messageBn: string,
+    messageEn: string
+  ) => {
+    const prevStudents = students;
+    const prevEnrollments = studentEnrollments;
+    setStudents(nextStudents);
+    setStudentEnrollments(nextEnrollments);
+    setSchools((prev) => reconcileSchoolEntityCounts(prev, nextStudents, teachers));
+    persistArrayDelta({
+      collection: 'students',
+      prevList: prevStudents,
+      nextList: nextStudents,
+      firestoreSyncItem: (st) => syncStudentToFirestore(st),
+    });
+    persistArrayDelta({
+      collection: 'studentEnrollments',
+      prevList: prevEnrollments,
+      nextList: nextEnrollments,
+    });
+    showToast(b(messageBn, messageEn, lang));
+  };
+
+  const handlePromoteStudentsFromClass = (
+    studentIds: string[],
+    toAcademicYear: string,
+    toClassName: string,
+    toSection: string
+  ) => {
+    if (!schoolAdminOwnSchool || studentIds.length === 0) return;
+    const sourceStu = students.find((s) => studentIds.includes(s.id));
+    const fromYear = sourceStu?.academicYear ?? '2026';
+    const actorName = schoolAdminOwnSchool.headTeacher || 'School Admin';
+    const result = promoteStudentsToNextClass({
+      studentIds,
+      fromAcademicYear: fromYear,
+      toAcademicYear,
+      toClassName,
+      toSection,
+      actorName,
+      actorRole: role === 'central_admin' ? 'central_admin' : 'school_admin',
+      students,
+      enrollments: studentEnrollments,
+    });
+    const entry: PromotionReleaseHistoryEntry = {
+      id: `promo-${Date.now().toString(36)}`,
+      schoolId: schoolAdminOwnSchool.id,
+      actionType: 'promote',
+      sourceAcademicYear: fromYear,
+      sourceClassName: sourceStu?.className ?? 'Class 1',
+      targetAcademicYear: toAcademicYear,
+      targetClassName: toClassName,
+      studentIds,
+      studentNames: studentIds.map((sid) => students.find((s) => s.id === sid)?.nameBn ?? sid),
+      actorName,
+      timestamp: new Date().toISOString(),
+      note: `Class promotion to ${toClassName} (${toSection})`,
+    };
+    handleCommitPromotionOrRelease(result.students, entry);
+  };
+
+  const handleSaveClassSectionFull = (cls: ClassSectionRoomConfig) => {
+    const prevClasses = classSections;
+    const exists = prevClasses.some((c) => c.id === cls.id);
+    const nextClasses = exists
+      ? prevClasses.map((c) => (c.id === cls.id ? cls : c))
+      : [cls, ...prevClasses];
+    setClassSections(nextClasses);
+    const scopeSchoolId = cls.schoolId || schoolAdminOwnSchool?.id || 'global';
+    void persistMutation({
+      collection: 'classSections',
+      action: 'upsert',
+      item: cls as unknown as Record<string, unknown>,
+      schoolId: scopeSchoolId,
+      firestoreSync: () => syncClassToFirestore(cls, scopeSchoolId),
+      successToast: b(`শ্রেণি সেটিংস (${cls.className}) সংরক্ষিত হয়েছে।`, `Class settings (${cls.className}) saved.`, lang),
+      onRollback: () => setClassSections(prevClasses),
+    });
+  };
+
+  const handleSaveTeacherAssignmentFull = (
+    assignment: TeacherSubjectAssignment,
+    historyEntry?: TeacherAssignmentHistoryEntry
+  ) => {
+    const prevAssignments = teacherAssignments;
+    const exists = prevAssignments.some((a) => a.id === assignment.id);
+    setTeacherAssignments(
+      exists
+        ? prevAssignments.map((a) => (a.id === assignment.id ? assignment : a))
+        : [assignment, ...prevAssignments]
+    );
+    const scopeSchoolId =
+      teachers.find((t) => t.id === assignment.teacherId)?.schoolId ??
+      schoolAdminOwnSchool?.id ??
+      'global';
+    void persistMutation({
+      collection: 'teacherAssignments',
+      action: 'upsert',
+      item: assignment as unknown as Record<string, unknown>,
+      schoolId: scopeSchoolId,
+      firestoreSync: () => syncTeacherAssignmentToFirestore('subject_assignment', assignment, scopeSchoolId),
+      successToast: b('শিক্ষক দায়িত্ব সংরক্ষিত হয়েছে।', 'Teacher assignment saved.', lang),
+      onRollback: () => setTeacherAssignments(prevAssignments),
+    });
+    if (historyEntry) {
+      const prevHist = teacherAssignmentHistory;
+      setTeacherAssignmentHistory((prev) => [historyEntry, ...prev]);
+      void persistMutation({
+        collection: 'teacherAssignmentHistory',
+        action: 'upsert',
+        item: historyEntry as unknown as Record<string, unknown>,
+        schoolId: historyEntry.schoolId,
+        firestoreSync: () => syncTeacherAssignmentHistoryToFirestore(historyEntry),
+        onRollback: () => setTeacherAssignmentHistory(prevHist),
+      });
+    }
+  };
+
+  const handleDeleteTeacherSubjectAssignment = (id: string) => {
+    const existing = teacherAssignments.find((a) => a.id === id);
+    if (!existing) return;
+    const prevAssignments = teacherAssignments;
+    setTeacherAssignments((prev) => prev.filter((a) => a.id !== id));
+    const scopeSchoolId =
+      teachers.find((t) => t.id === existing.teacherId)?.schoolId ??
+      schoolAdminOwnSchool?.id ??
+      'global';
+    void persistMutation({
+      collection: 'teacherAssignments',
+      action: 'delete',
+      id,
+      schoolId: scopeSchoolId,
+      successToast: b('শিক্ষক দায়িত্ব অপসারিত হয়েছে।', 'Teacher assignment removed.', lang),
+      onRollback: () => setTeacherAssignments(prevAssignments),
+    });
+  };
+
+  const handleSaveSchoolSubjectRecord = (subject: SchoolSubjectRecord) => {
+    const prev = schoolSubjects;
+    const exists = prev.some((s) => s.id === subject.id);
+    const next = exists ? prev.map((s) => (s.id === subject.id ? subject : s)) : [subject, ...prev];
+    handleChangeSchoolSubjectsList(next);
+    showToast(b(`বিষয় "${subject.nameBn}" সংরক্ষিত হয়েছে।`, `Subject "${subject.nameEn}" saved.`, lang));
+  };
+
+  const handleArchiveSchoolSubjectRecord = (id: string) => {
+    const next = schoolSubjects.map((s) =>
+      s.id === id ? { ...s, status: (s.status === 'archived' ? 'active' : 'archived') as 'active' | 'archived' } : s
+    );
+    handleChangeSchoolSubjectsList(next);
+    showToast(b('বিষয়ের অবস্থা আপডেট করা হয়েছে।', 'Subject archive status updated.', lang));
+  };
+
+  const handleSaveRoutineSlotRecord = (slot: RoutineSlot) => {
+    const prev = routineSlots;
+    const exists = prev.some((s) => s.id === slot.id);
+    const scopeSchoolId = slot.schoolId || schoolAdminOwnSchool?.id || 'global';
+    const nextSlot = { ...slot, schoolId: scopeSchoolId };
+    setRoutineSlots(exists ? prev.map((s) => (s.id === slot.id ? nextSlot : s)) : [...prev, nextSlot]);
+    void persistMutation({
+      collection: 'routineSlots',
+      action: 'upsert',
+      item: nextSlot as unknown as Record<string, unknown>,
+      schoolId: scopeSchoolId,
+      firestoreSync: () => syncRoutineToFirestore('slot', nextSlot, scopeSchoolId),
+      successToast: b('ক্লাস রুটিন পিরিয়ড সংরক্ষিত হয়েছে।', 'Class timetable period saved.', lang),
+      onRollback: () => setRoutineSlots(prev),
+    });
+  };
+
+  const handleDeleteRoutineSlotRecord = (id: string) => {
+    const existing = routineSlots.find((s) => s.id === id);
+    if (!existing) return;
+    const prev = routineSlots;
+    setRoutineSlots((p) => p.filter((s) => s.id !== id));
+    const scopeSchoolId = existing.schoolId || schoolAdminOwnSchool?.id || 'global';
+    void persistMutation({
+      collection: 'routineSlots',
+      action: 'delete',
+      id,
+      schoolId: scopeSchoolId,
+      successToast: b('রুটিন পিরিয়ড মুছে ফেলা হয়েছে।', 'Timetable slot removed.', lang),
+      onRollback: () => setRoutineSlots(prev),
+    });
+  };
+
+  const handleMarkClassAttendanceBatch = (entries: StudentAttendanceHistoryEntry[]) => {
+    if (entries.length === 0) return;
+    const prev = attendanceHistory;
+    const replaceKeys = new Set(entries.map((e) => `${e.studentId}__${e.dateIso}`));
+    const next = [
+      ...entries,
+      ...prev.filter((h) => !replaceKeys.has(`${h.studentId}__${h.dateIso}`)),
+    ];
+    setAttendanceHistory(next);
+    persistArrayDelta({
+      collection: 'attendanceHistory',
+      prevList: prev,
+      nextList: next,
+      firestoreSyncItem: (item) => syncAttendanceToFirestore(item),
+      successToast: b(`${entries.length} জন শিক্ষার্থীর উপস্থিতি সংরক্ষিত হয়েছে।`, `Saved attendance for ${entries.length} students.`, lang),
+    });
+  };
+
+  const handleCreateClassExamRecord = (exam: ExamRecord) => {
+    const prev = exams;
+    setExams([exam, ...prev]);
+    void persistMutation({
+      collection: 'exams',
+      action: 'upsert',
+      item: exam as unknown as Record<string, unknown>,
+      schoolId: exam.schoolId,
+      firestoreSync: () => syncExamToFirestore(exam),
+      successToast: b(`পরীক্ষা "${exam.titleBn}" সংরক্ষিত হয়েছে।`, `Exam "${exam.titleEn}" saved.`, lang),
+      onRollback: () => setExams(prev),
+    });
+  };
+
+  const handleUpdateClassExamRecord = (exam: ExamRecord) => {
+    const prev = exams;
+    setExams((p) => p.map((e) => (e.id === exam.id ? exam : e)));
+    void persistMutation({
+      collection: 'exams',
+      action: 'upsert',
+      item: exam as unknown as Record<string, unknown>,
+      schoolId: exam.schoolId,
+      firestoreSync: () => syncExamToFirestore(exam),
+      successToast: b('পরীক্ষা ও নম্বর আপডেট হয়েছে।', 'Exam & marks updated.', lang),
+      onRollback: () => setExams(prev),
+    });
+  };
+
+  const handlePublishDailyLessonFull = (lesson: DailyLessonHomeworkItem) => {
+    const prev = dailyLessons;
+    const exists = prev.some((d) => d.id === lesson.id);
+    setDailyLessons(exists ? prev.map((d) => (d.id === lesson.id ? lesson : d)) : [lesson, ...prev]);
+    void persistMutation({
+      collection: 'dailyLessons',
+      action: 'upsert',
+      item: lesson as unknown as Record<string, unknown>,
+      schoolId: lesson.schoolId,
+      firestoreSync: () => syncLessonToFirestore('daily_lesson', lesson, lesson.schoolId),
+      successToast: b('বাড়ির কাজ ও পড়া প্রকাশিত হয়েছে।', 'Homework & lesson published.', lang),
+      onRollback: () => setDailyLessons(prev),
+    });
+  };
+
+  const handleAddClassLessonPlanFull = (plan: LessonPlanItem) => {
+    const prev = lessonPlans;
+    setLessonPlans([plan, ...prev]);
+    const scopeSchoolId =
+      teachers.find((t) => t.id === plan.teacherId)?.schoolId ?? schoolAdminOwnSchool?.id ?? 'global';
+    void persistMutation({
+      collection: 'lessonPlans',
+      action: 'upsert',
+      item: plan as unknown as Record<string, unknown>,
+      schoolId: scopeSchoolId,
+      firestoreSync: () => syncLessonToFirestore('lesson_plan', plan, scopeSchoolId),
+      successToast: b('পাঠ পরিকল্পনা সংরক্ষিত হয়েছে।', 'Lesson plan added.', lang),
+      onRollback: () => setLessonPlans(prev),
+    });
+  };
+
+  const handleUpdateLessonPlanStatusFull = (id: string, status: LessonPlanItem['status']) => {
+    const existing = lessonPlans.find((p) => p.id === id);
+    if (!existing) return;
+    const prev = lessonPlans;
+    const updated = { ...existing, status };
+    setLessonPlans((p) => p.map((lp) => (lp.id === id ? updated : lp)));
+    const scopeSchoolId =
+      teachers.find((t) => t.id === existing.teacherId)?.schoolId ?? schoolAdminOwnSchool?.id ?? 'global';
+    void persistMutation({
+      collection: 'lessonPlans',
+      action: 'upsert',
+      item: updated as unknown as Record<string, unknown>,
+      schoolId: scopeSchoolId,
+      firestoreSync: () => syncLessonToFirestore('lesson_plan', updated, scopeSchoolId),
+      successToast: b('পাঠ পরিকল্পনার অবস্থা আপডেট হয়েছে।', 'Lesson plan status updated.', lang),
+      onRollback: () => setLessonPlans(prev),
+    });
+  };
+
+  const handleSaveBenefitProgramRecord = (program: BenefitProgramRecord) => {
+    const prev = benefitPrograms;
+    const exists = prev.some((p) => p.id === program.id);
+    setBenefitPrograms(exists ? prev.map((p) => (p.id === program.id ? program : p)) : [program, ...prev]);
+    void persistMutation({
+      collection: 'benefitPrograms',
+      action: 'upsert',
+      item: program as unknown as Record<string, unknown>,
+      schoolId: program.schoolId,
+      firestoreSync: () => syncBenefitProgramToFirestore(program),
+      successToast: b(`প্রোগ্রাম "${program.nameBn}" সংরক্ষিত হয়েছে।`, `Program "${program.nameEn}" saved.`, lang),
+      onRollback: () => setBenefitPrograms(prev),
+    });
+  };
+
+  const handleSaveBeneficiaryRecordItem = (record: BeneficiaryRecord) => {
+    const prev = beneficiaryRecords;
+    const exists = prev.some((bRec) => bRec.id === record.id);
+    setBeneficiaryRecords(
+      exists ? prev.map((bRec) => (bRec.id === record.id ? record : bRec)) : [record, ...prev]
+    );
+    void persistMutation({
+      collection: 'beneficiaryRecords',
+      action: 'upsert',
+      item: record as unknown as Record<string, unknown>,
+      schoolId: record.schoolId,
+      firestoreSync: () => syncBeneficiaryToFirestore(record),
+      successToast: b('সুবিধাভোগী তালিকা আপডেট হয়েছে।', 'Beneficiary record saved.', lang),
+      onRollback: () => setBeneficiaryRecords(prev),
+    });
+  };
+
+  const handleRecordBenefitDistributionSafe = async (
+    record: BenefitDistributionRecord
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const matchedBeneficiary = beneficiaryRecords.find((bRec) => bRec.id === record.beneficiaryId);
+    if (!matchedBeneficiary) {
+      const msg = b('সুবিধাভোগী রেকর্ড পাওয়া যায়নি।', 'Beneficiary record not found.', lang);
+      showToast(msg);
+      return { ok: false, error: msg };
+    }
+    const check = validateBenefitDistribution({
+      beneficiary: matchedBeneficiary,
+      periodKey: record.periodKey,
+      existingDistributions: benefitDistributions,
+      distributedAt: record.distributedAt,
+    });
+    if (!check.ok) {
+      const msg = b(check.reasonBn, check.reasonEn, lang);
+      showToast(msg);
+      return { ok: false, error: msg };
+    }
+    const prev = benefitDistributions;
+    setBenefitDistributions([record, ...prev]);
+    const outcome = await persistMutation({
+      collection: 'benefitDistributions',
+      action: 'upsert',
+      item: record as unknown as Record<string, unknown>,
+      schoolId: record.schoolId,
+      firestoreSync: () => syncBenefitDistributionToFirestore(record),
+      successToast: b(`${record.periodKey} মাসের বিতরণ সংরক্ষিত হয়েছে।`, `Distribution recorded for ${record.periodKey}.`, lang),
+      onRollback: () => setBenefitDistributions(prev),
+    });
+    const okOrOffline = outcome.ok || outcome.errorMessage === 'Offline queued';
+    return okOrOffline
+      ? { ok: true }
+      : { ok: false, error: outcome.errorMessage || 'Distribution rejected by server' };
   };
 
   const handlePersistOfficialDocuments = (
@@ -13328,6 +14057,34 @@ export default function App() {
               onCommitPromotionOrRelease={handleCommitPromotionOrRelease}
               onRecordEntryExitScan={handleRecordEntryExitScan}
               helpCenterElement={helpCenterElement}
+              studentEnrollments={studentEnrollments}
+              teacherAssignmentHistory={teacherAssignmentHistory}
+              benefitPrograms={benefitPrograms}
+              beneficiaryRecords={beneficiaryRecords}
+              benefitDistributions={benefitDistributions}
+              onOpenAdmissionModal={(prefill) => {
+                setAdmissionActorRole('school_admin');
+                setAdmissionModalPrefill(prefill);
+                setTeacherStudentAdmissionOpen(true);
+              }}
+              onUpdateStudentAndEnrollments={handleUpdateStudentAndEnrollments}
+              onPromoteStudentsFromClass={handlePromoteStudentsFromClass}
+              onSaveClassSectionRecord={handleSaveClassSectionFull}
+              onSaveTeacherAssignmentFull={handleSaveTeacherAssignmentFull}
+              onDeleteTeacherSubjectAssignment={handleDeleteTeacherSubjectAssignment}
+              onSaveSchoolSubjectRecord={handleSaveSchoolSubjectRecord}
+              onArchiveSchoolSubjectRecord={handleArchiveSchoolSubjectRecord}
+              onSaveRoutineSlotRecord={handleSaveRoutineSlotRecord}
+              onDeleteRoutineSlotRecord={handleDeleteRoutineSlotRecord}
+              onMarkClassAttendanceBatch={handleMarkClassAttendanceBatch}
+              onCreateClassExamRecord={handleCreateClassExamRecord}
+              onUpdateClassExamRecord={handleUpdateClassExamRecord}
+              onPublishDailyLessonRecord={handlePublishDailyLessonFull}
+              onAddClassLessonPlanRecord={handleAddClassLessonPlanFull}
+              onUpdateLessonPlanStatusRecord={handleUpdateLessonPlanStatusFull}
+              onSaveBenefitProgram={handleSaveBenefitProgramRecord}
+              onSaveBeneficiaryRecord={handleSaveBeneficiaryRecordItem}
+              onRecordBenefitDistribution={handleRecordBenefitDistributionSafe}
             />
           )}
 
@@ -13460,6 +14217,38 @@ export default function App() {
               onCommitPromotionOrRelease={handleCommitPromotionOrRelease}
               onRecordEntryExitScan={handleRecordEntryExitScan}
               helpCenterElement={helpCenterElement}
+              academicYears={academicYears}
+              studentEnrollments={studentEnrollments}
+              teacherAssignmentHistory={teacherAssignmentHistory}
+              classSections={classSections}
+              benefitPrograms={benefitPrograms}
+              beneficiaryRecords={beneficiaryRecords}
+              benefitDistributions={benefitDistributions}
+              onOpenAdmissionModal={(prefill) => {
+                setAdmissionActorRole('teacher');
+                setAdmissionModalPrefill(prefill);
+                setTeacherStudentAdmissionOpen(true);
+              }}
+              onUpdateStudentAndEnrollments={handleUpdateStudentAndEnrollments}
+              onMarkClassAttendanceBatch={handleMarkClassAttendanceBatch}
+              onCreateClassExamRecord={handleCreateClassExamRecord}
+              onUpdateClassExamRecord={handleUpdateClassExamRecord}
+              onPublishDailyLessonRecord={handlePublishDailyLessonFull}
+              onAddClassLessonPlanRecord={handleAddClassLessonPlanFull}
+              onUpdateLessonPlanStatusRecord={handleUpdateLessonPlanStatusFull}
+              onCreateNoticeRecord={(n) => {
+                const prevNotices = notices;
+                setNotices((prev) => [n, ...prev]);
+                void persistMutation({
+                  collection: 'notices',
+                  action: 'upsert',
+                  item: n as unknown as Record<string, unknown>,
+                  schoolId: n.schoolId,
+                  firestoreSync: () => syncNoticeToFirestore(n),
+                  successToast: b('শ্রেণি নোটিশ পাঠানো হয়েছে।', 'Class notice published.', lang),
+                  onRollback: () => setNotices(prevNotices),
+                });
+              }}
             />
           )}
 
@@ -13549,6 +14338,9 @@ export default function App() {
               rtdbSyncTick={rtdbSyncTick}
               settingsCenterElement={settingsCenterElement}
               helpCenterElement={helpCenterElement}
+              teacherAssignments={teacherAssignments}
+              schoolSubjects={schoolSubjects}
+              academicSubjects={academicSubjects}
             />
           )}
         </main>
@@ -13940,7 +14732,13 @@ export default function App() {
               autoActivate={admissionActorRole !== 'teacher'}
               locationDb={locationDb}
               postcodes={locationPostcodes}
-              onClose={() => setTeacherStudentAdmissionOpen(false)}
+              initialClassName={admissionModalPrefill?.className}
+              initialSection={admissionModalPrefill?.section}
+              initialAcademicYear={admissionModalPrefill?.academicYear}
+              onClose={() => {
+                setTeacherStudentAdmissionOpen(false);
+                setAdmissionModalPrefill(null);
+              }}
               onStudentAdmitted={handleAddStudent}
             />
           )}
@@ -14279,7 +15077,7 @@ export default function App() {
           setRtdbSyncStatus('syncing');
           setRtdbSyncTick((v) => v + 1);
           try {
-            const resp = await authorizedApiFetch(resolveApiUrl('/api/portal/register'), {
+            const resp = await authorizedApiFetch('/api/portal/register', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ entityType: 'guardian', payload: pendingParent }),

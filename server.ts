@@ -15,6 +15,9 @@ import type {
   ApprovalRequest,
   AssignmentItem,
   AuditLogEntry,
+  BeneficiaryRecord,
+  BenefitDistributionRecord,
+  BenefitProgramRecord,
   ClassSectionRoomConfig,
   ClassworkItem,
   ContactAdminMessage,
@@ -48,6 +51,7 @@ import type {
   SubjectYearLockConfig,
   SubstitutePermissionRecord,
   TeacherAttendanceLog,
+  TeacherAssignmentHistoryEntry,
   TeacherChangeRequest,
   TeacherLeaveRecord,
   TeacherMessageItem,
@@ -59,6 +63,10 @@ import type {
   UserLoginEventRecord,
   UserSecurityDeviceRecord,
 } from './src/types';
+import {
+  computeSchoolEnrollmentStatistics,
+  validateBenefitDistribution,
+} from './src/utils/classManagementEngine';
 import {
   createDefaultSettingsState,
   toggleSystemFeatureSafely,
@@ -82,9 +90,11 @@ import {
   createSlidingWindowRateLimiter,
   extractBearerToken,
   isCentralAdminEmail,
+  mergeFirebaseAndDbCallerIdentity,
   resolveAllowedCorsOrigin,
   signPortalBearerToken,
   verifyPortalBearerToken,
+  type ResolvedFirestoreIdentity,
   type VerifiedCaller,
 } from './src/utils/serverSecurity';
 import {
@@ -188,6 +198,10 @@ interface SharedDatabaseSchema {
   teacherSubjectPermissions: Record<string, TeacherSubjectPermissionConfig>;
   promotionHistory: PromotionReleaseHistoryEntry[];
   officialDocuments: OfficialDocumentRecord[];
+  benefitPrograms: BenefitProgramRecord[];
+  beneficiaryRecords: BeneficiaryRecord[];
+  benefitDistributions: BenefitDistributionRecord[];
+  teacherAssignmentHistory: TeacherAssignmentHistoryEntry[];
   leaveRequests: LeaveRequestItem[];
   messages: TeacherMessageItem[];
   contactAdminMessages: ContactAdminMessage[];
@@ -299,6 +313,10 @@ function createEmptySharedDb(): SharedDatabaseSchema {
     teacherSubjectPermissions: {},
     promotionHistory: [],
     officialDocuments: [],
+    benefitPrograms: [],
+    beneficiaryRecords: [],
+    benefitDistributions: [],
+    teacherAssignmentHistory: [],
     leaveRequests: [],
     messages: [],
     contactAdminMessages: [],
@@ -410,6 +428,10 @@ function ensureDbFile(): SharedDatabaseSchema {
       teacherSubjectPermissions: objOrEmpty(parsed.teacherSubjectPermissions),
       promotionHistory: arrOrEmpty(parsed.promotionHistory),
       officialDocuments: arrOrEmpty(parsed.officialDocuments),
+      benefitPrograms: arrOrEmpty(parsed.benefitPrograms),
+      beneficiaryRecords: arrOrEmpty(parsed.beneficiaryRecords),
+      benefitDistributions: arrOrEmpty(parsed.benefitDistributions),
+      teacherAssignmentHistory: arrOrEmpty(parsed.teacherAssignmentHistory),
       leaveRequests: arrOrEmpty(parsed.leaveRequests),
       messages: arrOrEmpty(parsed.messages),
       contactAdminMessages: arrOrEmpty(parsed.contactAdminMessages),
@@ -531,16 +553,29 @@ async function startServer() {
 
   const userProfileCache = new Map<
     string,
-    { cachedAt: number; role: VerifiedCaller['role']; schoolId?: string }
+    {
+      cachedAt: number;
+      role: VerifiedCaller['role'];
+      schoolId?: string;
+      teacherId?: string;
+      parentId?: string;
+      studentId?: string;
+    }
   >();
 
   async function resolveAuthoritativeFirestoreUserRole(
     uid: string,
     idToken: string
-  ): Promise<{ role: VerifiedCaller['role']; schoolId?: string }> {
+  ): Promise<ResolvedFirestoreIdentity> {
     const cached = userProfileCache.get(uid);
     if (cached && Date.now() - cached.cachedAt < 60_000) {
-      return { role: cached.role, schoolId: cached.schoolId };
+      return {
+        role: cached.role,
+        schoolId: cached.schoolId,
+        teacherId: cached.teacherId,
+        parentId: cached.parentId,
+        studentId: cached.studentId,
+      };
     }
     if (!configuredFirebaseProjectId) {
       return { role: 'authenticated_user' };
@@ -553,7 +588,7 @@ async function startServer() {
       )}/documents/users/${encodeURIComponent(uid)}`;
       const resp = await fetch(endpoint, {
         headers: { Authorization: `Bearer ${idToken}` },
-        signal: AbortSignal.timeout(3000),
+        signal: AbortSignal.timeout(5000),
       });
       if (!resp.ok) {
         return { role: 'authenticated_user' };
@@ -564,6 +599,9 @@ async function startServer() {
           status?: { stringValue?: string };
           isActive?: { booleanValue?: boolean };
           schoolId?: { stringValue?: string };
+          teacherId?: { stringValue?: string };
+          parentId?: { stringValue?: string };
+          studentId?: { stringValue?: string };
         };
       };
       const fields = docJson.fields;
@@ -571,6 +609,9 @@ async function startServer() {
       const isActive = fields?.isActive?.booleanValue;
       const rawRole = fields?.role?.stringValue;
       const schoolId = fields?.schoolId?.stringValue;
+      const teacherId = fields?.teacherId?.stringValue;
+      const parentId = fields?.parentId?.stringValue;
+      const studentId = fields?.studentId?.stringValue;
       if (status !== 'active' || isActive === false) {
         return { role: 'authenticated_user' };
       }
@@ -581,8 +622,15 @@ async function startServer() {
         rawRole === 'guardian'
           ? rawRole
           : 'authenticated_user';
-      userProfileCache.set(uid, { cachedAt: Date.now(), role: normalizedRole, schoolId });
-      return { role: normalizedRole, schoolId };
+      userProfileCache.set(uid, {
+        cachedAt: Date.now(),
+        role: normalizedRole,
+        schoolId,
+        teacherId,
+        parentId,
+        studentId,
+      });
+      return { role: normalizedRole, schoolId, teacherId, parentId, studentId };
     } catch {
       return { role: 'authenticated_user' };
     }
@@ -691,10 +739,18 @@ async function startServer() {
           return null;
         }
       }
+      let resolvedSchoolId = payload.schoolId;
+      let resolvedLinkedStudentIds = payload.linkedStudentIds;
       if (payload.role === 'guardian' && payload.parentId) {
         const par = db.parents.find((p) => p.id === payload.parentId);
         if (par && !evaluateParentAccountAccess(par).allowed) {
           return null;
+        }
+        if (par) {
+          resolvedSchoolId = resolvedSchoolId ?? par.schoolId;
+          if (Array.isArray(par.linkedChildIds) && par.linkedChildIds.length > 0) {
+            resolvedLinkedStudentIds = par.linkedChildIds;
+          }
         }
       }
       return {
@@ -706,11 +762,11 @@ async function startServer() {
         isCentralAdmin: false,
         role: payload.role,
         displayName: payload.displayName,
-        schoolId: payload.schoolId,
+        schoolId: resolvedSchoolId,
         teacherId: payload.teacherId,
         parentId: payload.parentId,
         guardianMobile: payload.guardianMobile,
-        linkedStudentIds: payload.linkedStudentIds,
+        linkedStudentIds: resolvedLinkedStudentIds,
         sessionEpoch: activeEpoch,
       };
     }
@@ -754,27 +810,21 @@ async function startServer() {
       }
 
       const resolved = await resolveAuthoritativeFirestoreUserRole(decoded.uid, token);
-      const dbMatch =
-        resolved.role === 'authenticated_user'
-          ? enrichCallerFromDbByEmailOrId(email, db)
-          : {};
-      const finalRole =
-        resolved.role !== 'authenticated_user'
-          ? resolved.role
-          : dbMatch.role ?? 'authenticated_user';
+      const dbMatch = enrichCallerFromDbByEmailOrId(email, db);
+      const merged = mergeFirebaseAndDbCallerIdentity(resolved, dbMatch);
       return {
         authenticated: true,
         authKind: 'firebase',
         uid: decoded.uid,
         email,
         emailVerified,
-        isCentralAdmin: finalRole === 'central_admin',
-        role: finalRole,
-        schoolId: resolved.schoolId ?? dbMatch.schoolId,
-        teacherId: dbMatch.teacherId,
-        parentId: dbMatch.parentId,
-        guardianMobile: dbMatch.guardianMobile,
-        linkedStudentIds: dbMatch.linkedStudentIds,
+        isCentralAdmin: merged.role === 'central_admin',
+        role: merged.role,
+        schoolId: merged.schoolId,
+        teacherId: merged.teacherId,
+        parentId: merged.parentId,
+        guardianMobile: merged.guardianMobile,
+        linkedStudentIds: merged.linkedStudentIds,
         sessionEpoch: Number(db.sessionEpochs?.[decoded.uid] ?? 1),
       };
     } catch {
@@ -1967,6 +2017,10 @@ async function startServer() {
           teacherSubjectPermissions: db.teacherSubjectPermissions,
           promotionHistory: db.promotionHistory,
           officialDocuments: db.officialDocuments,
+          benefitPrograms: db.benefitPrograms,
+          beneficiaryRecords: db.beneficiaryRecords,
+          benefitDistributions: db.benefitDistributions,
+          teacherAssignmentHistory: db.teacherAssignmentHistory,
           leaveRequests: db.leaveRequests,
           messages: db.messages,
           contactAdminMessages: db.contactAdminMessages,
@@ -2063,6 +2117,10 @@ async function startServer() {
           teacherSubjectPermissions: scopedTeacherPerms,
           promotionHistory: db.promotionHistory.filter((p) => inSchool(p.schoolId)),
           officialDocuments: db.officialDocuments.filter((d) => inSchool(d.schoolId)),
+          benefitPrograms: db.benefitPrograms.filter((bp) => inSchool(bp.schoolId)),
+          beneficiaryRecords: db.beneficiaryRecords.filter((br) => inSchool(br.schoolId)),
+          benefitDistributions: db.benefitDistributions.filter((bd) => inSchool(bd.schoolId)),
+          teacherAssignmentHistory: db.teacherAssignmentHistory.filter((th) => inSchool(th.schoolId)),
           leaveRequests: db.leaveRequests.filter((l) => schoolStudentIds.has(l.studentId)),
           messages: db.messages.filter((m) => schoolStudentIds.has(m.studentId)),
           deletedStudentIds: db.deletedStudentIds,
@@ -2154,6 +2212,8 @@ async function startServer() {
         leaveRequests: db.leaveRequests.filter((l) => linkedIds.has(l.studentId)),
         messages: db.messages.filter((m) => linkedIds.has(m.studentId)),
         schoolSubjects: db.schoolSubjects.filter((s) => childSchoolIds.has(s.schoolId)),
+        beneficiaryRecords: db.beneficiaryRecords.filter((b) => linkedIds.has(b.studentId)),
+        benefitDistributions: db.benefitDistributions.filter((d) => linkedIds.has(d.studentId)),
       },
     });
   });
@@ -2199,6 +2259,10 @@ async function startServer() {
     'subjectLockConfigs',
     'promotionHistory',
     'officialDocuments',
+    'benefitPrograms',
+    'beneficiaryRecords',
+    'benefitDistributions',
+    'teacherAssignmentHistory',
     'leaveRequests',
     'messages',
     'contactAdminMessages',
@@ -2245,6 +2309,10 @@ async function startServer() {
     'teacherSubjectPermissions',
     'promotionHistory',
     'officialDocuments',
+    'benefitPrograms',
+    'beneficiaryRecords',
+    'benefitDistributions',
+    'teacherAssignmentHistory',
     'leaveRequests',
     'messages',
     'contactAdminMessages',
@@ -2273,6 +2341,7 @@ async function startServer() {
     'teacherLeaves',
     'schoolSubjects',
     'notices',
+    'promotionHistory',
     'leaveRequests',
     'messages',
     'officialDocuments',
@@ -2696,6 +2765,53 @@ async function startServer() {
         }
       }
 
+      if (collection === 'benefitDistributions') {
+        const distPayload = sanitized as unknown as BenefitDistributionRecord;
+        const targetBeneficiary = db.beneficiaryRecords.find((b) => b.id === distPayload.beneficiaryId);
+        if (targetBeneficiary) {
+          const check = validateBenefitDistribution({
+            beneficiary: targetBeneficiary,
+            periodKey: distPayload.periodKey,
+            existingDistributions: db.benefitDistributions.filter((d) => d.id !== distPayload.id),
+            distributedAt: distPayload.distributedAt,
+          });
+          if (!check.ok) {
+            res.status(409).json({ ok: false, error: check.reasonEn });
+            return;
+          }
+        }
+      }
+
+      if (collection === 'studentEnrollments') {
+        const enrPayload = sanitized as unknown as StudentEnrollmentRecord;
+        if (
+          (enrPayload.status === 'active' || enrPayload.status === 'approved') &&
+          enrPayload.isCurrent !== false &&
+          enrPayload.schoolId &&
+          enrPayload.className
+        ) {
+          const rollConflict = db.studentEnrollments.find(
+            (e) =>
+              e.id !== enrPayload.id &&
+              e.studentId !== enrPayload.studentId &&
+              e.schoolId === enrPayload.schoolId &&
+              e.academicYear === enrPayload.academicYear &&
+              e.className === enrPayload.className &&
+              (e.section || 'A') === (enrPayload.section || 'A') &&
+              e.roll === enrPayload.roll &&
+              (e.status === 'active' || e.status === 'approved') &&
+              e.isCurrent !== false
+          );
+          if (rollConflict) {
+            res.status(409).json({
+              ok: false,
+              error: `Roll ${enrPayload.roll} is already assigned in ${enrPayload.className} (${enrPayload.section}) for ${enrPayload.academicYear}.`,
+            });
+            return;
+          }
+        }
+      }
+
       if (collection === 'schools' && typeof sanitized.loginPassword === 'string' && sanitized.loginPassword) {
         db.passwordOverrides[buildPasswordOverrideKey('school_admin', sanitized.id)] =
           sanitized.loginPassword;
@@ -2713,7 +2829,15 @@ async function startServer() {
       for (const rawItem of itemsToUpsert) {
         const stu = rawItem as unknown as StudentRecord;
         if (!stu?.id || !stu?.schoolId) continue;
-        const existingEnrIdx = db.studentEnrollments.findIndex((e) => e.studentId === stu.id);
+        const targetYear = stu.academicYear || '2026';
+        const existingEnrIdx = db.studentEnrollments.findIndex(
+          (e) =>
+            e.studentId === stu.id &&
+            e.schoolId === stu.schoolId &&
+            (!e.academicYear || e.academicYear === targetYear) &&
+            e.isCurrent !== false &&
+            e.status !== 'promoted'
+        );
         const actorRole: StudentEnrollmentRecord['admittedByRole'] =
           stu.admittedByTeacherId
             ? 'teacher'
@@ -2722,16 +2846,25 @@ async function startServer() {
               : 'school_admin';
         const nextEnr = buildStudentEnrollmentRecord(stu, actorRole, stu.admittedByTeacherId);
         if (existingEnrIdx >= 0) {
+          const prevEnr = db.studentEnrollments[existingEnrIdx];
           db.studentEnrollments[existingEnrIdx] = {
-            ...db.studentEnrollments[existingEnrIdx],
+            ...prevEnr,
             schoolId: stu.schoolId,
+            academicYear: targetYear,
             className: stu.className,
             section: stu.section,
             roll: stu.roll,
+            gender: stu.gender,
             status: nextEnr.status,
+            isCurrent: nextEnr.status === 'active' || nextEnr.status === 'pending',
+            admissionType: prevEnr.admissionType || nextEnr.admissionType,
             updatedAt: nextEnr.updatedAt,
           };
-        } else {
+        } else if (
+          !db.studentEnrollments.some(
+            (e) => e.studentId === stu.id && e.academicYear === targetYear && e.schoolId === stu.schoolId
+          )
+        ) {
           db.studentEnrollments.unshift(nextEnr);
         }
       }
@@ -2745,6 +2878,30 @@ async function startServer() {
       mutatedCount: itemsToUpsert.length,
       lastSyncedAt: db.lastSyncedAt,
     });
+  });
+
+  app.get('/api/school/statistics', async (req, res) => {
+    const caller = await authenticateCaller(req);
+    if (!caller || (!caller.isCentralAdmin && caller.role !== 'school_admin' && caller.role !== 'teacher')) {
+      res.status(caller ? 403 : 401).json({ ok: false, error: 'Authorized institutional access required.' });
+      return;
+    }
+    const db = ensureDbFile();
+    const requestedSchoolId = String(req.query.schoolId || caller.schoolId || '').trim();
+    if (!caller.isCentralAdmin && caller.schoolId && requestedSchoolId && requestedSchoolId !== caller.schoolId) {
+      res.status(403).json({ ok: false, error: 'Cross-school statistics access denied.' });
+      return;
+    }
+    const academicYear = String(req.query.academicYear || new Date().getFullYear()).trim();
+    const stats = computeSchoolEnrollmentStatistics({
+      schoolId: requestedSchoolId,
+      academicYear,
+      students: db.students,
+      enrollments: db.studentEnrollments,
+      beneficiaryRecords: db.beneficiaryRecords,
+      benefitDistributions: db.benefitDistributions,
+    });
+    res.json({ ok: true, statistics: stats });
   });
 
   // Strict Super Admin ONLY Account Profile & Unique ID Manager Endpoint

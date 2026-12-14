@@ -48,6 +48,9 @@ import type {
   AuditLogEntry,
   BdLocationDatabase,
   BdPostcodeRecord,
+  BeneficiaryRecord,
+  BenefitDistributionRecord,
+  BenefitProgramRecord,
   ClassSectionRoomConfig,
   ClassTestQuizItem,
   ClassworkItem,
@@ -86,6 +89,7 @@ import type {
   SchoolSubjectRecord,
   StudentAttendanceHistoryEntry,
   StudentChangeRequest,
+  StudentEnrollmentRecord,
   StudentRecord,
   StudentStatus,
   StudyMaterialItem,
@@ -93,6 +97,7 @@ import type {
   SubjectYearLockConfig,
   SubstitutePermissionRecord,
   SubstituteReason,
+  TeacherAssignmentHistoryEntry,
   TeacherLeaveRecord,
   TeacherMessageItem,
   TeacherRecord,
@@ -175,6 +180,7 @@ import {
 } from '../utils/parentLifecycle';
 import { resolveGenderAwareAvatar } from '../utils/userAccountProfileEngine';
 import { ContextualHelpButton } from './ContextualHelpButton';
+import { ClassManagementWorkspace } from './ClassManagementWorkspace';
 
 interface SchoolAdminViewsProps {
   activeTab: string;
@@ -420,6 +426,50 @@ interface SchoolAdminViewsProps {
   };
   locationDb?: BdLocationDatabase;
   locationPostcodes?: BdPostcodeRecord[];
+  // Complete Class Management System & Beneficiaries
+  studentEnrollments?: StudentEnrollmentRecord[];
+  teacherAssignmentHistory?: TeacherAssignmentHistoryEntry[];
+  benefitPrograms?: BenefitProgramRecord[];
+  beneficiaryRecords?: BeneficiaryRecord[];
+  benefitDistributions?: BenefitDistributionRecord[];
+  onOpenAdmissionModal?: (prefill: {
+    className: string;
+    section: string;
+    academicYear: string;
+  }) => void;
+  onUpdateStudentAndEnrollments?: (
+    nextStudents: StudentRecord[],
+    nextEnrollments: StudentEnrollmentRecord[],
+    messageBn: string,
+    messageEn: string
+  ) => void;
+  onPromoteStudentsFromClass?: (
+    studentIds: string[],
+    toAcademicYear: string,
+    toClassName: string,
+    toSection: string
+  ) => void;
+  onSaveClassSectionRecord?: (cls: ClassSectionRoomConfig) => void;
+  onSaveTeacherAssignmentFull?: (
+    assignment: TeacherSubjectAssignment,
+    historyEntry?: TeacherAssignmentHistoryEntry
+  ) => void;
+  onDeleteTeacherSubjectAssignment?: (id: string) => void;
+  onSaveSchoolSubjectRecord?: (subject: SchoolSubjectRecord) => void;
+  onArchiveSchoolSubjectRecord?: (id: string) => void;
+  onSaveRoutineSlotRecord?: (slot: RoutineSlot) => void;
+  onDeleteRoutineSlotRecord?: (id: string) => void;
+  onMarkClassAttendanceBatch?: (entries: StudentAttendanceHistoryEntry[]) => void;
+  onCreateClassExamRecord?: (exam: ExamRecord) => void;
+  onUpdateClassExamRecord?: (exam: ExamRecord) => void;
+  onPublishDailyLessonRecord?: (lesson: DailyLessonHomeworkItem) => void;
+  onAddClassLessonPlanRecord?: (plan: LessonPlanItem) => void;
+  onUpdateLessonPlanStatusRecord?: (id: string, status: LessonPlanItem['status']) => void;
+  onSaveBenefitProgram?: (program: BenefitProgramRecord) => void;
+  onSaveBeneficiaryRecord?: (record: BeneficiaryRecord) => void;
+  onRecordBenefitDistribution?: (
+    record: BenefitDistributionRecord
+  ) => Promise<{ ok: boolean; error?: string } | void> | { ok: boolean; error?: string } | void;
 }
 
 export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
@@ -581,6 +631,30 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
   onRecordEntryExitScan,
   locationDb,
   locationPostcodes,
+  studentEnrollments = [],
+  teacherAssignmentHistory = [],
+  benefitPrograms = [],
+  beneficiaryRecords = [],
+  benefitDistributions = [],
+  onOpenAdmissionModal,
+  onUpdateStudentAndEnrollments,
+  onPromoteStudentsFromClass,
+  onSaveClassSectionRecord,
+  onSaveTeacherAssignmentFull,
+  onDeleteTeacherSubjectAssignment,
+  onSaveSchoolSubjectRecord,
+  onArchiveSchoolSubjectRecord,
+  onSaveRoutineSlotRecord,
+  onDeleteRoutineSlotRecord,
+  onMarkClassAttendanceBatch,
+  onCreateClassExamRecord,
+  onUpdateClassExamRecord,
+  onPublishDailyLessonRecord,
+  onAddClassLessonPlanRecord,
+  onUpdateLessonPlanStatusRecord,
+  onSaveBenefitProgram,
+  onSaveBeneficiaryRecord,
+  onRecordBenefitDistribution,
 }) => {
   const [classFilter, setClassFilter] = useState('all');
   const [payMethod, setPayMethod] = useState<FeeRecord['method']>('bKash');
@@ -611,6 +685,7 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
   const [parentStatusFilter, setParentStatusFilter] = useState<ParentStatusFilter>('ALL');
   const [parentPage, setParentPage] = useState(1);
   const [editingParentId, setEditingParentId] = useState<string | null>(null);
+  const [showLegacyClassSetup, setShowLegacyClassSetup] = useState(false);
 
   const openParentProfile = (parentId: string, subTab: ParentProfileSubTab = 'overview') => {
     const targetParent = registeredParents.find((p) => p.id === parentId);
@@ -625,6 +700,7 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
   useEffect(() => {
     setVisitingParentId(null);
     setEditingParentId(null);
+    setShowLegacyClassSetup(false);
   }, [activeTab]);
 
   useEffect(() => {
@@ -2278,6 +2354,73 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
     );
   }
 
+  // Complete Centralized Class Management System (Classes & Sections tab)
+  if (activeTab === 'classes' && !showLegacyClassSetup) {
+    return (
+      <ClassManagementWorkspace
+        lang={lang}
+        mode="school_admin"
+        school={ownSchool}
+        actorName={ownSchool.headTeacher || ownSchool.nameBn}
+        actorRole="school_admin"
+        academicYear={
+          academicYears.find((y) => y.isCurrent)?.yearLabel ??
+          ownSchool.academicYear ??
+          '2026'
+        }
+        academicYears={academicYears}
+        students={students}
+        studentEnrollments={studentEnrollments}
+        teachers={teachers}
+        teacherAssignments={teacherAssignments}
+        teacherSchoolAssignments={teacherSchoolAssignments}
+        teacherAssignmentHistory={teacherAssignmentHistory}
+        classSections={classSections}
+        schoolSetup={schoolSetup}
+        subjects={subjects}
+        schoolSubjects={schoolSubjects}
+        routineSlots={routineSlots}
+        substitutePermissions={substitutePermissions}
+        attendanceHistory={attendanceHistory}
+        exams={exams}
+        dailyLessons={dailyLessons}
+        lessonPlans={lessonPlans}
+        notices={notices}
+        benefitPrograms={benefitPrograms}
+        beneficiaryRecords={beneficiaryRecords}
+        benefitDistributions={benefitDistributions}
+        onOpenAdmissionModal={(prefill) => {
+          if (onOpenAdmissionModal) {
+            onOpenAdmissionModal(prefill);
+          } else {
+            onOpenAddStudent();
+          }
+        }}
+        onUpdateStudentAndEnrollments={onUpdateStudentAndEnrollments}
+        onPromoteStudents={onPromoteStudentsFromClass}
+        onAddOrUpdateClassSection={onSaveClassSectionRecord}
+        onAddOrUpdateTeacherSubjectAssignment={onSaveTeacherAssignmentFull}
+        onDeleteTeacherSubjectAssignment={onDeleteTeacherSubjectAssignment}
+        onSaveSchoolSubject={onSaveSchoolSubjectRecord}
+        onArchiveSchoolSubject={onArchiveSchoolSubjectRecord}
+        onSaveRoutineSlot={onSaveRoutineSlotRecord}
+        onDeleteRoutineSlot={onDeleteRoutineSlotRecord}
+        onMarkStudentAttendance={onMarkClassAttendanceBatch}
+        onCreateExam={onCreateClassExamRecord}
+        onUpdateExam={onUpdateClassExamRecord}
+        onPublishDailyLesson={onPublishDailyLessonRecord}
+        onAddLessonPlan={onAddClassLessonPlanRecord}
+        onUpdateLessonPlanStatus={onUpdateLessonPlanStatusRecord}
+        onCreateNotice={onAddNotice}
+        onSaveBenefitProgram={onSaveBenefitProgram}
+        onSaveBeneficiaryRecord={onSaveBeneficiaryRecord}
+        onRecordBenefitDistribution={onRecordBenefitDistribution}
+        onSelectStudentProfile={onInspectStudent}
+        onOpenAcademicSetup={() => setShowLegacyClassSetup(true)}
+      />
+    );
+  }
+
   // Academic Management System (All 34 Modules Unified with School Profile)
   if (
     activeTab === 'academics' ||
@@ -2298,6 +2441,20 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
 
     return (
       <div className="space-y-5">
+        {activeTab === 'classes' && showLegacyClassSetup && (
+          <div className="bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-semibold text-blue-900 dark:text-blue-200">
+              {b('শ্রেণি ও শাখা কাঠামো সেটআপ মোড', 'Class & Section Structure Setup Mode', lang)}
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowLegacyClassSetup(false)}
+              className="px-3 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-semibold cursor-pointer"
+            >
+              {b('← ক্লাস ম্যানেজমেন্টে ফিরে যান', '← Back to Class Management', lang)}
+            </button>
+          </div>
+        )}
         {activeTab === 'reports' && (
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 no-print">
             <div>

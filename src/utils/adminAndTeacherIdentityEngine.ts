@@ -755,6 +755,7 @@ export interface Student6PartAdmissionPayload {
   admittedByTeacherId?: string;
   admittedByTeacherName?: string;
   autoActivate?: boolean;
+  admissionType?: 'new' | 'transfer_in' | 'promotion';
 }
 
 export function resolveSchoolActiveAdmissionStructure(
@@ -813,17 +814,29 @@ export function resolveSchoolActiveAdmissionStructure(
 export function buildStudentEnrollmentRecord(
   student: StudentRecord,
   admittedByRole: Role = 'school_admin',
-  admittedByTeacherId?: string
+  admittedByTeacherId?: string,
+  admissionTypeOverride?: 'new' | 'transfer_in' | 'promotion'
 ): StudentEnrollmentRecord {
   const nowIso = new Date().toISOString();
   const status: StudentEnrollmentRecord['status'] =
-    student.status === 'active'
-      ? 'active'
-      : student.status === 'rejected'
-        ? 'rejected'
-        : student.status === 'withdrawn' || student.status === 'deactivated' || student.status === 'archived'
-          ? 'withdrawn'
-          : 'pending';
+    student.enrollmentStatus === 'promoted'
+      ? 'promoted'
+      : student.enrollmentStatus === 'released'
+        ? 'released'
+        : student.status === 'active'
+          ? 'active'
+          : student.status === 'rejected'
+            ? 'rejected'
+            : student.status === 'withdrawn' || student.status === 'deactivated' || student.status === 'archived'
+              ? 'withdrawn'
+              : 'pending';
+  const inferredAdmissionType: 'new' | 'transfer_in' | 'promotion' =
+    admissionTypeOverride ||
+    (student.previousSchoolInfo &&
+    !student.previousSchoolInfo.notApplicable &&
+    student.previousSchoolInfo.schoolName
+      ? 'transfer_in'
+      : 'new');
   return {
     id: `ENR-${student.id}`,
     studentId: student.id,
@@ -833,6 +846,9 @@ export function buildStudentEnrollmentRecord(
     section: student.section || 'Section A',
     roll: student.roll,
     status,
+    admissionType: inferredAdmissionType,
+    gender: student.gender,
+    isCurrent: status === 'active' || status === 'pending',
     admittedByRole,
     ...(admittedByTeacherId ? { admittedByTeacherId } : {}),
     ...(student.admittedByTeacherName ? { admittedByName: student.admittedByTeacherName } : {}),
@@ -990,7 +1006,8 @@ export function admitStudent6Part(
   const enrollment = buildStudentEnrollmentRecord(
     student,
     admittedByRole,
-    payload.admittedByTeacherId
+    payload.admittedByTeacherId,
+    payload.admissionType
   );
 
   return { ok: true, student, enrollment, credentials };

@@ -21,6 +21,7 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import type {
+  AcademicSubjectConfig,
   AssignmentItem,
   ClassworkItem,
   DailyLessonHomeworkItem,
@@ -37,12 +38,14 @@ import type {
   OfficialDocumentTemplate,
   RoutineSlot,
   SchoolRecord,
+  SchoolSubjectRecord,
   StudentAttendanceHistoryEntry,
   StudentChangeRequest,
   StudentImportantFieldKey,
   StudentRecord,
   StudyMaterialItem,
   TeacherRecord,
+  TeacherSubjectAssignment,
 } from '../types';
 import { AVATARS } from '../config/systemDefaults';
 import {
@@ -489,6 +492,9 @@ interface StudentPortalViewProps {
   onOpenPhotoEditor?: () => void;
   rtdbSyncTick?: number;
   settingsCenterElement?: React.ReactNode;
+  teacherAssignments?: TeacherSubjectAssignment[];
+  schoolSubjects?: SchoolSubjectRecord[];
+  academicSubjects?: AcademicSubjectConfig[];
 }
 
 export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
@@ -528,6 +534,9 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
   onOpenPhotoEditor,
   rtdbSyncTick = 0,
   settingsCenterElement,
+  teacherAssignments = [],
+  schoolSubjects = [],
+  academicSubjects = [],
 }) => {
   const [changeModalOpen, setChangeModalOpen] = useState(false);
   const [selectedMarksheetOpen, setSelectedMarksheetOpen] = useState(false);
@@ -863,6 +872,118 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
         activeTab === 'classes' ||
         activeTab === 'routine') && (
         <div className="space-y-6">
+          {activeTab === 'classes' && (() => {
+            const classAssignments = teacherAssignments.filter(
+              (ta) => ta.className === student.className && (!ta.section || ta.section === student.section)
+            );
+            const classTeacherAssign = classAssignments[0];
+            const classTeacherRecord = classTeacherAssign
+              ? teachers.find((t) => t.id === classTeacherAssign.teacherId)
+              : undefined;
+            const classSlots = routineSlots.filter(
+              (sl) => sl.className === student.className && (!sl.section || sl.section === student.section)
+            );
+            const classSubjectNames = Array.from(
+              new Set([
+                ...schoolSubjects
+                  .filter((ss) => ss.schoolId === student.schoolId && ss.className === student.className && ss.status !== 'archived')
+                  .map((ss) => b(ss.nameBn, ss.nameEn, lang)),
+                ...academicSubjects
+                  .filter((as) => !as.className || as.className === student.className)
+                  .map((as) => b(as.nameBn, as.nameEn, lang)),
+                ...classAssignments.map((ca) => b(ca.subjectBn, ca.subjectEn, lang)),
+                ...classSlots.map((sl) => b(sl.subjectBn, sl.subjectEn, lang)),
+              ].filter(Boolean))
+            );
+            return (
+              <div
+                data-testid="student-class-overview-readonly"
+                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4 text-xs"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                      {b('আমার শ্রেণির তথ্য (শুধুমাত্র দেখার জন্য)', 'My Class Overview (Read-Only)', lang)}
+                    </h2>
+                    <p className="text-slate-500 mt-0.5">
+                      {student.className} ({student.section}) · {b('শিক্ষাবর্ষ', 'Academic Year', lang)} {student.academicYear} · {b('রোল', 'Roll', lang)} {student.roll}
+                    </p>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 font-bold">
+                    {b('উপস্থিতি:', 'Attendance:', lang)} {student.attendancePct}%
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60">
+                    <div className="text-slate-500">{b('শ্রেণি শিক্ষক', 'Class Teacher', lang)}</div>
+                    <div className="font-bold text-slate-900 dark:text-white mt-0.5">
+                      {classTeacherRecord
+                        ? b(classTeacherRecord.nameBn, classTeacherRecord.nameEn, lang)
+                        : classTeacherAssign?.teacherName ?? b('নির্ধারিত হচ্ছে', 'To be assigned', lang)}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60">
+                    <div className="text-slate-500">{b('মোট বিষয়', 'Subjects', lang)}</div>
+                    <div className="font-bold text-slate-900 dark:text-white mt-0.5 tabular-nums">
+                      {classSubjectNames.length}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60">
+                    <div className="text-slate-500">{b('চলমান পড়া ও বাড়ির কাজ', 'Homework & Lessons', lang)}</div>
+                    <div className="font-bold text-slate-900 dark:text-white mt-0.5 tabular-nums">
+                      {myAssignments.filter((a) => a.status === 'pending').length} {b('টি বাকি', 'pending', lang)}
+                    </div>
+                  </div>
+                </div>
+
+                {classSubjectNames.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="font-semibold text-slate-700 dark:text-slate-300">
+                      {b('শ্রেণির বিষয় ও শিক্ষকবৃন্দ', 'Subjects & Teachers', lang)}
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {classSubjectNames.map((subLabel) => (
+                        <span
+                          key={subLabel}
+                          className="px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 text-blue-800 dark:text-blue-300 font-semibold"
+                        >
+                          {subLabel}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="space-y-2">
+                  <div className="font-semibold text-slate-700 dark:text-slate-300">
+                    {b('আজকের ক্লাস সূচি', "Today's Timetable", lang)}
+                  </div>
+                  {classSlots.length === 0 ? (
+                    <p className="text-slate-500">{b('আজকের কোনো রুটিন স্লট পাওয়া যায়নি।', 'No routine slots scheduled today.', lang)}</p>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                      {classSlots.map((slot) => (
+                        <div key={slot.id} className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+                          <div>
+                            <div className="font-semibold text-slate-900 dark:text-white">
+                              {b(slot.subjectBn, slot.subjectEn, lang)}
+                            </div>
+                            <div className="text-slate-500">
+                              {slot.substituteTeacher ?? slot.teacherName} · Room {slot.room}
+                            </div>
+                          </div>
+                          <span className="font-mono text-[11px] font-semibold text-blue-700 dark:text-blue-400">
+                            {slot.timeRange}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
           {activeTab === 'routine' && (
             <div className="space-y-5">
               <RoutineManagementSystem

@@ -1124,7 +1124,14 @@
         "className": { "type": "string", "minLength": 1, "maxLength": 64 },
         "section": { "type": "string", "minLength": 1, "maxLength": 32 },
         "roll": { "type": "integer" },
-        "status": { "type": "string", "enum": ["pending", "active", "withdrawn", "rejected"] },
+        "status": { "type": "string", "enum": ["active", "pending", "approved", "under_review", "suspended", "rejected", "deactivated", "archived", "withdrawn", "promoted", "released"] },
+        "admissionType": { "type": "string", "enum": ["new", "transfer_in", "promotion"] },
+        "gender": { "type": "string", "enum": ["Male", "Female", "Other"] },
+        "isCurrent": { "type": "boolean" },
+        "previousClassName": { "type": "string", "maxLength": 64 },
+        "previousSection": { "type": "string", "maxLength": 32 },
+        "withdrawnAt": { "type": "string", "maxLength": 32 },
+        "releasedAt": { "type": "string", "maxLength": 32 },
         "admittedByRole": { "type": "string", "enum": ["central_admin", "school_admin", "teacher"] },
         "admittedByTeacherId": { "type": "string", "maxLength": 64 },
         "admittedByName": { "type": "string", "maxLength": 120 },
@@ -1133,6 +1140,95 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["enrollmentId", "studentId", "schoolId", "ownerUid", "academicYear", "className", "section", "roll", "status", "admittedByRole", "enrolledAt", "createdAt", "updatedAt"]
+    },
+    "BenefitProgramRecord": {
+      "title": "BenefitProgramRecord",
+      "description": "School-level stipend, textbook, or educational support program definition.",
+      "type": "object",
+      "properties": {
+        "programId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "schoolId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "academicYear": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "nameBn": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "nameEn": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": { "type": "string", "enum": ["Government Stipend", "Free Textbooks", "Educational Materials", "Financial Assistance", "Special Student Support", "Other"] },
+        "distributionFrequency": { "type": "string", "enum": ["monthly", "quarterly", "annual", "one_time"] },
+        "defaultAmount": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "paused", "archived"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["programId", "schoolId", "ownerUid", "academicYear", "nameBn", "nameEn", "category", "distributionFrequency", "status", "createdAt", "updatedAt"]
+    },
+    "BeneficiaryRecord": {
+      "title": "BeneficiaryRecord",
+      "description": "Student assignment to a school benefit program with eligibility status and period.",
+      "type": "object",
+      "properties": {
+        "beneficiaryId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "schoolId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "academicYear": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "className": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "section": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "programId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "programName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": { "type": "string", "enum": ["Government Stipend", "Free Textbooks", "Educational Materials", "Financial Assistance", "Special Student Support", "Other"] },
+        "distributionFrequency": { "type": "string", "enum": ["monthly", "quarterly", "annual", "one_time"] },
+        "eligibilityStatus": { "type": "string", "enum": ["approved", "pending", "suspended", "discontinued"] },
+        "benefitAmount": { "type": "number" },
+        "startDate": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "endDate": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["beneficiaryId", "schoolId", "ownerUid", "academicYear", "studentId", "studentName", "className", "section", "programId", "programName", "category", "distributionFrequency", "eligibilityStatus", "benefitAmount", "startDate", "createdAt", "updatedAt"]
+    },
+    "BenefitDistributionRecord": {
+      "title": "BenefitDistributionRecord",
+      "description": "Period-keyed benefit disbursement ledger preventing duplicate payouts per period.",
+      "type": "object",
+      "properties": {
+        "distributionId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "schoolId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "academicYear": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "beneficiaryId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "programId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "enum": ["Government Stipend", "Free Textbooks", "Educational Materials", "Financial Assistance", "Special Student Support", "Other"] },
+        "periodKey": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "amount": { "type": "number" },
+        "distributionStatus": { "type": "string", "enum": ["received", "pending", "cancelled"] },
+        "distributedAt": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "distributedBy": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["distributionId", "schoolId", "ownerUid", "academicYear", "beneficiaryId", "studentId", "programId", "category", "periodKey", "amount", "distributionStatus", "distributedAt", "distributedBy", "createdAt", "updatedAt"]
+    },
+    "TeacherAssignmentHistoryEntry": {
+      "title": "TeacherAssignmentHistoryEntry",
+      "description": "Audit log of class teacher and subject teacher assignments or replacements.",
+      "type": "object",
+      "properties": {
+        "entryId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "schoolId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "academicYear": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "className": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "section": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "assignmentType": { "type": "string", "enum": ["class_teacher", "subject_teacher"] },
+        "newTeacherId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "newTeacherName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "changedBy": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "changedAt": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["entryId", "schoolId", "ownerUid", "academicYear", "className", "section", "assignmentType", "newTeacherId", "newTeacherName", "changedBy", "changedAt", "createdAt"]
     }
   },
   "firestore": {
@@ -1163,6 +1259,22 @@
     "/enrollments/{enrollmentId}": {
       "schema": { "$ref": "#/entities/StudentEnrollmentRecord" },
       "description": "Atomic enrollment ledger linking each admitted student to their active institution and class."
+    },
+    "/benefit_programs/{programId}": {
+      "schema": { "$ref": "#/entities/BenefitProgramRecord" },
+      "description": "School-scoped benefit and stipend program definitions."
+    },
+    "/beneficiaries/{beneficiaryId}": {
+      "schema": { "$ref": "#/entities/BeneficiaryRecord" },
+      "description": "Student beneficiary program enrollments and eligibility state."
+    },
+    "/benefit_distributions/{distributionId}": {
+      "schema": { "$ref": "#/entities/BenefitDistributionRecord" },
+      "description": "Period-keyed benefit distribution ledger per beneficiary."
+    },
+    "/teacher_assignment_history/{entryId}": {
+      "schema": { "$ref": "#/entities/TeacherAssignmentHistoryEntry" },
+      "description": "Class and subject teacher assignment history ledger."
     },
     "/parents/{parentId}": {
       "schema": { "$ref": "#/entities/ParentAccountRecord" },

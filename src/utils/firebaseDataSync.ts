@@ -4,6 +4,9 @@ import type {
   AcademicYearRecord,
   ApprovalRequest,
   AssignmentItem,
+  BeneficiaryRecord,
+  BenefitDistributionRecord,
+  BenefitProgramRecord,
   ClassSectionRoomConfig,
   ClassStructureConfig,
   ClassworkItem,
@@ -28,6 +31,7 @@ import type {
   StudentRecord,
   SubjectResultSubmission,
   SubstitutePermissionRecord,
+  TeacherAssignmentHistoryEntry,
   TeacherAttendanceLog,
   TeacherLeaveRecord,
   TeacherRecord,
@@ -2069,6 +2073,17 @@ export function buildFirestoreEnrollmentPayload(
     section: clampBoundedText(enrollment.section, 32, 'Section A'),
     roll: Math.min(99999, Math.max(1, Math.trunc(Number(enrollment.roll) || 1))),
     status: clampBoundedText(enrollment.status, 32, 'pending'),
+    ...(enrollment.admissionType
+      ? { admissionType: clampBoundedText(enrollment.admissionType, 24) }
+      : {}),
+    ...(enrollment.gender ? { gender: clampBoundedText(enrollment.gender, 16) } : {}),
+    ...(typeof enrollment.isCurrent === 'boolean' ? { isCurrent: enrollment.isCurrent } : {}),
+    ...(enrollment.previousClassName
+      ? { previousClassName: clampBoundedText(enrollment.previousClassName, 64) }
+      : {}),
+    ...(enrollment.previousSection
+      ? { previousSection: clampBoundedText(enrollment.previousSection, 32) }
+      : {}),
     admittedByRole: clampBoundedText(enrollment.admittedByRole, 32, 'school_admin'),
     ...(enrollment.admittedByTeacherId
       ? { admittedByTeacherId: clampBoundedText(enrollment.admittedByTeacherId, 64) }
@@ -2077,6 +2092,88 @@ export function buildFirestoreEnrollmentPayload(
       ? { admittedByName: clampBoundedText(enrollment.admittedByName, 120) }
       : {}),
     enrolledAt: clampBoundedText(enrollment.enrolledAt, 64, new Date().toISOString()),
+  });
+}
+
+export function buildFirestoreBenefitProgramPayload(
+  program: BenefitProgramRecord,
+  ownerUid: string
+) {
+  return stripUndefinedDeep({
+    programId: sanitizeFirestoreId(program.id, 'PROG').slice(0, 64),
+    schoolId: sanitizeFirestoreId(program.schoolId, 'SCH').slice(0, 64),
+    ownerUid: sanitizeFirestoreId(ownerUid, 'uid'),
+    academicYear: clampBoundedText(program.academicYear, 32, '2026'),
+    nameBn: clampBoundedText(program.nameBn, 120, program.nameEn),
+    nameEn: clampBoundedText(program.nameEn, 120, program.nameBn),
+    category: clampBoundedText(program.category, 48, 'Government Stipend'),
+    distributionFrequency: clampBoundedText(program.distributionFrequency, 24, 'monthly'),
+    defaultAmount: Math.max(0, Number(program.defaultAmount || 0)),
+    status: clampBoundedText(program.status, 24, 'active'),
+  });
+}
+
+export function buildFirestoreBeneficiaryPayload(
+  beneficiary: BeneficiaryRecord,
+  ownerUid: string
+) {
+  return stripUndefinedDeep({
+    beneficiaryId: sanitizeFirestoreId(beneficiary.id, 'BEN').slice(0, 64),
+    schoolId: sanitizeFirestoreId(beneficiary.schoolId, 'SCH').slice(0, 64),
+    ownerUid: sanitizeFirestoreId(ownerUid, 'uid'),
+    academicYear: clampBoundedText(beneficiary.academicYear, 32, '2026'),
+    studentId: sanitizeFirestoreId(beneficiary.studentId, 'STU').slice(0, 64),
+    studentName: clampBoundedText(beneficiary.studentName, 120, 'Student'),
+    className: clampBoundedText(beneficiary.className, 64, 'Class 1'),
+    section: clampBoundedText(beneficiary.section, 32, 'A'),
+    programId: sanitizeFirestoreId(beneficiary.programId, 'PROG').slice(0, 64),
+    programName: clampBoundedText(beneficiary.programName, 120, 'Benefit Program'),
+    category: clampBoundedText(beneficiary.category, 48, 'Government Stipend'),
+    distributionFrequency: clampBoundedText(beneficiary.distributionFrequency, 24, 'monthly'),
+    eligibilityStatus: clampBoundedText(beneficiary.eligibilityStatus, 24, 'pending'),
+    benefitAmount: Math.max(0, Number(beneficiary.benefitAmount || 0)),
+    startDate: clampBoundedText(beneficiary.startDate, 32, new Date().toISOString().slice(0, 10)),
+    ...(beneficiary.endDate ? { endDate: clampBoundedText(beneficiary.endDate, 32) } : {}),
+  });
+}
+
+export function buildFirestoreBenefitDistributionPayload(
+  distribution: BenefitDistributionRecord,
+  ownerUid: string
+) {
+  return stripUndefinedDeep({
+    distributionId: sanitizeFirestoreId(distribution.id, 'BDIST').slice(0, 64),
+    schoolId: sanitizeFirestoreId(distribution.schoolId, 'SCH').slice(0, 64),
+    ownerUid: sanitizeFirestoreId(ownerUid, 'uid'),
+    academicYear: clampBoundedText(distribution.academicYear, 32, '2026'),
+    beneficiaryId: sanitizeFirestoreId(distribution.beneficiaryId, 'BEN').slice(0, 64),
+    studentId: sanitizeFirestoreId(distribution.studentId, 'STU').slice(0, 64),
+    programId: sanitizeFirestoreId(distribution.programId, 'PROG').slice(0, 64),
+    category: clampBoundedText(distribution.category, 48, 'Government Stipend'),
+    periodKey: clampBoundedText(distribution.periodKey, 32, '2026-01'),
+    amount: Math.max(0, Number(distribution.amount || 0)),
+    distributionStatus: clampBoundedText(distribution.distributionStatus, 24, 'received'),
+    distributedAt: clampBoundedText(distribution.distributedAt, 32, new Date().toISOString().slice(0, 10)),
+    distributedBy: clampBoundedText(distribution.distributedBy, 120, 'Admin'),
+  });
+}
+
+export function buildFirestoreTeacherAssignmentHistoryPayload(
+  entry: TeacherAssignmentHistoryEntry,
+  ownerUid: string
+) {
+  return stripUndefinedDeep({
+    entryId: sanitizeFirestoreId(entry.id, 'TAH').slice(0, 64),
+    schoolId: sanitizeFirestoreId(entry.schoolId, 'SCH').slice(0, 64),
+    ownerUid: sanitizeFirestoreId(ownerUid, 'uid'),
+    academicYear: clampBoundedText(entry.academicYear, 32, '2026'),
+    className: clampBoundedText(entry.className, 64, 'Class 1'),
+    section: clampBoundedText(entry.section, 32, 'A'),
+    assignmentType: clampBoundedText(entry.assignmentType, 32, 'subject_teacher'),
+    newTeacherId: sanitizeFirestoreId(entry.newTeacherId, 'TCH').slice(0, 64),
+    newTeacherName: clampBoundedText(entry.newTeacherName, 120, 'Teacher'),
+    changedBy: clampBoundedText(entry.changedBy, 120, 'Admin'),
+    changedAt: clampBoundedText(entry.changedAt, 32, new Date().toISOString().slice(0, 10)),
   });
 }
 

@@ -17,6 +17,7 @@ import {
   UserPlus,
 } from 'lucide-react';
 import type {
+  AcademicSubjectConfig,
   AssignmentItem,
   ClassworkItem,
   CurriculumUnit,
@@ -37,11 +38,13 @@ import type {
   RoutineSlot,
   SchoolDailyOperationsState,
   SchoolRecord,
+  SchoolSubjectRecord,
   StudentAttendanceHistoryEntry,
   StudentRecord,
   StudyMaterialItem,
   TeacherMessageItem,
   TeacherRecord,
+  TeacherSubjectAssignment,
 } from '../types';
 import {
   DEFAULT_NCTB_GRADING_RULES,
@@ -127,6 +130,9 @@ interface GuardianViewsProps {
   rtdbSyncTick?: number;
   settingsCenterElement?: React.ReactNode;
   helpCenterElement?: React.ReactNode;
+  teacherAssignments?: TeacherSubjectAssignment[];
+  schoolSubjects?: SchoolSubjectRecord[];
+  academicSubjects?: AcademicSubjectConfig[];
 }
 
 export const GuardianViews: React.FC<GuardianViewsProps> = ({
@@ -180,6 +186,9 @@ export const GuardianViews: React.FC<GuardianViewsProps> = ({
   rtdbSyncTick = 0,
   settingsCenterElement,
   helpCenterElement,
+  teacherAssignments = [],
+  schoolSubjects = [],
+  academicSubjects = [],
 }) => {
   const [leaveReason, setLeaveReason] = useState('অসুস্থতা');
   const [leaveDates, setLeaveDates] = useState(() => new Date().toISOString().slice(0, 10));
@@ -1151,6 +1160,85 @@ export const GuardianViews: React.FC<GuardianViewsProps> = ({
           )}
         </div>
 
+        {/* Read-Only Child Class & Teacher Overview */}
+        {(() => {
+          const childAssigns = teacherAssignments.filter(
+            (ta) => ta.className === child.className && (!ta.section || ta.section === child.section)
+          );
+          const childClassTeacherAssign = childAssigns[0];
+          const childClassTeacher =
+            classTeacher ??
+            (childClassTeacherAssign
+              ? teachers.find((t) => t.id === childClassTeacherAssign.teacherId)
+              : undefined);
+          const childSubjects = Array.from(
+            new Set([
+              ...schoolSubjects
+                .filter((ss) => ss.schoolId === child.schoolId && ss.className === child.className && ss.status !== 'archived')
+                .map((ss) => b(ss.nameBn, ss.nameEn, lang)),
+              ...academicSubjects
+                .filter((as) => !as.className || as.className === child.className)
+                .map((as) => b(as.nameBn, as.nameEn, lang)),
+              ...childAssigns.map((ca) => b(ca.subjectBn, ca.subjectEn, lang)),
+              ...routineSlots.filter((sl) => sl.className === child.className).map((sl) => b(sl.subjectBn, sl.subjectEn, lang)),
+            ].filter(Boolean))
+          );
+          return (
+            <div
+              data-testid="guardian-child-class-overview"
+              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3 text-xs"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                    {b('সন্তানের শ্রেণির তথ্য (শুধুমাত্র দেখার জন্য)', 'Child Class Overview (Read-Only)', lang)}
+                  </h2>
+                  <p className="text-slate-500 mt-0.5">
+                    {child.className} ({child.section}) · {b('শিক্ষাবর্ষ', 'Year', lang)} {child.academicYear} · {b('রোল', 'Roll', lang)} {child.roll}
+                  </p>
+                </div>
+                <span className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 font-bold tabular-nums">
+                  {b('উপস্থিতি:', 'Attendance:', lang)} {child.attendancePct}%
+                </span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60">
+                  <div className="text-slate-500">{b('শ্রেণি শিক্ষক', 'Class Teacher', lang)}</div>
+                  <div className="font-semibold text-slate-900 dark:text-white mt-0.5">
+                    {childClassTeacher
+                      ? b(childClassTeacher.nameBn, childClassTeacher.nameEn, lang)
+                      : childClassTeacherAssign?.teacherName ?? b('তথ্য অপেক্ষমাণ', 'Assigned soon', lang)}
+                  </div>
+                </div>
+                <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60">
+                  <div className="text-slate-500">{b('মোট বিষয়', 'Total Subjects', lang)}</div>
+                  <div className="font-semibold text-slate-900 dark:text-white mt-0.5 tabular-nums">
+                    {childSubjects.length}
+                  </div>
+                </div>
+                <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60">
+                  <div className="text-slate-500">{b('দৈনিক রুটিন স্লট', 'Class Routine Slots', lang)}</div>
+                  <div className="font-semibold text-slate-900 dark:text-white mt-0.5 tabular-nums">
+                    {routineSlots.filter((sl) => sl.className === child.className).length}
+                  </div>
+                </div>
+              </div>
+              {childSubjects.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {childSubjects.map((subName) => (
+                    <span
+                      key={subName}
+                      className="px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 text-blue-800 dark:text-blue-300 font-semibold"
+                    >
+                      {subName}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
         {/* Printable A4 Student Digital QR ID Card + Link Another Child */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <div className="lg:col-span-7">
@@ -1598,26 +1686,47 @@ export const GuardianViews: React.FC<GuardianViewsProps> = ({
           )}
         </div>
       ) : activeTab === 'materials' || activeTab === 'school_info' ? (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3 text-xs">
-          <div className="font-bold text-sm text-slate-900 dark:text-white">
-            {b('অধ্যয়ন সামগ্রী ও নোটস (Study Materials)', 'Study Materials & Class Notes', lang)}
-          </div>
-          {studyMaterials.length === 0 ? (
-            <p className="text-slate-500">{b('কোনো স্টাডি ম্যাটেরিয়াল এখনো যুক্ত হয়নি।', 'No study materials uploaded yet.', lang)}</p>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {studyMaterials.map((mat) => (
-                <div key={mat.id} className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 space-y-1">
-                  <div className="flex items-center justify-between">
-                    <span className="font-mono text-[11px] font-semibold text-blue-700 dark:text-blue-400">{mat.materialType}</span>
-                    <span className="text-slate-400">{mat.uploadedDate}</span>
-                  </div>
-                  <div className="font-bold text-slate-900 dark:text-white">{b(mat.titleBn, mat.titleEn, lang)}</div>
-                  <div className="text-slate-500">{mat.subjectEn} · {mat.uploadedBy}</div>
-                </div>
-              ))}
+        <div className="space-y-5">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-2 text-xs">
+            <div className="font-bold text-sm text-slate-900 dark:text-white">
+              {b('বিদ্যালয় ও সন্তানের শ্রেণির সংক্ষিপ্ত তথ্য', 'School & Child Class Information (Read-Only)', lang)}
             </div>
-          )}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+              <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60">
+                <div className="text-slate-500">{b('বিদ্যালয়', 'School', lang)}</div>
+                <div className="font-semibold text-slate-900 dark:text-white">{school?.nameBn ?? child.schoolNameBn}</div>
+              </div>
+              <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60">
+                <div className="text-slate-500">{b('শ্রেণি ও শাখা', 'Class & Section', lang)}</div>
+                <div className="font-semibold text-slate-900 dark:text-white">{child.className} ({child.section}) · Roll {child.roll}</div>
+              </div>
+              <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60">
+                <div className="text-slate-500">{b('উপস্থিতির হার', 'Attendance Rate', lang)}</div>
+                <div className="font-semibold text-emerald-700 dark:text-emerald-400">{child.attendancePct}%</div>
+              </div>
+            </div>
+          </div>
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3 text-xs">
+            <div className="font-bold text-sm text-slate-900 dark:text-white">
+              {b('অধ্যয়ন সামগ্রী ও নোটস (Study Materials)', 'Study Materials & Class Notes', lang)}
+            </div>
+            {studyMaterials.length === 0 ? (
+              <p className="text-slate-500">{b('কোনো স্টাডি ম্যাটেরিয়াল এখনো যুক্ত হয়নি।', 'No study materials uploaded yet.', lang)}</p>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {studyMaterials.map((mat) => (
+                  <div key={mat.id} className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="font-mono text-[11px] font-semibold text-blue-700 dark:text-blue-400">{mat.materialType}</span>
+                      <span className="text-slate-400">{mat.uploadedDate}</span>
+                    </div>
+                    <div className="font-bold text-slate-900 dark:text-white">{b(mat.titleBn, mat.titleEn, lang)}</div>
+                    <div className="text-slate-500">{mat.subjectEn} · {mat.uploadedBy}</div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       ) : activeTab === 'homework' || activeTab === 'assignments' || activeTab === 'study' ? (
         <div className="space-y-5 text-xs">

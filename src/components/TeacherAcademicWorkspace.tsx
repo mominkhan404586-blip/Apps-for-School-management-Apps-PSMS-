@@ -29,7 +29,12 @@ import {
 import type {
   AcademicCancelClassReason,
   AcademicSubjectConfig,
+  AcademicYearRecord,
   AssignmentItem,
+  BeneficiaryRecord,
+  BenefitDistributionRecord,
+  BenefitProgramRecord,
+  ClassSectionRoomConfig,
   ClassworkItem,
   DailyLessonHomeworkItem,
   ExamRecord,
@@ -56,10 +61,12 @@ import type {
   SchoolSetupConfig,
   SchoolSubjectRecord,
   StudentAttendanceHistoryEntry,
+  StudentEnrollmentRecord,
   StudentRecord,
   SubjectResultSubmission,
   SubjectYearLockConfig,
   SubstitutePermissionRecord,
+  TeacherAssignmentHistoryEntry,
   TeacherAttendanceLog,
   TeacherLeaveRecord,
   TeacherRecord,
@@ -105,6 +112,11 @@ import { ClassPromotionReleasePanel } from './ClassPromotionReleasePanel';
 import { StudentAttendanceQr } from './StudentAttendanceQr';
 import { ComprehensiveResultsView } from './ComprehensiveResultsView';
 import { ContextualHelpButton } from './ContextualHelpButton';
+import { ClassManagementWorkspace } from './ClassManagementWorkspace';
+import {
+  buildTeacherClassOverviews,
+  normalizeAcademicYearKey,
+} from '../utils/classManagementEngine';
 
 interface TeacherAcademicWorkspaceProps {
   activeTab: string;
@@ -278,6 +290,32 @@ interface TeacherAcademicWorkspaceProps {
     parentNotified?: boolean;
   };
   registeredParents?: ParentAccountRecord[];
+  // Permission-scoped Class Management System
+  academicYears?: AcademicYearRecord[];
+  studentEnrollments?: StudentEnrollmentRecord[];
+  teacherAssignmentHistory?: TeacherAssignmentHistoryEntry[];
+  classSections?: ClassSectionRoomConfig[];
+  benefitPrograms?: BenefitProgramRecord[];
+  beneficiaryRecords?: BeneficiaryRecord[];
+  benefitDistributions?: BenefitDistributionRecord[];
+  onOpenAdmissionModal?: (prefill: {
+    className: string;
+    section: string;
+    academicYear: string;
+  }) => void;
+  onUpdateStudentAndEnrollments?: (
+    nextStudents: StudentRecord[],
+    nextEnrollments: StudentEnrollmentRecord[],
+    messageBn: string,
+    messageEn: string
+  ) => void;
+  onMarkClassAttendanceBatch?: (entries: StudentAttendanceHistoryEntry[]) => void;
+  onCreateClassExamRecord?: (exam: ExamRecord) => void;
+  onUpdateClassExamRecord?: (exam: ExamRecord) => void;
+  onPublishDailyLessonRecord?: (lesson: DailyLessonHomeworkItem) => void;
+  onAddClassLessonPlanRecord?: (plan: LessonPlanItem) => void;
+  onUpdateLessonPlanStatusRecord?: (id: string, status: LessonPlanItem['status']) => void;
+  onCreateNoticeRecord?: (notice: NoticeItem) => void;
 }
 
 export const TeacherAcademicWorkspace: React.FC<TeacherAcademicWorkspaceProps> = ({
@@ -374,8 +412,25 @@ export const TeacherAcademicWorkspace: React.FC<TeacherAcademicWorkspaceProps> =
   onCommitPromotionOrRelease,
   onRecordEntryExitScan,
   registeredParents = [],
+  academicYears = [],
+  studentEnrollments = [],
+  teacherAssignmentHistory = [],
+  classSections = [],
+  benefitPrograms = [],
+  beneficiaryRecords = [],
+  benefitDistributions = [],
+  onOpenAdmissionModal,
+  onUpdateStudentAndEnrollments,
+  onMarkClassAttendanceBatch,
+  onCreateClassExamRecord,
+  onUpdateClassExamRecord,
+  onPublishDailyLessonRecord,
+  onAddClassLessonPlanRecord,
+  onUpdateLessonPlanStatusRecord,
+  onCreateNoticeRecord,
 }) => {
   const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), []);
+  const [inspectedClassName, setInspectedClassName] = useState<string | null>(null);
   const [subReason, setSubReason] = useState('Teacher Absent');
   const [subSlotId, setSubSlotId] = useState<string | null>(null);
   const [cwTitle, setCwTitle] = useState('');
@@ -1088,27 +1143,156 @@ export const TeacherAcademicWorkspace: React.FC<TeacherAcademicWorkspaceProps> =
     );
   }
 
-  // Tab: My Classes (Class Ownership / Teaching Lock + Substitute Permission Grant)
+  // Tab: My Classes (Assigned Class Cards + View Class Cockpit + Class Ownership / Substitute Permission Grant)
   if (activeTab === 'my_classes') {
     const myPermissions = substitutePermissions.filter((p) => p.ownerTeacherId === teacher.id);
+    const resolvedYear =
+      normalizeAcademicYearKey(
+        academicYears.find((y) => y.isCurrent)?.yearLabel || activeSchool?.academicYear
+      ) || '2026';
+    const assignedOverviews = buildTeacherClassOverviews({
+      teacherId: teacher.id,
+      schoolId: scopedSchoolId || activeSchool?.id || teacher.schoolId,
+      academicYear: resolvedYear,
+      students,
+      enrollments: studentEnrollments,
+      assignments: schoolAssignments,
+      classConfigs: classSections,
+      subjectAssignments: teacherAssignments,
+      routineSlots,
+      substitutePermissions,
+      attendanceHistory,
+      exams,
+      lessonPlans,
+      notices,
+    });
+
+    if (inspectedClassName && activeSchool) {
+      return (
+        <ClassManagementWorkspace
+          lang={lang}
+          mode="teacher"
+          school={activeSchool}
+          actorName={teacher.nameBn}
+          actorRole="teacher"
+          teacherId={teacher.id}
+          teacherPermissions={activeAssignment?.permissions}
+          academicYear={resolvedYear}
+          academicYears={academicYears}
+          students={students}
+          studentEnrollments={studentEnrollments}
+          teachers={allTeachers}
+          teacherAssignments={teacherAssignments}
+          teacherSchoolAssignments={schoolAssignments}
+          teacherAssignmentHistory={teacherAssignmentHistory}
+          classSections={classSections}
+          schoolSetup={schoolSetup}
+          subjects={subjects}
+          schoolSubjects={schoolSubjects}
+          routineSlots={routineSlots}
+          substitutePermissions={substitutePermissions}
+          attendanceHistory={attendanceHistory}
+          exams={exams}
+          dailyLessons={dailyLessons}
+          lessonPlans={lessonPlans}
+          notices={notices}
+          benefitPrograms={benefitPrograms}
+          beneficiaryRecords={beneficiaryRecords}
+          benefitDistributions={benefitDistributions}
+          initialClassName={inspectedClassName}
+          onBackFromClass={() => setInspectedClassName(null)}
+          onOpenAdmissionModal={(prefill) => {
+            if (onOpenAdmissionModal) {
+              onOpenAdmissionModal(prefill);
+            } else {
+              onOpenAddStudent6Part?.();
+            }
+          }}
+          onUpdateStudentAndEnrollments={onUpdateStudentAndEnrollments}
+          onMarkStudentAttendance={onMarkClassAttendanceBatch}
+          onCreateExam={onCreateClassExamRecord}
+          onUpdateExam={onUpdateClassExamRecord}
+          onPublishDailyLesson={onPublishDailyLessonRecord}
+          onAddLessonPlan={onAddClassLessonPlanRecord}
+          onUpdateLessonPlanStatus={onUpdateLessonPlanStatusRecord}
+          onCreateNotice={onCreateNoticeRecord}
+        />
+      );
+    }
+
     return (
       <div className="space-y-5 text-xs">
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-lg font-bold text-slate-900 dark:text-white">
-              {b('📚 My Classes — শ্রেণি স্বত্ব ও Substitute Permission', 'My Classes — Class Ownership & Substitute Permission', lang)}
+              {b('📚 My Classes — নির্ধারিত শ্রেণি ও শ্রেণি স্বত্ব', 'My Classes — Assigned Classes & Ownership', lang)}
             </h1>
             <p className="text-slate-500 mt-0.5">
               {b(
-                'আপনার নির্ধারিত Class + Subject স্লটগুলো আপনার নামে সংরক্ষিত (Teaching Lock)। প্রয়োজনে একই স্কুলের অন্য শিক্ষককে নির্দিষ্ট তারিখের জন্য Substitute Permission দিতে পারবেন।',
-                'Assigned Class + Subject slots are locked to your teaching ownership. Grant temporary Substitute Permission to a colleague when needed.',
+                'শুধুমাত্র আপনার অনুমোদিত শ্রেণিগুলোতে সরাসরি শ্রেণি পরিচালনা, উপস্থিতি, নম্বর এন্ট্রি ও পাঠ পরিকল্পনা দেখুন।',
+                'Manage your assigned classes, attendance, marks entry, and lesson plans within your granted permissions.',
                 lang
               )}
             </p>
           </div>
           <span className="px-3 py-1.5 rounded-lg bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 font-bold tabular-nums">
-            🔒 {myOwnedSlots.length} {b('টি লকড স্লট', 'Owned Slots', lang)}
+            🔒 {myOwnedSlots.length} {b('টি লকড স্লট', 'Owned Slots', lang)} · {assignedOverviews.length} {b('টি শ্রেণি', 'Classes', lang)}
           </span>
+        </div>
+
+        {/* Permission-Scoped Assigned Class Overview Cards */}
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {assignedOverviews.length === 0 ? (
+            <div className="md:col-span-2 lg:col-span-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 text-center text-slate-500">
+              {b(
+                'এই বিদ্যালয়ে এখনো কোনো শ্রেণি বা বিষয় আপনার নামে নির্ধারিত হয়নি। বিদ্যালয় অ্যাডমিনের অনুমোদনের জন্য অপেক্ষা করুন।',
+                'No classes or subjects have been assigned to you in this school yet.',
+                lang
+              )}
+            </div>
+          ) : (
+            assignedOverviews.map((ov) => (
+              <div
+                key={ov.className}
+                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3 flex flex-col justify-between"
+              >
+                <div className="space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="text-sm font-bold text-slate-900 dark:text-white">{ov.className}</div>
+                      <div className="text-[11px] text-slate-500">
+                        {ov.isClassTeacher
+                          ? b('শ্রেণি শিক্ষক (Class Teacher)', 'Class Teacher', lang)
+                          : b('বিষয়ভিত্তিক শিক্ষক', 'Subject Teacher', lang)}
+                      </div>
+                    </div>
+                    <span className="px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 font-bold tabular-nums">
+                      {ov.totalStudents} {b('জন', 'Students', lang)}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 text-[11px] text-slate-600 dark:text-slate-300">
+                    <div>{b('ছাত্র / ছাত্রী:', 'Boys / Girls:', lang)} {ov.maleStudents} / {ov.femaleStudents}</div>
+                    <div>{b('আজকের ক্লাস:', "Today's Slots:", lang)} {ov.todaysClassesCount}</div>
+                    <div>{b('বাকি হাজিরা:', 'Attendance Pending:', lang)} {ov.pendingAttendanceCount}</div>
+                    <div>{b('চলমান পরীক্ষা:', 'Pending Marks:', lang)} {ov.pendingMarksSubjectsCount}</div>
+                  </div>
+                  {ov.assignedSubjects.length > 0 && (
+                    <div className="text-[11px] text-slate-500">
+                      {b('বিষয়:', 'Subjects:', lang)} {ov.assignedSubjects.join(', ')}
+                    </div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  data-testid={`teacher-view-class-${ov.className}`}
+                  onClick={() => setInspectedClassName(ov.className)}
+                  className="w-full py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-semibold cursor-pointer"
+                >
+                  {b('শ্রেণি পরিচালনা দেখুন (View Class)', 'View Class', lang)}
+                </button>
+              </div>
+            ))
+          )}
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

@@ -637,6 +637,13 @@ export interface StudentEnrollmentRecord {
   section: string;
   roll: number;
   status: 'active' | 'pending' | 'approved' | 'rejected' | 'withdrawn' | 'promoted' | 'released';
+  admissionType?: 'new' | 'transfer_in' | 'promotion';
+  gender?: 'Male' | 'Female' | 'Other';
+  isCurrent?: boolean;
+  previousClassName?: string;
+  previousSection?: string;
+  withdrawnAt?: string;
+  releasedAt?: string;
   admittedByRole: Role;
   admittedByTeacherId?: string;
   admittedByName?: string;
@@ -2113,3 +2120,99 @@ export interface UserLoginEventRecord {
   note?: string;
   timestamp: string;
 }
+
+export type BeneficiaryCategory =
+  | 'Government Stipend'
+  | 'Free Textbooks'
+  | 'Educational Materials'
+  | 'Financial Assistance'
+  | 'Special Student Support'
+  | 'Other';
+
+export type BenefitDistributionFrequency =
+  | 'monthly'
+  | 'quarterly'
+  | 'annual'
+  | 'one_time';
+
+export interface BenefitProgramRecord {
+  id: string;
+  schoolId: string;
+  academicYear: string;
+  nameBn: string;
+  nameEn: string;
+  category: BeneficiaryCategory;
+  distributionFrequency: BenefitDistributionFrequency;
+  defaultAmount?: number;
+  unitLabel?: string;
+  description?: string;
+  status: 'active' | 'paused' | 'archived';
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface BeneficiaryRecord {
+  id: string;
+  schoolId: string;
+  academicYear: string;
+  studentId: string;
+  permanentId?: string;
+  studentName: string;
+  className: string;
+  section: string;
+  programId: string;
+  programName: string;
+  category: BeneficiaryCategory;
+  distributionFrequency: BenefitDistributionFrequency;
+  eligibilityStatus: 'approved' | 'pending' | 'suspended' | 'discontinued';
+  benefitAmount: number;
+  startDate: string;
+  endDate?: string;
+  verifiedBy?: string;
+  verifiedAt?: string;
+  supportingDocuments?: string[];
+  remarks?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface BenefitDistributionRecord {
+  id: string;
+  schoolId: string;
+  academicYear: string;
+  beneficiaryId: string;
+  studentId: string;
+  studentName: string;
+  className: string;
+  section: string;
+  programId: string;
+  programName: string;
+  category: BeneficiaryCategory;
+  periodKey: string; // e.g., "2026-04", "2026-Q2", "2026", "one-time"
+  monthKey?: string; // "01".."12"
+  amount: number;
+  itemQuantity?: number;
+  distributionStatus: 'received' | 'pending' | 'cancelled';
+  distributedAt: string;
+  distributedBy: string;
+  remarks?: string;
+}
+
+export interface TeacherAssignmentHistoryEntry {
+  id: string;
+  schoolId: string;
+  academicYear: string;
+  className: string;
+  section: string;
+  assignmentType: 'class_teacher' | 'subject_teacher';
+  subjectCode?: string;
+  subjectName?: string;
+  previousTeacherId?: string;
+  previousTeacherName?: string;
+  newTeacherId: string;
+  newTeacherName: string;
+  changedBy: string;
+  changedAt: string;
+  reason?: string;
+}
+
