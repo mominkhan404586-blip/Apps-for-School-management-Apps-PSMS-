@@ -520,7 +520,29 @@ export function mapFirebaseAuthErrorMessage(error: unknown, lang: 'bn' | 'en'): 
     typeof error === 'object' && error !== null && 'code' in error
       ? String((error as { code?: unknown }).code ?? '')
       : '';
-  const rawMessage = error instanceof Error ? error.message : String(error ?? '');
+  let rawMessage = error instanceof Error ? error.message : String(error ?? '');
+  let parsedFirestorePath = '';
+  let parsedFirestoreOp = '';
+  if (rawMessage.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(rawMessage) as {
+        error?: unknown;
+        operationType?: unknown;
+        path?: unknown;
+      };
+      if (typeof parsed.error === 'string' && parsed.error.trim()) {
+        rawMessage = parsed.error.trim();
+      }
+      if (typeof parsed.operationType === 'string') {
+        parsedFirestoreOp = parsed.operationType.trim();
+      }
+      if (typeof parsed.path === 'string') {
+        parsedFirestorePath = parsed.path.trim();
+      }
+    } catch {
+      // Keep original message if not valid JSON
+    }
+  }
   const haystack = `${code} ${rawMessage}`.toLowerCase();
 
   if (haystack.includes('auth/invalid-credential') || haystack.includes('auth/wrong-password')) {
@@ -569,19 +591,48 @@ export function mapFirebaseAuthErrorMessage(error: unknown, lang: 'bn' | 'en'): 
       : 'Sign-in popup was closed or blocked. Allow popups or use Email/Password sign-in.';
   }
   if (
+    haystack.includes('permission-denied') ||
+    haystack.includes('permission_denied') ||
+    haystack.includes('missing or insufficient permissions')
+  ) {
+    const scopeHint = parsedFirestoreOp
+      ? ` (${parsedFirestoreOp}${parsedFirestorePath ? `: ${parsedFirestorePath}` : ''})`
+      : '';
+    return lang === 'bn'
+      ? `ডাটাবেজ অনুমোদন ত্রুটি${scopeHint}: এই তথ্য পড়া বা সংরক্ষণের অনুমতি আপনার অ্যাকাউন্টের জন্য সক্রিয় নেই।`
+      : `Database permission denied${scopeHint}: Your account does not have permission for this operation.`;
+  }
+  if (haystack.includes('failed-precondition')) {
+    return lang === 'bn'
+      ? 'ডাটাবেজ ইনডেক্স বা পূর্বশর্ত অসম্পূর্ণ রয়েছে। অনুগ্রহ করে অ্যাডমিনের সাথে যোগাযোগ করুন।'
+      : 'A required database precondition or index is missing. Please contact your administrator.';
+  }
+  if (haystack.includes('invalid-argument')) {
+    return lang === 'bn'
+      ? 'প্রদত্ত তথ্যের ফরম্যাট ডাটাবেজ নিয়ম অনুযায়ী সঠিক নয়। অনুগ্রহ করে ইনপুট যাচাই করুন।'
+      : 'Submitted data does not match database validation rules. Please check your entries.';
+  }
+  if (haystack.includes('resource-exhausted')) {
+    return lang === 'bn'
+      ? 'সাময়িকভাবে সার্ভার কোটা সীমা অতিক্রম করেছে। কিছুক্ষণ পর আবার চেষ্টা করুন।'
+      : 'Database request quota temporarily exceeded. Please try again shortly.';
+  }
+  if (
     haystack.includes('auth/network-request-failed') ||
     haystack.includes('failed to fetch') ||
     haystack.includes('networkerror') ||
     haystack.includes('load failed') ||
-    haystack.includes('err_network')
+    haystack.includes('err_network') ||
+    haystack.includes('unavailable') ||
+    haystack.includes('client is offline')
   ) {
     return lang === 'bn'
-      ? 'ইন্টারনেট বা সার্ভারের সাথে সংযোগ স্থাপন করা যায়নি। অনুগ্রহ করে সংযোগ পরীক্ষা করে পুনরায় চেষ্টা করুন।'
-      : 'Unable to reach the authentication server. Please check your internet connection and try again.';
+      ? 'ইন্টারনেট বা ক্লাউড সার্ভারের সাথে সংযোগ স্থাপন করা যায়নি। অনুগ্রহ করে সংযোগ পরীক্ষা করে পুনরায় চেষ্টা করুন।'
+      : 'Unable to reach the cloud server. Please check your internet connection and try again.';
   }
   return lang === 'bn'
-    ? `অ্যাকাউন্ট যাচাইকরণ ত্রুটি: ${rawMessage || 'অনুগ্রহ করে পুনরায় চেষ্টা করুন।'}`
-    : `Account verification error: ${rawMessage || 'Please try again.'}`;
+    ? `অ্যাকাউন্ট বা সিঙ্ক ত্রুটি: ${rawMessage || 'অনুগ্রহ করে পুনরায় চেষ্টা করুন।'}`
+    : `Account or sync error: ${rawMessage || 'Please try again.'}`;
 }
 
 export interface CloudBackupSnapshotInput {

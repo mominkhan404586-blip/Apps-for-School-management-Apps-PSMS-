@@ -843,6 +843,7 @@
         "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "category": { "type": "string", "enum": ["profile_photos", "school_covers", "documents", "notices"] },
         "scopeId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "schoolId": { "type": "string", "maxLength": 64 },
         "fileName": { "type": "string", "minLength": 1, "maxLength": 160 },
         "mimeType": { "type": "string", "enum": ["image/jpeg", "image/png", "image/webp", "application/pdf"] },
         "sizeBytes": { "type": "integer" },
@@ -1229,6 +1230,14 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["entryId", "schoolId", "ownerUid", "academicYear", "className", "section", "assignmentType", "newTeacherId", "newTeacherName", "changedBy", "changedAt", "createdAt"]
+    },
+    "ConnectionProbe": {
+      "title": "ConnectionProbe",
+      "description": "Read-only startup connection probe document.",
+      "type": "object",
+      "properties": {
+        "status": { "type": "string", "maxLength": 32 }
+      }
     }
   },
   "firestore": {
@@ -1427,6 +1436,10 @@
     "/user_security_sessions/{userId}/login_events/{eventId}": {
       "schema": { "$ref": "#/entities/UserLoginEvent" },
       "description": "Immutable per-user security and login activity log."
+    },
+    "/test/{docId}": {
+      "schema": { "$ref": "#/entities/ConnectionProbe" },
+      "description": "Single read-only Firestore startup connectivity probe document."
     }
   }
 }

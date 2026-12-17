@@ -276,8 +276,10 @@ import {
   signInWithFirebaseGoogle,
   signOutFirebase,
   subscribeRealtimeUserAccount,
+  subscribeRtdbConnectionStatus,
   subscribeRtdbSchoolScope,
   syncOwnFirebaseProfile,
+  reconnectRtdbClient,
   type FirebaseLifecycleGateInfo,
 } from './firebase';
 import { type RtdbSyncVisualState } from './hooks/useSyncEffect';
@@ -429,6 +431,7 @@ import {
 import {
   isTransientNetworkSyncError,
   loadOfflineSyncQueue,
+  resolvePersistMutationOutcome,
   saveOfflineSyncQueue,
   type SerializedQueuedMutation,
 } from './utils/offlineSyncQueue';
@@ -1501,11 +1504,25 @@ export default function App() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
         });
-        const data = (await resp.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+        const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+        const isJsonResp = contentType.includes('application/json');
+        const data = isJsonResp
+          ? ((await resp.json().catch(() => ({}))) as { ok?: boolean; error?: string })
+          : ({} as { ok?: boolean; error?: string });
         if (!resp.ok || !data.ok) {
+          const endpointUnavailable =
+            (!isJsonResp && (resp.status === 404 || resp.status === 405)) ||
+            resp.status >= 500 ||
+            resp.status === 0;
           return {
             ok: false,
-            errorCode: resp.status === 401 ? 'NOT_AUTHENTICATED' : resp.status === 403 ? 'PERMISSION_DENIED' : 'WRITE_FAILED',
+            errorCode: endpointUnavailable
+              ? 'NETWORK_ERROR'
+              : resp.status === 401
+                ? 'NOT_AUTHENTICATED'
+                : resp.status === 403
+                  ? 'PERMISSION_DENIED'
+                  : 'WRITE_FAILED',
             errorMessage: data.error || `HTTP ${resp.status}`,
           };
         }
@@ -1568,8 +1585,11 @@ export default function App() {
       setRtdbSyncStatus('syncing');
       setRtdbSyncTick((v) => v + 1);
 
+      const hasVerifiedFirebaseUser = Boolean(auth.currentUser?.emailVerified);
+      const hasFirestoreSync = Boolean(options.firestoreSync);
+
       const fsPromise: Promise<CloudSyncOutcome> =
-        auth.currentUser?.emailVerified && options.firestoreSync
+        hasVerifiedFirebaseUser && options.firestoreSync
           ? options.firestoreSync()
           : Promise.resolve({ ok: true });
 
@@ -1584,15 +1604,14 @@ export default function App() {
       });
 
       const [fsOutcome, srvOutcome] = await Promise.all([fsPromise, srvPromise]);
+      const decision = resolvePersistMutationOutcome({
+        hasVerifiedFirebaseUser,
+        hasFirestoreSync,
+        fsOutcome,
+        srvOutcome,
+      });
 
-      const srvIsTransient =
-        !srvOutcome.ok &&
-        isTransientNetworkSyncError(srvOutcome.errorCode, srvOutcome.errorMessage);
-      const fsIsTransient =
-        !fsOutcome.ok &&
-        isTransientNetworkSyncError(fsOutcome.errorCode, fsOutcome.errorMessage);
-
-      if ((fsOutcome.ok && srvIsTransient) || (fsIsTransient && (srvOutcome.ok || srvIsTransient))) {
+      if (decision.shouldQueueOffline) {
         offlineSyncQueueRef.current.push({
           id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           collection: options.collection,
@@ -1602,19 +1621,28 @@ export default function App() {
           targetId: options.id,
           schoolId: options.schoolId,
           mapKey: options.mapKey,
-          needsFirestoreSync: !fsOutcome.ok && Boolean(options.firestoreSync),
+          needsFirestoreSync: decision.queueNeedsFirestoreSync,
           queuedAt: new Date().toISOString(),
-          firestoreSync: !fsOutcome.ok ? options.firestoreSync : undefined,
+          firestoreSync: decision.queueNeedsFirestoreSync ? options.firestoreSync : undefined,
         });
         persistQueueSnapshot();
-        if (fsOutcome.ok) {
-          setRtdbSyncStatus('synced');
-          setRtdbSyncTick((v) => v + 1);
-          if (options.successToast) {
-            showToast(options.successToast);
-          }
-          return { ok: true };
+      }
+
+      if (decision.returnOk) {
+        if (decision.status === 'synced_firestore_authoritative' && srvOutcome.errorMessage) {
+          console.warn(
+            `[PSMS] Firestore saved "${options.collection}"; backend mirror warning: ${srvOutcome.errorMessage}`
+          );
         }
+        setRtdbSyncStatus('synced');
+        setRtdbSyncTick((v) => v + 1);
+        if (options.successToast) {
+          showToast(options.successToast);
+        }
+        return { ok: true };
+      }
+
+      if (decision.status === 'queue_offline') {
         setRtdbSyncStatus('syncing');
         setRtdbSyncTick((v) => v + 1);
         showToast(
@@ -1627,26 +1655,22 @@ export default function App() {
         return { ok: false, errorCode: 'NETWORK_ERROR', errorMessage: 'Offline queued' };
       }
 
-      if (!srvOutcome.ok || !fsOutcome.ok) {
-        options.onRollback?.();
-        setRtdbSyncStatus('error');
-        setRtdbSyncTick((v) => v + 1);
-        const errMsg =
-          (!fsOutcome.ok ? fsOutcome.errorMessage : undefined) ||
-          srvOutcome.errorMessage ||
-          'Database sync failed';
-        showToast(
-          `${options.errorToastPrefix || b('ক্লাউডে সংরক্ষণ ব্যর্থ হয়েছে', 'Cloud save failed', lang)}: ${errMsg}`
-        );
-        return !fsOutcome.ok ? fsOutcome : srvOutcome;
-      }
-
-      setRtdbSyncStatus('synced');
+      options.onRollback?.();
+      setRtdbSyncStatus('error');
       setRtdbSyncTick((v) => v + 1);
-      if (options.successToast) {
-        showToast(options.successToast);
-      }
-      return { ok: true };
+      const rawErrMsg =
+        decision.primaryError?.errorMessage ||
+        (!fsOutcome.ok ? fsOutcome.errorMessage : undefined) ||
+        srvOutcome.errorMessage ||
+        'Database sync failed';
+      const friendlyErrMsg =
+        rawErrMsg.trim().startsWith('{') || rawErrMsg.toLowerCase().includes('permission-denied')
+          ? mapFirebaseAuthErrorMessage(rawErrMsg, lang)
+          : rawErrMsg;
+      showToast(
+        `${options.errorToastPrefix || b('ক্লাউডে সংরক্ষণ ব্যর্থ হয়েছে', 'Cloud save failed', lang)}: ${friendlyErrMsg}`
+      );
+      return !fsOutcome.ok ? fsOutcome : srvOutcome;
     },
     [isOffline, lang, showToast, executeServerMutation, persistQueueSnapshot]
   );
@@ -1664,10 +1688,10 @@ export default function App() {
     setRtdbSyncStatus('syncing');
 
     for (const q of pending) {
-      const fsRes =
-        auth.currentUser?.emailVerified && q.needsFirestoreSync !== false
-          ? await replayFirestoreSyncForQueuedMutation(q)
-          : { ok: true as const };
+      const hasFsReplay = Boolean(auth.currentUser?.emailVerified && q.needsFirestoreSync !== false);
+      const fsRes = hasFsReplay
+        ? await replayFirestoreSyncForQueuedMutation(q)
+        : { ok: true as const };
       const srvRes = await executeServerMutation({
         collection: q.collection,
         action: q.action,
@@ -1678,7 +1702,12 @@ export default function App() {
         mapKey: q.mapKey,
       });
 
-      if (fsRes.ok && srvRes.ok) {
+      if (fsRes.ok && (srvRes.ok || hasFsReplay)) {
+        if (!srvRes.ok && srvRes.errorMessage) {
+          console.warn(
+            `[PSMS] Offline queue synced "${q.collection}" to Firestore; mirror warning: ${srvRes.errorMessage}`
+          );
+        }
         syncedCount += 1;
         continue;
       }
@@ -1719,13 +1748,13 @@ export default function App() {
           )
         );
       }
+    } else if (!firstFatalError) {
+      setRtdbSyncStatus('syncing');
     } else {
       setRtdbSyncStatus('error');
-      if (firstFatalError) {
-        showToast(
-          `${b('অফলাইন সিঙ্ক আংশিক ব্যর্থ', 'Offline sync partial error', lang)}: ${firstFatalError}`
-        );
-      }
+      showToast(
+        `${b('অফলাইন সিঙ্ক আংশিক ব্যর্থ', 'Offline sync partial error', lang)}: ${firstFatalError}`
+      );
     }
   }, [authStatus, isOffline, lang, showToast, executeServerMutation, persistQueueSnapshot, replayFirestoreSyncForQueuedMutation]);
 
@@ -1823,6 +1852,7 @@ export default function App() {
     if (typeof window === 'undefined') return;
     const handleOnline = () => {
       setIsOffline(false);
+      reconnectRtdbClient();
       void flushOfflineSyncQueue();
     };
     const handleOffline = () => {
@@ -1835,6 +1865,18 @@ export default function App() {
       window.removeEventListener('offline', handleOffline);
     };
   }, [flushOfflineSyncQueue]);
+
+  useEffect(() => {
+    if (authStatus !== 'authenticated' || !auth.currentUser?.emailVerified) return;
+    let wasConnected = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+    return subscribeRtdbConnectionStatus((connected) => {
+      if (connected && !wasConnected) {
+        setIsOffline(false);
+        void flushOfflineSyncQueue();
+      }
+      wasConnected = connected;
+    });
+  }, [authStatus, flushOfflineSyncQueue]);
 
   const persistPreferenceChoice = useCallback(
     (patch: { nextLang?: Language; nextTheme?: Theme }) => {
@@ -1993,12 +2035,18 @@ export default function App() {
         if (!canPatchServerSettings || (!hasVerifiedAuth && !loadPortalApiToken())) {
           return { fsOk, srvOk: true };
         }
-        const resp = await authorizedApiFetch('/api/settings', {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ settings: next, auditEntry }),
-        });
-        return { fsOk, srvOk: resp.ok };
+        try {
+          const resp = await authorizedApiFetch('/api/settings', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ settings: next, auditEntry }),
+          });
+          return { fsOk, srvOk: resp.ok };
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const transient = isTransientNetworkSyncError('NETWORK_ERROR', msg);
+          return { fsOk, srvOk: transient ? fsOk : false };
+        }
       }),
     ])
       .then(([res]) => {
@@ -2189,7 +2237,12 @@ export default function App() {
         }
       }
 
-      const reconciled = reconcileAuthSessionWithFirebase(null, stored);
+      const safeStored =
+        stored?.provider === 'institutional_portal' && !loadPortalApiToken() ? null : stored;
+      if (stored && !safeStored) {
+        clearStoredPortalSession();
+      }
+      const reconciled = reconcileAuthSessionWithFirebase(null, safeStored);
       if (reconciled.clearStored) {
         clearStoredPortalSession();
       }
@@ -2365,110 +2418,135 @@ export default function App() {
       }
     };
 
-    const unsubRtdb = subscribeRealtimeUserAccount(uid, (rtdbUser) => {
-      if (!rtdbUser || cancelled) return;
+    const unsubRtdb = subscribeRealtimeUserAccount(
+      uid,
+      (rtdbUser) => {
+        if (!rtdbUser || cancelled) return;
 
-      const outcome = applyRealtimeUserToSession(authenticatedSession, rtdbUser);
-      if (outcome.suspended) {
-        void signOutFirebase();
-        clearStoredPortalSession();
-        setAuthenticatedSession(null);
-        setAuthStatus('unauthenticated');
-        setAuthError(
-          b(
-            'আপনার অ্যাকাউন্টটি অ্যাডমিন দ্বারা স্থগিত (Suspended) করা হয়েছে।',
-            'Your account has been suspended by an administrator.',
-            lang
-          )
-        );
-        return;
+        const outcome = applyRealtimeUserToSession(authenticatedSession, rtdbUser);
+        if (outcome.suspended) {
+          void signOutFirebase();
+          clearStoredPortalSession();
+          setAuthenticatedSession(null);
+          setAuthStatus('unauthenticated');
+          setAuthError(
+            b(
+              'আপনার অ্যাকাউন্টটি অ্যাডমিন দ্বারা স্থগিত (Suspended) করা হয়েছে।',
+              'Your account has been suspended by an administrator.',
+              lang
+            )
+          );
+          return;
+        }
+
+        if (outcome.changed && outcome.nextSession) {
+          const updated = outcome.nextSession;
+          persistPortalSession(updated);
+          setAuthenticatedSession(updated);
+
+          if (updated.role !== role) {
+            setRole(updated.role);
+          }
+          if (updated.role === 'school_admin' && updated.schoolId) {
+            setActiveSchoolAdminSchoolId(updated.schoolId);
+            setAuthenticatedSchoolLockId(updated.schoolId);
+          }
+          if (updated.role === 'teacher' && updated.teacherId) {
+            setActiveTeacherPortalId(updated.teacherId);
+            if (updated.schoolId) setActiveTeacherSchoolId(updated.schoolId);
+          }
+          if (updated.role === 'guardian' && updated.studentId) {
+            setSelectedChildId(updated.studentId);
+          }
+        }
+
+        applyRtdbDomainUpdates(rtdbUser);
+        triggerRtdbSyncPulse('synced');
+      },
+      (rtdbErr) => {
+        if (cancelled) return;
+        const lower = rtdbErr.toLowerCase();
+        if (!lower.includes('offline') && !lower.includes('disconnected')) {
+          setRtdbSyncStatus('error');
+        }
       }
-
-      if (outcome.changed && outcome.nextSession) {
-        const updated = outcome.nextSession;
-        persistPortalSession(updated);
-        setAuthenticatedSession(updated);
-
-        if (updated.role !== role) {
-          setRole(updated.role);
-        }
-        if (updated.role === 'school_admin' && updated.schoolId) {
-          setActiveSchoolAdminSchoolId(updated.schoolId);
-          setAuthenticatedSchoolLockId(updated.schoolId);
-        }
-        if (updated.role === 'teacher' && updated.teacherId) {
-          setActiveTeacherPortalId(updated.teacherId);
-          if (updated.schoolId) setActiveTeacherSchoolId(updated.schoolId);
-        }
-        if (updated.role === 'guardian' && updated.studentId) {
-          setSelectedChildId(updated.studentId);
-        }
-      }
-
-      applyRtdbDomainUpdates(rtdbUser);
-      triggerRtdbSyncPulse('synced');
-    });
+    );
 
     const targetSchoolId = authenticatedSession.schoolId;
     const unsubSchoolScope = targetSchoolId
-      ? subscribeRtdbSchoolScope(targetSchoolId, {
-          onProfile: (patch) => {
-            if (cancelled) return;
-            setSchools((prevSchools) =>
-              prevSchools.map((sc) =>
-                sc.id === patch.schoolId
-                  ? {
-                      ...sc,
-                      nameBn: patch.nameBn || sc.nameBn,
-                      nameEn: patch.nameEn || sc.nameEn,
-                      headTeacher: patch.headTeacher || sc.headTeacher,
-                      email: patch.email || sc.email,
-                      mobile: patch.mobile || sc.mobile,
-                      eiin: patch.eiin || sc.eiin,
-                      fullAddress: patch.fullAddress || sc.fullAddress,
-                    }
-                  : sc
-              )
-            );
-            triggerRtdbSyncPulse('synced');
+      ? subscribeRtdbSchoolScope(
+          targetSchoolId,
+          {
+            onProfile: (patch) => {
+              if (cancelled) return;
+              setSchools((prevSchools) =>
+                prevSchools.map((sc) =>
+                  sc.id === patch.schoolId
+                    ? {
+                        ...sc,
+                        nameBn: patch.nameBn || sc.nameBn,
+                        nameEn: patch.nameEn || sc.nameEn,
+                        headTeacher: patch.headTeacher || sc.headTeacher,
+                        email: patch.email || sc.email,
+                        mobile: patch.mobile || sc.mobile,
+                        eiin: patch.eiin || sc.eiin,
+                        fullAddress: patch.fullAddress || sc.fullAddress,
+                      }
+                    : sc
+                )
+              );
+              triggerRtdbSyncPulse('synced');
+            },
+            onTeachers: (list) => {
+              if (cancelled || list.length === 0) return;
+              const byId = new Map(list.map((item) => [item.teacherId, item]));
+              setTeachers((prevTeachers) =>
+                prevTeachers.map((t) => {
+                  const match = byId.get(t.id);
+                  if (!match) return t;
+                  return {
+                    ...t,
+                    nameBn: match.nameBn || t.nameBn,
+                    nameEn: match.nameEn || t.nameEn,
+                    email: match.email || t.email,
+                    mobile: match.mobile || t.mobile,
+                    designation: match.designation || t.designation,
+                  };
+                })
+              );
+              triggerRtdbSyncPulse('synced');
+            },
+            onStudents: (list) => {
+              if (cancelled || list.length === 0) return;
+              const byId = new Map(list.map((item) => [item.studentId, item]));
+              setStudents((prevStudents) =>
+                prevStudents.map((st) => {
+                  const match = byId.get(st.id);
+                  if (!match) return st;
+                  return {
+                    ...st,
+                    nameBn: match.nameBn || st.nameBn,
+                    nameEn: match.nameEn || st.nameEn,
+                    guardianMobile: match.guardianMobile || st.guardianMobile,
+                  };
+                })
+              );
+              triggerRtdbSyncPulse('synced');
+            },
+            onError: (errMsg) => {
+              if (cancelled) return;
+              const lower = errMsg.toLowerCase();
+              if (!lower.includes('offline') && !lower.includes('disconnected')) {
+                setRtdbSyncStatus('error');
+              }
+            },
           },
-          onTeachers: (list) => {
-            if (cancelled || list.length === 0) return;
-            const byId = new Map(list.map((item) => [item.teacherId, item]));
-            setTeachers((prevTeachers) =>
-              prevTeachers.map((t) => {
-                const match = byId.get(t.id);
-                if (!match) return t;
-                return {
-                  ...t,
-                  nameBn: match.nameBn || t.nameBn,
-                  nameEn: match.nameEn || t.nameEn,
-                  email: match.email || t.email,
-                  mobile: match.mobile || t.mobile,
-                  designation: match.designation || t.designation,
-                };
-              })
-            );
-            triggerRtdbSyncPulse('synced');
-          },
-          onStudents: (list) => {
-            if (cancelled || list.length === 0) return;
-            const byId = new Map(list.map((item) => [item.studentId, item]));
-            setStudents((prevStudents) =>
-              prevStudents.map((st) => {
-                const match = byId.get(st.id);
-                if (!match) return st;
-                return {
-                  ...st,
-                  nameBn: match.nameBn || st.nameBn,
-                  nameEn: match.nameEn || st.nameEn,
-                  guardianMobile: match.guardianMobile || st.guardianMobile,
-                };
-              })
-            );
-            triggerRtdbSyncPulse('synced');
-          },
-        })
+          {
+            role: authenticatedSession.role,
+            studentId: authenticatedSession.studentId || selectedChildId,
+            linkedStudentIds: authenticatedSession.linkedStudentIds,
+          }
+        )
       : () => {};
 
     return () => {
@@ -2476,7 +2554,7 @@ export default function App() {
       unsubRtdb();
       unsubSchoolScope();
     };
-  }, [authStatus, authenticatedSession?.uid, authenticatedSession?.role, authenticatedSession?.provider, authenticatedSession?.schoolId, lang, role, activeCentralAdmin?.id, triggerRtdbSyncPulse]);
+  }, [authStatus, authenticatedSession?.uid, authenticatedSession?.role, authenticatedSession?.provider, authenticatedSession?.schoolId, authenticatedSession?.studentId, selectedChildId, lang, role, activeCentralAdmin?.id, triggerRtdbSyncPulse]);
 
   // Shared Backend + Firestore Startup / Sign-In Hydration (All 4 Authenticated Roles)
   useEffect(() => {
@@ -2492,10 +2570,13 @@ export default function App() {
       role: authenticatedSession.role,
       schoolId: authenticatedSession.schoolId,
       uid: authenticatedSession.uid,
+      studentId: authenticatedSession.studentId || selectedChildId,
+      linkedStudentIds: authenticatedSession.linkedStudentIds,
     };
 
     const hydrateAll = async () => {
-      let hadError = false;
+      let apiFailed = false;
+      let fsFailed = false;
       try {
         const resp = await authorizedApiFetch('/api/data/bootstrap');
         if (!cancelled && resp.ok) {
@@ -2651,11 +2732,27 @@ export default function App() {
               }
             }
           }
-        } else if (!resp.ok && (resp.status === 401 || resp.status === 403 || resp.status >= 500)) {
-          hadError = true;
+        } else if (!resp.ok && (resp.status === 401 || resp.status === 403)) {
+          if (authenticatedSession.provider === 'institutional_portal') {
+            clearPortalApiToken();
+            clearStoredPortalSession();
+            setAuthenticatedSession(null);
+            setAuthStatus('unauthenticated');
+            setAuthError(
+              b(
+                'আপনার পোর্টাল সেশনটির মেয়াদ শেষ হয়েছে অথবা স্থগিত করা হয়েছে। অনুগ্রহ করে পুনরায় লগইন করুন।',
+                'Your portal session has expired or been revoked. Please sign in again.',
+                lang
+              )
+            );
+            return;
+          }
+          apiFailed = true;
+        } else if (!resp.ok && resp.status >= 500) {
+          apiFailed = true;
         }
       } catch {
-        hadError = true;
+        apiFailed = true;
       }
 
       if (!cancelled && auth.currentUser?.emailVerified) {
@@ -2663,7 +2760,7 @@ export default function App() {
           const fsRes = await hydrateFirestoreCollections(fsScope);
           if (!fsRes.ok && Object.keys(fsRes.errors).length > 0) {
             console.warn('Firestore hydration partial errors:', fsRes.errors);
-            hadError = true;
+            fsFailed = true;
           }
           if (!cancelled) {
             const col = fsRes.collections;
@@ -3033,13 +3130,111 @@ export default function App() {
                 )
               );
             }
+            if (Array.isArray(col.users) && col.users.length > 0) {
+              const ownUserDoc = col.users.find(
+                (u) => String(u.uid || u._docId || '') === authenticatedSession.uid
+              );
+              if (ownUserDoc) {
+                const uPhone = typeof ownUserDoc.phone === 'string' ? ownUserDoc.phone.trim() : '';
+                const uName = typeof ownUserDoc.displayName === 'string' ? ownUserDoc.displayName.trim() : '';
+                const uPhoto = typeof ownUserDoc.photoUrl === 'string' ? ownUserDoc.photoUrl.trim() : '';
+                if (uPhone || uName) {
+                  setAuthenticatedSession((prev) => {
+                    if (!prev || prev.uid !== authenticatedSession.uid) return prev;
+                    if (
+                      (uName || prev.displayName) === prev.displayName &&
+                      (uPhone || prev.phone) === prev.phone
+                    ) {
+                      return prev;
+                    }
+                    const nextSess: AuthenticatedSession = {
+                      ...prev,
+                      ...(uName ? { displayName: uName } : {}),
+                      ...(uPhone ? { phone: uPhone } : {}),
+                    };
+                    persistPortalSession(nextSess);
+                    return nextSess;
+                  });
+                }
+                if (authenticatedSession.role === 'central_admin' && (uName || uPhone || uPhoto)) {
+                  setAdminAccounts((prev) =>
+                    prev.map((adm) =>
+                      adm.email?.toLowerCase() === (authenticatedSession.email ?? '').toLowerCase()
+                        ? {
+                            ...adm,
+                            ...(uName ? { name: uName } : {}),
+                            ...(uPhone ? { mobile: uPhone } : {}),
+                            ...(uPhoto ? { photoUrl: uPhoto } : {}),
+                          }
+                        : adm
+                    )
+                  );
+                } else if (authenticatedSession.role === 'guardian' && (uName || uPhone || uPhoto)) {
+                  setGuardianProfile((prev) => ({
+                    ...prev,
+                    ...(uName ? { displayName: uName } : {}),
+                    ...(uPhone ? { phone: uPhone } : {}),
+                    ...(uPhoto ? { photoUrl: uPhoto } : {}),
+                  }));
+                  if (uPhoto) setGuardianPhotoUrl(uPhoto);
+                }
+              }
+            }
+            if (Array.isArray(col.media_assets) && col.media_assets.length > 0) {
+              col.media_assets.forEach((rawAsset) => {
+                const category = String(rawAsset.category || '');
+                const scopeId = String(rawAsset.scopeId || '');
+                const ownerUid = String(rawAsset.ownerUid || '');
+                const dataUrl = String(rawAsset.dataUrl || '');
+                if (!dataUrl) return;
+                if (category === 'school_covers' && scopeId) {
+                  persistSchoolCoverOverride(scopeId, dataUrl);
+                  setSchools((prev) =>
+                    prev.map((s) => (s.id === scopeId ? { ...s, coverImageUrl: dataUrl } : s))
+                  );
+                } else if (category === 'profile_photos') {
+                  if (scopeId) {
+                    setSchools((prev) =>
+                      prev.map((s) => (s.id === scopeId ? { ...s, headTeacherPhotoUrl: dataUrl } : s))
+                    );
+                    setTeachers((prev) =>
+                      prev.map((t) => (t.id === scopeId ? { ...t, photoUrl: dataUrl } : t))
+                    );
+                    setStudents((prev) =>
+                      prev.map((st) => (st.id === scopeId ? { ...st, photoUrl: dataUrl } : st))
+                    );
+                    setRegisteredParents((prev) =>
+                      prev.map((p) => (p.id === scopeId ? { ...p, photoUrl: dataUrl } : p))
+                    );
+                  }
+                  if (authenticatedSession.role === 'central_admin') {
+                    setAdminAccounts((prev) =>
+                      prev.map((adm) =>
+                        adm.id === scopeId || ownerUid === authenticatedSession.uid
+                          ? { ...adm, photoUrl: dataUrl }
+                          : adm
+                      )
+                    );
+                  }
+                  if (
+                    ownerUid === authenticatedSession.uid ||
+                    scopeId === 'guardian-1' ||
+                    (authenticatedSession.parentId && scopeId === authenticatedSession.parentId)
+                  ) {
+                    setGuardianPhotoUrl(dataUrl);
+                    setGuardianProfile((prev) => ({ ...prev, photoUrl: dataUrl }));
+                  }
+                }
+              });
+            }
           }
         } catch {
-          hadError = true;
+          fsFailed = true;
         }
       }
 
       if (!cancelled) {
+        const hadError = auth.currentUser?.emailVerified ? fsFailed : apiFailed;
         setRtdbSyncStatus(hadError ? 'error' : 'synced');
         setRtdbSyncTick((v) => v + 1);
       }
@@ -3049,7 +3244,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [authStatus, authenticatedSession?.uid, authenticatedSession?.role, authenticatedSession?.schoolId]);
+  }, [authStatus, authenticatedSession?.uid, authenticatedSession?.role, authenticatedSession?.schoolId, authenticatedSession?.studentId]);
 
   // Scoped Real-Time Firestore Listeners (Active for verified Firebase users)
   useEffect(() => {
@@ -3066,6 +3261,12 @@ export default function App() {
       role: authenticatedSession.role,
       schoolId: authenticatedSession.schoolId,
       uid: authenticatedSession.uid,
+      studentId: authenticatedSession.studentId || selectedChildId,
+      linkedStudentIds: authenticatedSession.linkedStudentIds,
+    };
+
+    const markFirestoreListenerSynced = () => {
+      setRtdbSyncStatus((prev) => (prev === 'error' ? 'synced' : prev));
     };
 
     const handleFirestoreListenerError = (errMessage: string) => {
@@ -3082,6 +3283,7 @@ export default function App() {
 
     const unsubSchools = subscribeFirestoreSchools(
       (remoteSchools) => {
+        markFirestoreListenerSynced();
         if (!remoteSchools || remoteSchools.length === 0) return;
         setSchools((prev) => {
           const next = [...prev];
@@ -3107,6 +3309,7 @@ export default function App() {
 
     const unsubNotices = subscribeFirestoreNotices(
       (remoteNotices) => {
+        markFirestoreListenerSynced();
         if (!remoteNotices || remoteNotices.length === 0) return;
         setNotices((prev) => {
           const next = [...prev];
@@ -3148,6 +3351,7 @@ export default function App() {
 
     const unsubTeachers = subscribeFirestoreTeachers(
       (remoteTeachers) => {
+        markFirestoreListenerSynced();
         if (!remoteTeachers || remoteTeachers.length === 0) return;
         setTeachers((prev) => {
           const next = [...prev];
@@ -3175,6 +3379,7 @@ export default function App() {
 
     const unsubStudents = subscribeFirestoreStudents(
       (remoteStudents) => {
+        markFirestoreListenerSynced();
         if (!remoteStudents || remoteStudents.length === 0) return;
         setStudents((prev) => {
           const next = [...prev];
@@ -3222,13 +3427,25 @@ export default function App() {
             setStudents((prev) =>
               prev.map((st) => (st.id === asset.scopeId ? { ...st, photoUrl: asset.dataUrl } : st))
             );
+            setRegisteredParents((prev) =>
+              prev.map((p) => (p.id === asset.scopeId ? { ...p, photoUrl: asset.dataUrl } : p))
+            );
             if (authenticatedSession?.role === 'central_admin') {
               setAdminAccounts((prev) =>
-                prev.map((adm) => (adm.id === asset.scopeId ? { ...adm, photoUrl: asset.dataUrl } : adm))
+                prev.map((adm) =>
+                  adm.id === asset.scopeId || asset.ownerUid === authenticatedSession.uid
+                    ? { ...adm, photoUrl: asset.dataUrl }
+                    : adm
+                )
               );
             }
-            if (asset.scopeId === 'guardian-1') {
+            if (
+              asset.ownerUid === authenticatedSession?.uid ||
+              asset.scopeId === activeParentId ||
+              asset.scopeId === 'guardian-1'
+            ) {
               setGuardianPhotoUrl(asset.dataUrl);
+              setGuardianProfile((prev) => ({ ...prev, photoUrl: asset.dataUrl }));
             }
           }
         });
@@ -3944,6 +4161,11 @@ export default function App() {
       };
       persistPortalSession(nextSession);
       applyVerifiedSession(nextSession);
+      const currentFirebaseEmail = (auth.currentUser?.email ?? '').trim().toLowerCase();
+      const targetPortalEmail = (payload.email ?? '').trim().toLowerCase();
+      if (auth.currentUser && (!targetPortalEmail || currentFirebaseEmail !== targetPortalEmail)) {
+        void signOutFirebase();
+      }
       showToast(b('পোর্টালে সফলভাবে প্রবেশ করেছেন।', 'Signed in to portal.', lang));
     },
     [applyVerifiedSession, lang]
@@ -5066,27 +5288,59 @@ export default function App() {
       handleUpdateSchoolCover(entityId, dataUrl);
     } else {
       applyMediaUrl(dataUrl);
-      persistResolvedEntity(dataUrl, true);
+      if (!auth.currentUser?.emailVerified) {
+        persistResolvedEntity(dataUrl, true);
+      }
     }
     setCropModalState(null);
 
     if (auth.currentUser?.emailVerified) {
       const storageScopeId = entityId || auth.currentUser.uid;
+      const entitySchoolId =
+        entityType === 'school_cover' || entityType === 'school_admin'
+          ? entityId
+          : entityType === 'teacher'
+            ? teachers.find((t) => t.id === entityId)?.schoolId ?? authenticatedSession?.schoolId
+            : entityType === 'student'
+              ? students.find((s) => s.id === entityId)?.schoolId ?? authenticatedSession?.schoolId
+              : authenticatedSession?.schoolId;
       void uploadDataUrlToStorage({
         dataUrl,
         category: entityType === 'school_cover' ? 'school_covers' : 'profile_photos',
         scopeId: storageScopeId,
+        schoolId: entitySchoolId,
       }).then((uploadRes) => {
         if (uploadRes.ok && uploadRes.url) {
           applyMediaUrl(uploadRes.url);
-          persistResolvedEntity(uploadRes.url, false);
-          void recordActivityLogInFirestore({
-            actorRole: role,
-            actionType: 'SPARK_MEDIA_VAULT_UPLOAD',
-            targetType: 'storage',
-            targetId: storageScopeId,
-            summary: `Saved ${entityType} media to Spark Free Media Vault (${uploadRes.path ?? ''})`,
-          });
+          if (uploadRes.storedIn === 'local_spark_cache' && !isOffline) {
+            setRtdbSyncStatus('error');
+            showToast(
+              b(
+                uploadRes.errorBn || 'ছবি ক্লাউডে সিঙ্ক হয়নি — অনুগ্রহ করে পুনরায় চেষ্টা করুন।',
+                uploadRes.errorEn || 'Image saved locally only; cloud sync failed.',
+                lang
+              )
+            );
+          } else {
+            persistResolvedEntity(uploadRes.url, entityType !== 'school_cover');
+            void recordActivityLogInFirestore({
+              actorRole: role,
+              actionType: 'SPARK_MEDIA_VAULT_UPLOAD',
+              targetType: 'storage',
+              targetId: storageScopeId,
+              schoolId: entitySchoolId,
+              summary: `Saved ${entityType} media to Spark Free Media Vault (${uploadRes.path ?? ''})`,
+            });
+          }
+        } else if (!uploadRes.ok) {
+          setRtdbSyncStatus('error');
+          showToast(
+            b(
+              uploadRes.errorBn || 'প্রোফাইল ছবি আপলোড ব্যর্থ হয়েছে।',
+              uploadRes.errorEn || 'Profile image upload failed.',
+              lang
+            )
+          );
         }
       });
     }
@@ -12983,12 +13237,15 @@ export default function App() {
     } else if (updated.role === 'teacher') {
       const existingTch = teachers.find((t) => t.id === updated.entityId);
       if (existingTch) {
+        const isAdminActor =
+          authenticatedSession?.role === 'central_admin' ||
+          authenticatedSession?.role === 'school_admin';
         const updatedTch: TeacherRecord = {
           ...existingTch,
           nameBn: updated.displayName,
           nameEn: updated.displayName,
-          username: updated.username,
-          uniqueIdCode: updated.uniqueIdCode,
+          username: isAdminActor ? updated.username : existingTch.username,
+          uniqueIdCode: isAdminActor ? updated.uniqueIdCode : existingTch.uniqueIdCode,
           gender: updated.gender,
           email: updated.email,
           mobile: updated.mobile,
@@ -13017,16 +13274,19 @@ export default function App() {
       }));
       const existingParent = registeredParents.find((p) => p.id === updated.entityId);
       if (existingParent) {
+        const isAdminActor =
+          authenticatedSession?.role === 'central_admin' ||
+          authenticatedSession?.role === 'school_admin';
         const updatedParent: ParentAccountRecord = {
           ...existingParent,
           name: updated.displayName,
-          username: updated.username,
-          uniqueIdCode: updated.uniqueIdCode,
+          username: isAdminActor ? updated.username : existingParent.username,
+          uniqueIdCode: isAdminActor ? updated.uniqueIdCode : existingParent.uniqueIdCode,
           gender: updated.gender,
           email: updated.email,
           mobile: updated.mobile,
           photoUrl: updated.photoUrl,
-          verificationStatus: updated.verificationStatus,
+          verificationStatus: isAdminActor ? updated.verificationStatus : existingParent.verificationStatus,
           updatedAt: updated.lastUpdatedAt,
         };
         setRegisteredParents((prev) => prev.map((p) => (p.id === updated.entityId ? updatedParent : p)));
@@ -13053,6 +13313,29 @@ export default function App() {
       persistPortalSession(nextSession);
       return nextSession;
     });
+    if (
+      authenticatedSession?.uid &&
+      auth.currentUser?.uid === authenticatedSession.uid &&
+      updated.entityId === currentUserProfileRecord?.entityId
+    ) {
+      void syncOwnFirebaseProfile({
+        displayName: updated.displayName,
+        phone: updated.mobile,
+        gender: updated.gender,
+        photoUrl: updated.photoUrl,
+      }).then((cloudRes) => {
+        if (!cloudRes.ok) {
+          showToast(
+            cloudRes.errorMessage ||
+              b(
+                'Firebase প্রোফাইল সিঙ্ক ব্যর্থ হয়েছে। পুনরায় চেষ্টা করুন।',
+                'Firebase profile sync failed. Please try again.',
+                lang
+              )
+          );
+        }
+      });
+    }
   };
 
   const settingsCenterElement = (
@@ -13253,7 +13536,20 @@ export default function App() {
             displayName: patch.displayName,
             phone: patch.phone,
           })
-            .then(() => triggerRtdbSyncPulse('synced'))
+            .then((syncRes) => {
+              if (!syncRes.ok) {
+                triggerRtdbSyncPulse('error');
+                showToast(
+                  b(
+                    `প্রোফাইল ক্লাউড সিঙ্ক ব্যর্থ হয়েছে (${syncRes.errorCode || 'ERROR'})`,
+                    `Cloud profile sync failed (${syncRes.errorCode || 'ERROR'})${syncRes.errorMessage ? `: ${syncRes.errorMessage}` : ''}`,
+                    lang
+                  )
+                );
+                return;
+              }
+              triggerRtdbSyncPulse('synced');
+            })
             .catch(() => triggerRtdbSyncPulse('error'));
         } else if (!options?.skipCloudUserSync) {
           triggerRtdbSyncPulse('synced');

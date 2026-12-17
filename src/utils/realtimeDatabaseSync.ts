@@ -19,7 +19,9 @@ export interface RealtimeUserAccountRecord {
   isActive?: boolean;
   schoolId?: string;
   teacherId?: string;
+  parentId?: string;
   studentId?: string;
+  linkedStudentIds?: Record<string, boolean>;
   updatedByUid?: string;
   createdAt?: number | string;
   updatedAt: number | string;
@@ -36,7 +38,9 @@ export interface RealtimeUserAccountInput {
   isActive?: boolean;
   schoolId?: string;
   teacherId?: string;
+  parentId?: string;
   studentId?: string;
+  linkedStudentIds?: Record<string, boolean>;
 }
 
 export interface RealtimeFieldDiffItem {
@@ -350,7 +354,16 @@ export function normalizeRtdbUserRecord(
     isActive: typeof raw.isActive === 'boolean' ? raw.isActive : statusStr === 'active',
     schoolId: typeof raw.schoolId === 'string' ? raw.schoolId : undefined,
     teacherId: typeof raw.teacherId === 'string' ? raw.teacherId : undefined,
+    parentId: typeof raw.parentId === 'string' ? raw.parentId : undefined,
     studentId: typeof raw.studentId === 'string' ? raw.studentId : undefined,
+    linkedStudentIds:
+      raw.linkedStudentIds && typeof raw.linkedStudentIds === 'object' && !Array.isArray(raw.linkedStudentIds)
+        ? Object.fromEntries(
+            Object.entries(raw.linkedStudentIds as Record<string, unknown>)
+              .filter(([, val]) => val === true)
+              .map(([key]) => [key, true])
+          )
+        : undefined,
     updatedByUid: typeof raw.updatedByUid === 'string' ? raw.updatedByUid : undefined,
     createdAt: typeof raw.createdAt === 'number' || typeof raw.createdAt === 'string' ? raw.createdAt : undefined,
     updatedAt:
@@ -438,7 +451,7 @@ export function applyRealtimeUserToSession(
 }
 
 const V = 'auth!=null&&auth.token.email_verified==true';
-const SA = `(auth.token.email=='${BOOT_ADMIN_EMAIL}'||root.child('admins').child(auth.uid).child('accessLevel').val()=='Super Central Admin')`;
+const SA = `auth.token.email=='${BOOT_ADMIN_EMAIL}'||root.child('admins').child(auth.uid).child('accessLevel').val()=='Super Central Admin'`;
 const RA = `root.child('admins').child(auth.uid).exists()`;
 const U = `root.child('users').child(auth.uid)`;
 const ACT = `${U}.child('status').val()=='active'`;
@@ -449,10 +462,17 @@ const S_STAFF = `(${UR}=='school_admin'||${UR}=='teacher')`;
 const S_FAM = `${UR}=='guardian'`;
 const KEEP_SCH = `data.child('schoolId').val()==newData.child('schoolId').val()`;
 const KEEP_TCH = `data.child('teacherId').val()==newData.child('teacherId').val()`;
+const KEEP_PAR = `data.child('parentId').val()==newData.child('parentId').val()`;
 const KEEP_STU = `data.child('studentId').val()==newData.child('studentId').val()`;
+const KEEP_LNK = `data.child('linkedStudentIds').val()==newData.child('linkedStudentIds').val()`;
+const KEEP_ACT = `(!data.child('isActive').exists()?(!newData.child('isActive').exists()||newData.child('isActive').val()==false):data.child('isActive').val()==newData.child('isActive').val())`;
+const GUARDIAN_CHILD_BY_PARAM = `(${U}.child('studentId').val()==$studentId||${U}.child('linkedStudentIds').child($studentId).val()==true)`;
+const GUARDIAN_CHILD_BY_DATA = `(data.child('studentId').val()==${U}.child('studentId').val()||${U}.child('linkedStudentIds').child(data.child('studentId').val()).val()==true)`;
 const v = (expr: string) => `${V}&&(${expr})`;
 const EMAIL_RX = '/^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$/';
 const PHONE_RX = '/^[+0-9()\\-\\s]{6,24}$/';
+const ENTITY_STATUS_VALIDATE =
+  "newData.isString()&&newData.val().matches(/^(active|pending|under_review|revision_requested|suspended|rejected|deactivated|archived)$/)";
 
 export const REALTIME_DATABASE_RULES_OBJECT = {
   rules: {
@@ -462,13 +482,13 @@ export const REALTIME_DATABASE_RULES_OBJECT = {
       '.read': v(SA),
       '.write': v(SA),
       $uid: {
-        '.read': v('auth.uid==$uid'),
+        '.read': `${V}&&auth.uid==$uid`,
         '.validate': "newData.hasChildren(['uid','email','displayName','accessLevel','updatedAt'])",
         uid: { '.validate': 'newData.isString()&&newData.val()==$uid' },
         email: { '.validate': `newData.isString()&&newData.val().length<=254&&newData.val().matches(${EMAIL_RX})` },
         displayName: { '.validate': 'newData.isString()&&newData.val().length>=2&&newData.val().length<=120' },
         accessLevel: {
-          '.validate': "newData.val()=='Super Central Admin'||newData.val()=='Audit Officer'||newData.val()=='Regional Reviewer'",
+          '.validate': 'newData.isString()&&newData.val().matches(/^(Super Central Admin|Audit Officer|Regional Reviewer)$/)',
         },
         createdAt: { '.validate': 'newData.isNumber()||newData.isString()' },
         updatedAt: { '.validate': 'newData.isNumber()||newData.isString()' },
@@ -481,7 +501,7 @@ export const REALTIME_DATABASE_RULES_OBJECT = {
       $uid: {
         '.read': v(`auth.uid==$uid||(${ACT}&&${UR}=='school_admin'&&data.child('schoolId').val()==${US})`),
         '.write': v(
-          `${SA}||(newData.exists()&&((${ACT}&&${UR}=='school_admin'&&(!data.exists()||data.child('schoolId').val()==${US})&&newData.child('schoolId').val()==${US}&&(newData.child('role').val()=='teacher'||newData.child('role').val()=='guardian'))||(auth.uid==$uid&&((!data.exists()&&newData.child('role').val()=='pending'&&newData.child('status').val()=='pending')||(data.exists()&&newData.child('role').val()==data.child('role').val()&&newData.child('status').val()==data.child('status').val()&&${KEEP_SCH}&&${KEEP_TCH}&&${KEEP_STU})))))`
+          `${SA}||(newData.exists()&&((${ACT}&&${UR}=='school_admin'&&(!data.exists()||(data.child('schoolId').val()==${US}&&(data.child('role').val()=='teacher'||data.child('role').val()=='guardian'||data.child('role').val()=='pending')))&&newData.child('schoolId').val()==${US}&&(newData.child('role').val()=='teacher'||newData.child('role').val()=='guardian'))||(auth.uid==$uid&&((!data.exists()&&newData.child('role').val()=='pending'&&newData.child('status').val()=='pending'&&(!newData.child('isActive').exists()||newData.child('isActive').val()==false)&&!newData.child('schoolId').exists()&&!newData.child('teacherId').exists()&&!newData.child('parentId').exists()&&!newData.child('studentId').exists()&&!newData.child('linkedStudentIds').exists())||(data.exists()&&newData.child('role').val()==data.child('role').val()&&newData.child('status').val()==data.child('status').val()&&${KEEP_ACT}&&${KEEP_SCH}&&${KEEP_TCH}&&${KEEP_PAR}&&${KEEP_STU}&&${KEEP_LNK})))))`
         ),
         '.validate': "newData.hasChildren(['uid','email','displayName','role','status','updatedAt'])",
         uid: { '.validate': 'newData.isString()&&newData.val()==$uid' },
@@ -491,15 +511,19 @@ export const REALTIME_DATABASE_RULES_OBJECT = {
         recoveryEmail: { '.validate': `newData.isString()&&(newData.val()==''||(newData.val().length<=254&&newData.val().matches(${EMAIL_RX})))` },
         recoveryPhone: { '.validate': `newData.isString()&&(newData.val()==''||newData.val().matches(${PHONE_RX}))` },
         role: {
-          '.validate': "newData.val()=='central_admin'||newData.val()=='school_admin'||newData.val()=='teacher'||newData.val()=='guardian'||newData.val()=='pending'",
+          '.validate': 'newData.isString()&&newData.val().matches(/^(central_admin|school_admin|teacher|guardian|pending)$/)',
         },
         status: {
-          '.validate': "newData.val()=='active'||newData.val()=='pending'||newData.val()=='suspended'||newData.val()=='rejected'||newData.val()=='deactivated'",
+          '.validate': 'newData.isString()&&newData.val().matches(/^(active|pending|suspended|rejected|deactivated)$/)',
         },
         isActive: { '.validate': 'newData.isBoolean()' },
         schoolId: { '.validate': 'newData.isString()&&newData.val().length<=64' },
         teacherId: { '.validate': 'newData.isString()&&newData.val().length<=64' },
+        parentId: { '.validate': 'newData.isString()&&newData.val().length<=64' },
         studentId: { '.validate': 'newData.isString()&&newData.val().length<=64' },
+        linkedStudentIds: {
+          $studentId: { '.validate': 'newData.val()==true&&$studentId.length<=64' },
+        },
         updatedByUid: { '.validate': 'newData.isString()&&newData.val().length<=128' },
         createdAt: { '.validate': 'newData.isNumber()||newData.isString()' },
         updatedAt: { '.validate': 'newData.isNumber()||newData.isString()' },
@@ -511,57 +535,85 @@ export const REALTIME_DATABASE_RULES_OBJECT = {
       '.write': v(SA),
       $schoolId: {
         profile: {
-          '.read': v(S_MEM),
-          '.write': v(`${S_MEM}&&${UR}=='school_admin'`),
+          '.read': `${V}&&${S_MEM}`,
+          '.write': `${V}&&${S_MEM}&&${UR}=='school_admin'&&newData.exists()&&(!data.exists()||newData.child('status').val()==data.child('status').val())`,
           '.validate': "newData.hasChildren(['schoolId','nameBn','status','updatedAt'])",
           schoolId: { '.validate': 'newData.val()==$schoolId' },
           nameBn: { '.validate': 'newData.isString()&&newData.val().length<=200' },
-          status: {
-            '.validate': "newData.val()=='active'||newData.val()=='pending'||newData.val()=='under_review'||newData.val()=='revision_requested'||newData.val()=='suspended'||newData.val()=='rejected'||newData.val()=='deactivated'||newData.val()=='archived'",
-          },
+          nameEn: { '.validate': 'newData.isString()&&newData.val().length<=200' },
+          headTeacher: { '.validate': 'newData.isString()&&newData.val().length<=120' },
+          email: { '.validate': 'newData.isString()&&newData.val().length<=254' },
+          mobile: { '.validate': 'newData.isString()&&newData.val().length<=24' },
+          eiin: { '.validate': 'newData.isString()&&newData.val().length<=32' },
+          fullAddress: { '.validate': 'newData.isString()&&newData.val().length<=300' },
+          status: { '.validate': ENTITY_STATUS_VALIDATE },
+          updatedByUid: { '.validate': 'newData.isString()&&newData.val().length<=128' },
           updatedAt: { '.validate': 'newData.isNumber()||newData.isString()' },
+          $other: { '.validate': false },
         },
         teachers: {
-          '.read': v(S_MEM),
+          '.indexOn': ['status', 'updatedAt'],
+          '.read': `${V}&&${S_MEM}&&${S_STAFF}`,
           $teacherId: {
-            '.write': v(`${S_MEM}&&(${UR}=='school_admin'||(${UR}=='teacher'&&${U}.child('teacherId').val()==$teacherId))`),
+            '.write': `${V}&&${S_MEM}&&(${UR}=='school_admin'||(${UR}=='teacher'&&${U}.child('teacherId').val()==$teacherId&&newData.exists()&&(!data.exists()||newData.child('status').val()==data.child('status').val())))`,
             '.validate': "newData.hasChildren(['teacherId','schoolId','nameBn','status','updatedAt'])",
             teacherId: { '.validate': 'newData.val()==$teacherId' },
             schoolId: { '.validate': 'newData.val()==$schoolId' },
             nameBn: { '.validate': 'newData.isString()&&newData.val().length<=120' },
-            status: { '.validate': "newData.val()=='active'||newData.val()=='pending'||newData.val()=='under_review'||newData.val()=='suspended'||newData.val()=='rejected'||newData.val()=='deactivated'||newData.val()=='archived'" },
+            nameEn: { '.validate': 'newData.isString()&&newData.val().length<=120' },
+            email: { '.validate': 'newData.isString()&&newData.val().length<=254' },
+            mobile: { '.validate': 'newData.isString()&&newData.val().length<=24' },
+            designation: { '.validate': 'newData.isString()&&newData.val().length<=120' },
+            status: { '.validate': ENTITY_STATUS_VALIDATE },
+            updatedByUid: { '.validate': 'newData.isString()&&newData.val().length<=128' },
             updatedAt: { '.validate': 'newData.isNumber()||newData.isString()' },
+            $other: { '.validate': false },
           },
         },
         students: {
-          '.read': v(`${S_MEM}&&${S_STAFF}`),
+          '.indexOn': ['status', 'updatedAt'],
+          '.read': `${V}&&${S_MEM}&&${S_STAFF}`,
           $studentId: {
-            '.read': v(`${S_MEM}&&${S_FAM}&&${U}.child('studentId').val()==$studentId`),
-            '.write': v(`${S_MEM}&&${S_STAFF}`),
+            '.read': `${V}&&${S_MEM}&&${S_FAM}&&${GUARDIAN_CHILD_BY_PARAM}`,
+            '.write': `${V}&&${S_MEM}&&(${UR}=='school_admin'||(newData.exists()&&${UR}=='teacher'))`,
             '.validate': "newData.hasChildren(['studentId','schoolId','nameBn','status','updatedAt'])",
             studentId: { '.validate': 'newData.val()==$studentId' },
             schoolId: { '.validate': 'newData.val()==$schoolId' },
             nameBn: { '.validate': 'newData.isString()&&newData.val().length<=120' },
-            status: { '.validate': "newData.val()=='active'||newData.val()=='pending'||newData.val()=='under_review'||newData.val()=='suspended'||newData.val()=='rejected'||newData.val()=='deactivated'||newData.val()=='archived'" },
+            nameEn: { '.validate': 'newData.isString()&&newData.val().length<=120' },
+            className: { '.validate': 'newData.isString()&&newData.val().length<=64' },
+            section: { '.validate': 'newData.isString()&&newData.val().length<=64' },
+            roll: { '.validate': 'newData.isNumber()||newData.isString()' },
+            guardianMobile: { '.validate': 'newData.isString()&&newData.val().length<=24' },
+            status: { '.validate': ENTITY_STATUS_VALIDATE },
+            updatedByUid: { '.validate': 'newData.isString()&&newData.val().length<=128' },
             updatedAt: { '.validate': 'newData.isNumber()||newData.isString()' },
+            $other: { '.validate': false },
           },
         },
         attendance: {
-          '.read': v(`${S_MEM}&&${S_STAFF}`),
+          '.indexOn': ['studentId', 'updatedAt'],
+          '.read': `${V}&&${S_MEM}&&${S_STAFF}`,
           $recordId: {
-            '.read': v(`${S_MEM}&&${S_FAM}&&data.child('studentId').val()==${U}.child('studentId').val()`),
-            '.write': v(`${S_MEM}&&${S_STAFF}`),
+            '.read': `${V}&&${S_MEM}&&${S_FAM}&&${GUARDIAN_CHILD_BY_DATA}`,
+            '.write': `${V}&&${S_MEM}&&(${UR}=='school_admin'||(newData.exists()&&${UR}=='teacher'))`,
+            '.validate': "newData.hasChildren(['studentId','schoolId','updatedAt'])&&newData.child('schoolId').val()==$schoolId&&newData.child('studentId').isString()&&newData.child('studentId').val().length<=64&&(newData.child('updatedAt').isNumber()||newData.child('updatedAt').isString())",
           },
         },
         notices: {
-          '.read': v(S_MEM),
-          '.write': v(`${S_MEM}&&${UR}=='school_admin'`),
+          '.read': `${V}&&${S_MEM}`,
+          $noticeId: {
+            '.write': `${V}&&${S_MEM}&&${UR}=='school_admin'`,
+            '.validate': "newData.hasChildren(['noticeId','schoolId','title','updatedAt'])&&newData.child('noticeId').val()==$noticeId&&newData.child('schoolId').val()==$schoolId&&newData.child('title').isString()&&newData.child('title').val().length<=240&&(newData.child('updatedAt').isNumber()||newData.child('updatedAt').isString())",
+          },
         },
         results: {
-          '.read': v(`${S_MEM}&&${S_STAFF}`),
+          '.indexOn': ['studentId', 'updatedAt'],
+          '.read': `${V}&&${S_MEM}&&${S_STAFF}`,
           $recordId: {
-            '.read': v(`${S_MEM}&&${S_FAM}&&data.child('studentId').val()==${U}.child('studentId').val()`),
-            '.write': v(`${S_MEM}&&${S_STAFF}`),
+            '.read': `${V}&&${S_MEM}&&${S_FAM}&&${GUARDIAN_CHILD_BY_DATA}`,
+            '.write': `${V}&&${S_MEM}&&(${UR}=='school_admin'||(newData.exists()&&${UR}=='teacher'))`,
+            '.validate': "newData.hasChildren(['studentId','schoolId','updatedAt'])&&newData.child('schoolId').val()==$schoolId&&newData.child('studentId').isString()&&newData.child('studentId').val().length<=64&&(newData.child('updatedAt').isNumber()||newData.child('updatedAt').isString())",
           },
         },
       },
@@ -570,10 +622,16 @@ export const REALTIME_DATABASE_RULES_OBJECT = {
       '.read': v(SA),
       '.write': v(SA),
       $uid: {
-        '.read': v('auth.uid==$uid'),
-        '.write': v('auth.uid==$uid&&newData.exists()'),
+        '.read': `${V}&&auth.uid==$uid`,
+        '.write': `${V}&&auth.uid==$uid&&newData.exists()`,
         '.validate': "newData.hasChildren(['uid','role','displayName','updatedAt'])",
         uid: { '.validate': 'newData.val()==$uid' },
+        role: { '.validate': 'newData.isString()&&newData.val().length<=32' },
+        displayName: { '.validate': 'newData.isString()&&newData.val().length<=120' },
+        email: { '.validate': 'newData.isString()&&newData.val().length<=254' },
+        schoolId: { '.validate': 'newData.isString()&&newData.val().length<=64' },
+        language: { '.validate': "newData.val()=='bn'||newData.val()=='en'" },
+        themePreference: { '.validate': 'newData.isString()&&newData.val().matches(/^(light|dark|system)$/)' },
         settingsJson: { '.validate': 'newData.isString()&&newData.val().length<=20000' },
         updatedAt: { '.validate': 'newData.isNumber()||newData.isString()' },
       },
@@ -583,9 +641,9 @@ export const REALTIME_DATABASE_RULES_OBJECT = {
       '.write': v(SA),
       $uid: {
         '.indexOn': ['updatedAt'],
-        '.read': v('auth.uid==$uid'),
+        '.read': v(`auth.uid==$uid||(${ACT}&&${UR}=='school_admin'&&root.child('users').child($uid).child('schoolId').val()==${US})`),
         $logId: {
-          '.write': v(`newData.exists()&&newData.child('changedByUid').val()==auth.uid&&(auth.uid==$uid||(${ACT}&&${UR}=='school_admin'&&root.child('users').child($uid).child('schoolId').val()==${US}))`),
+          '.write': `${V}&&newData.exists()&&!data.exists()&&newData.child('changedByUid').val()==auth.uid&&(auth.uid==$uid||(${ACT}&&${UR}=='school_admin'&&root.child('users').child($uid).child('schoolId').val()==${US}))`,
           '.validate': "newData.hasChildren(['uid','changedByUid','field','oldValue','newValue','validationStatus','updatedAt'])",
           uid: { '.validate': 'newData.val()==$uid' },
           validationStatus: { '.validate': "newData.val()=='valid'||newData.val()=='invalid'" },
@@ -597,8 +655,8 @@ export const REALTIME_DATABASE_RULES_OBJECT = {
       '.read': v(SA),
       '.write': v(SA),
       $uid: {
-        '.read': v('auth.uid==$uid'),
-        '.write': v('auth.uid==$uid&&newData.exists()'),
+        '.read': `${V}&&auth.uid==$uid`,
+        '.write': `${V}&&auth.uid==$uid&&newData.exists()`,
         '.validate': "newData.hasChildren(['probeId','actorUid','message','clientSentAtMs','serverAckAt'])",
         actorUid: { '.validate': 'newData.val()==$uid' },
         message: { '.validate': 'newData.isString()&&newData.val().length<=240' },
@@ -608,8 +666,8 @@ export const REALTIME_DATABASE_RULES_OBJECT = {
       '.read': v(`${SA}||${RA}`),
       '.write': v(SA),
       $uid: {
-        '.read': v('auth.uid==$uid'),
-        '.write': v('auth.uid==$uid'),
+        '.read': `${V}&&auth.uid==$uid`,
+        '.write': `${V}&&auth.uid==$uid`,
         '.validate': "newData.hasChildren(['online','lastSeen'])",
         online: { '.validate': 'newData.isBoolean()' },
         lastSeen: { '.validate': 'newData.isNumber()||newData.isString()' },

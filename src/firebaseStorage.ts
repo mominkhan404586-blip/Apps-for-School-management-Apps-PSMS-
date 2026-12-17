@@ -216,6 +216,7 @@ async function persistSparkMediaAsset(params: {
   objectPath: string;
   category: StorageAssetCategory;
   scopeId: string;
+  schoolId?: string;
   fileName: string;
   mimeType: 'image/jpeg' | 'image/png' | 'image/webp' | 'application/pdf';
   sizeBytes: number;
@@ -249,6 +250,7 @@ async function persistSparkMediaAsset(params: {
         ownerUid: user.uid,
         category: params.category,
         scopeId: params.scopeId,
+        schoolId: params.schoolId,
         fileName: params.fileName,
         mimeType: params.mimeType,
         sizeBytes: params.sizeBytes,
@@ -299,6 +301,7 @@ export async function uploadFileToStorage(params: {
   file: File;
   category: StorageAssetCategory;
   scopeId?: string;
+  schoolId?: string;
 }): Promise<StorageUploadResult> {
   const check = validateStorageUploadCandidate(params.file.type, params.file.size, params.category);
   if (!check.valid) {
@@ -322,6 +325,7 @@ export async function uploadFileToStorage(params: {
         objectPath,
         category: params.category,
         scopeId: targetScope,
+        schoolId: params.schoolId,
         fileName: params.file.name,
         mimeType: 'application/pdf',
         sizeBytes: Math.max(1, meta.approxBytes),
@@ -335,6 +339,7 @@ export async function uploadFileToStorage(params: {
       objectPath,
       category: params.category,
       scopeId: targetScope,
+      schoolId: params.schoolId,
       fileName: params.file.name,
       mimeType: compressed.mimeType,
       sizeBytes: compressed.sizeBytes,
@@ -354,6 +359,7 @@ export async function uploadDataUrlToStorage(params: {
   dataUrl: string;
   category: StorageAssetCategory;
   scopeId?: string;
+  schoolId?: string;
   fileName?: string;
 }): Promise<StorageUploadResult> {
   const { mimeType, approxBytes } = parseDataUrlMeta(params.dataUrl);
@@ -386,6 +392,7 @@ export async function uploadDataUrlToStorage(params: {
     objectPath,
     category: params.category,
     scopeId: targetScope,
+    schoolId: params.schoolId,
     fileName,
     mimeType: compressed.mimeType,
     sizeBytes: compressed.sizeBytes,

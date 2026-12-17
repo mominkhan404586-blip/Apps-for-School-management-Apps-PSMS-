@@ -133,10 +133,177 @@ export function isTransientNetworkSyncError(errorCode?: string, errorMessage?: s
   const lower = errorMessage.toLowerCase();
   return (
     lower.includes('failed to fetch') ||
+    lower.includes('load failed') ||
+    lower.includes('fetch failed') ||
+    lower.includes('network request failed') ||
     lower.includes('networkerror') ||
     lower.includes('network error') ||
     lower.includes('offline') ||
     lower.includes('unavailable') ||
-    lower.includes('err_internet_disconnected')
+    lower.includes('err_internet_disconnected') ||
+    lower.includes('err_failed') ||
+    lower.includes('timeout') ||
+    lower.includes('timed out') ||
+    lower.includes('aborted') ||
+    lower.includes('econnreset') ||
+    lower.includes('econnrefused') ||
+    lower.includes('enotfound') ||
+    lower.includes('socket hang up')
   );
+}
+
+export interface PersistOutcomeInput {
+  hasVerifiedFirebaseUser: boolean;
+  hasFirestoreSync: boolean;
+  fsOutcome: { ok: boolean; errorCode?: string; errorMessage?: string };
+  srvOutcome: { ok: boolean; errorCode?: string; errorMessage?: string };
+}
+
+export interface PersistOutcomeDecision {
+  status: 'synced' | 'synced_with_mirror_queue' | 'synced_firestore_authoritative' | 'queue_offline' | 'failed';
+  shouldRollback: boolean;
+  shouldQueueOffline: boolean;
+  queueNeedsFirestoreSync: boolean;
+  returnOk: boolean;
+  primaryError?: { ok: false; errorCode?: string; errorMessage?: string };
+}
+
+export function resolvePersistMutationOutcome(input: PersistOutcomeInput): PersistOutcomeDecision {
+  const fsIsTransient =
+    !input.fsOutcome.ok &&
+    isTransientNetworkSyncError(input.fsOutcome.errorCode, input.fsOutcome.errorMessage);
+  const srvIsTransient =
+    !input.srvOutcome.ok &&
+    isTransientNetworkSyncError(input.srvOutcome.errorCode, input.srvOutcome.errorMessage);
+
+  // When signed in with a verified Firebase user and the operation targets Firestore directly,
+  // Firestore + RTDB persistence is authoritative. Express /api/data/mutate is a secondary mirror:
+  // a 404/405/desynced Express JSON error must NEVER roll back a confirmed Firestore save.
+  if (input.hasVerifiedFirebaseUser && input.hasFirestoreSync) {
+    if (!input.fsOutcome.ok) {
+      if (fsIsTransient) {
+        return {
+          status: 'queue_offline',
+          shouldRollback: false,
+          shouldQueueOffline: true,
+          queueNeedsFirestoreSync: true,
+          returnOk: false,
+          primaryError: {
+            ok: false,
+            errorCode: 'NETWORK_ERROR',
+            errorMessage: input.fsOutcome.errorMessage || 'Offline queued',
+          },
+        };
+      }
+      return {
+        status: 'failed',
+        shouldRollback: true,
+        shouldQueueOffline: false,
+        queueNeedsFirestoreSync: false,
+        returnOk: false,
+        primaryError: {
+          ok: false,
+          errorCode: input.fsOutcome.errorCode,
+          errorMessage: input.fsOutcome.errorMessage,
+        },
+      };
+    }
+
+    if (input.srvOutcome.ok) {
+      return {
+        status: 'synced',
+        shouldRollback: false,
+        shouldQueueOffline: false,
+        queueNeedsFirestoreSync: false,
+        returnOk: true,
+      };
+    }
+
+    if (srvIsTransient) {
+      return {
+        status: 'synced_with_mirror_queue',
+        shouldRollback: false,
+        shouldQueueOffline: true,
+        queueNeedsFirestoreSync: false,
+        returnOk: true,
+      };
+    }
+
+    return {
+      status: 'synced_firestore_authoritative',
+      shouldRollback: false,
+      shouldQueueOffline: false,
+      queueNeedsFirestoreSync: false,
+      returnOk: true,
+    };
+  }
+
+  // Operations without direct Firestore sync (or institutional portal sessions without Firebase Auth)
+  // rely on Express /api/data/mutate.
+  if (!input.fsOutcome.ok) {
+    if (fsIsTransient) {
+      return {
+        status: 'queue_offline',
+        shouldRollback: false,
+        shouldQueueOffline: true,
+        queueNeedsFirestoreSync: true,
+        returnOk: false,
+        primaryError: {
+          ok: false,
+          errorCode: 'NETWORK_ERROR',
+          errorMessage: input.fsOutcome.errorMessage || 'Offline queued',
+        },
+      };
+    }
+    return {
+      status: 'failed',
+      shouldRollback: true,
+      shouldQueueOffline: false,
+      queueNeedsFirestoreSync: false,
+      returnOk: false,
+      primaryError: {
+        ok: false,
+        errorCode: input.fsOutcome.errorCode,
+        errorMessage: input.fsOutcome.errorMessage,
+      },
+    };
+  }
+
+  if (input.srvOutcome.ok) {
+    return {
+      status: 'synced',
+      shouldRollback: false,
+      shouldQueueOffline: false,
+      queueNeedsFirestoreSync: false,
+      returnOk: true,
+    };
+  }
+
+  if (srvIsTransient) {
+    return {
+      status: 'queue_offline',
+      shouldRollback: false,
+      shouldQueueOffline: true,
+      queueNeedsFirestoreSync: false,
+      returnOk: false,
+      primaryError: {
+        ok: false,
+        errorCode: 'NETWORK_ERROR',
+        errorMessage: input.srvOutcome.errorMessage || 'Offline queued',
+      },
+    };
+  }
+
+  return {
+    status: 'failed',
+    shouldRollback: true,
+    shouldQueueOffline: false,
+    queueNeedsFirestoreSync: false,
+    returnOk: false,
+    primaryError: {
+      ok: false,
+      errorCode: input.srvOutcome.errorCode,
+      errorMessage: input.srvOutcome.errorMessage,
+    },
+  };
 }

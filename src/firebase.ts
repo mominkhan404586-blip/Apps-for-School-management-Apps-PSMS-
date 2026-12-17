@@ -56,6 +56,7 @@ import {
 import {
   get as rtdbGet,
   getDatabase,
+  goOnline,
   onValue,
   push,
   ref as rtdbRef,
@@ -1203,6 +1204,16 @@ export async function resolveAndSyncFirebaseUser(
     }
   }
 
+  let firestoreProfileActive = Boolean(
+    isAdminEmail ||
+      (existingData &&
+        existingData.status === 'active' &&
+        existingData.isActive !== false &&
+        existingData.role &&
+        existingData.role !== 'pending')
+  );
+  let userDocActivationFailed = false;
+
   if (isAdminEmail) {
     const safeEmail = firebaseUser.email ?? BOOT_ADMIN_EMAIL;
     const displayName = firebaseUser.displayName?.trim() || 'Super Central Admin';
@@ -1249,17 +1260,18 @@ export async function resolveAndSyncFirebaseUser(
       existingData.isActive !== true
     ) {
       try {
-        await setDoc(
-          doc(db, 'users', firebaseUser.uid),
-          {
-            ...existingData,
-            role: 'central_admin',
-            status: 'active',
-            isActive: true,
-            updatedAt: serverTimestamp(),
-          },
-          { merge: true }
-        );
+        await updateDoc(doc(db, 'users', firebaseUser.uid), {
+          role: 'central_admin',
+          status: 'active',
+          isActive: true,
+          updatedAt: serverTimestamp(),
+        });
+        existingData = {
+          ...existingData,
+          role: 'central_admin',
+          status: 'active',
+          isActive: true,
+        };
       } catch (error) {
         const msg = error instanceof Error ? error.message : String(error);
         if (!msg.toLowerCase().includes('offline')) {
@@ -1268,40 +1280,138 @@ export async function resolveAndSyncFirebaseUser(
       }
     }
   } else if (!existingData && firebaseUser.emailVerified && firebaseUser.email) {
+    const canAutoActivateReconciled = Boolean(
+      !hasAdminDoc &&
+        reconciled?.matched &&
+        !reconciled.blocked &&
+        reconciled.role &&
+        String(reconciled.role) !== 'pending' &&
+        reconciled.role !== 'central_admin'
+    );
+    const activeRole: FirestoreUserProfile['role'] = hasAdminDoc
+      ? 'central_admin'
+      : canAutoActivateReconciled && reconciled?.role
+        ? reconciled.role
+        : 'pending';
+    const nextStatus: FirestoreUserProfile['status'] =
+      hasAdminDoc || canAutoActivateReconciled ? 'active' : 'pending';
+    const nextIsActive = hasAdminDoc || canAutoActivateReconciled;
+    const baseProfile = {
+      uid: firebaseUser.uid,
+      email: firebaseUser.email,
+      displayName: (
+        reconciled?.displayName ||
+        firebaseUser.displayName?.trim() ||
+        'Portal User'
+      ).slice(0, 120),
+      ...(reconciled?.schoolId ? { schoolId: reconciled.schoolId } : {}),
+      ...(reconciled?.teacherId ? { teacherId: reconciled.teacherId } : {}),
+      ...(reconciled?.parentId ? { parentId: reconciled.parentId } : {}),
+    };
     try {
       await setDoc(doc(db, 'users', firebaseUser.uid), {
-        uid: firebaseUser.uid,
-        email: firebaseUser.email,
-        displayName: reconciled?.displayName || firebaseUser.displayName?.trim() || 'Portal User',
-        role: hasAdminDoc ? 'central_admin' : 'pending',
-        status: hasAdminDoc ? 'active' : 'pending',
-        isActive: hasAdminDoc,
-        ...(reconciled?.schoolId ? { schoolId: reconciled.schoolId } : {}),
-        ...(reconciled?.teacherId ? { teacherId: reconciled.teacherId } : {}),
-        ...(reconciled?.parentId ? { parentId: reconciled.parentId } : {}),
+        ...baseProfile,
+        role: activeRole,
+        status: nextStatus,
+        isActive: nextIsActive,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+      existingData = {
+        ...baseProfile,
+        role: activeRole,
+        status: nextStatus,
+        isActive: nextIsActive,
+      };
+      firestoreProfileActive = nextStatus === 'active' && activeRole !== 'pending';
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
-      if (!msg.toLowerCase().includes('offline') && !msg.toLowerCase().includes('permission')) {
+      const isNetworkMiss =
+        msg.toLowerCase().includes('offline') || msg.toLowerCase().includes('unavailable');
+      if (canAutoActivateReconciled) {
+        if (!isNetworkMiss) {
+          userDocActivationFailed = true;
+          console.error('Firestore users/{uid} auto-activation denied:', msg);
+        }
+        try {
+          await setDoc(doc(db, 'users', firebaseUser.uid), {
+            ...baseProfile,
+            role: 'pending',
+            status: 'pending',
+            isActive: false,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          existingData = {
+            ...baseProfile,
+            role: 'pending',
+            status: 'pending',
+            isActive: false,
+          };
+        } catch (fallbackErr) {
+          const fallbackMsg =
+            fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr);
+          if (
+            !fallbackMsg.toLowerCase().includes('offline') &&
+            !fallbackMsg.toLowerCase().includes('permission')
+          ) {
+            handleFirestoreError(fallbackErr, OperationType.WRITE, userPath);
+          }
+        }
+      } else if (!isNetworkMiss && !msg.toLowerCase().includes('permission')) {
         handleFirestoreError(error, OperationType.WRITE, userPath);
       }
     }
-  } else if (
-    existingData &&
-    firebaseUser.emailVerified &&
-    firebaseUser.email &&
-    existingData.email !== firebaseUser.email
-  ) {
-    try {
-      await updateDoc(doc(db, 'users', firebaseUser.uid), {
-        email: firebaseUser.email,
-        updatedAt: serverTimestamp(),
-      });
-      existingData = { ...existingData, email: firebaseUser.email };
-    } catch {
-      // Non-blocking if pending/inactive or rules disallow
+  } else if (existingData && firebaseUser.emailVerified && firebaseUser.email) {
+    const canPromoteReconciled = Boolean(
+      reconciled?.matched &&
+        !reconciled.blocked &&
+        reconciled.role &&
+        String(reconciled.role) !== 'pending' &&
+        reconciled.role !== 'central_admin' &&
+        (existingData.role !== reconciled.role ||
+          existingData.status !== 'active' ||
+          existingData.isActive === false ||
+          (reconciled.schoolId && existingData.schoolId !== reconciled.schoolId) ||
+          (reconciled.teacherId && existingData.teacherId !== reconciled.teacherId) ||
+          (reconciled.parentId && existingData.parentId !== reconciled.parentId))
+    );
+    if (canPromoteReconciled && reconciled?.role) {
+      const promoPatch: Partial<FirestoreUserProfile> = {
+        role: reconciled.role,
+        status: 'active',
+        isActive: true,
+        ...(reconciled.schoolId ? { schoolId: reconciled.schoolId } : {}),
+        ...(reconciled.teacherId ? { teacherId: reconciled.teacherId } : {}),
+        ...(reconciled.parentId ? { parentId: reconciled.parentId } : {}),
+      };
+      try {
+        await updateDoc(doc(db, 'users', firebaseUser.uid), {
+          ...promoPatch,
+          updatedAt: serverTimestamp(),
+        });
+        existingData = { ...existingData, ...promoPatch };
+        firestoreProfileActive = true;
+      } catch (promoErr) {
+        const promoMsg = promoErr instanceof Error ? promoErr.message : String(promoErr);
+        const isNetworkMiss =
+          promoMsg.toLowerCase().includes('offline') || promoMsg.toLowerCase().includes('unavailable');
+        if (!isNetworkMiss) {
+          userDocActivationFailed = true;
+          console.error('Firestore users/{uid} promotion denied:', promoMsg);
+        }
+      }
+    }
+    if (existingData.email !== firebaseUser.email) {
+      try {
+        await updateDoc(doc(db, 'users', firebaseUser.uid), {
+          email: firebaseUser.email,
+          updatedAt: serverTimestamp(),
+        });
+        existingData = { ...existingData, email: firebaseUser.email };
+      } catch {
+        // Non-blocking if pending/inactive or rules disallow
+      }
     }
   }
 
@@ -1309,10 +1419,29 @@ export async function resolveAndSyncFirebaseUser(
     reconciled?.matched && !reconciled.blocked && reconciled.displayName
       ? reconciled.displayName
       : existingData?.displayName || firebaseUser.displayName?.trim() || 'PSMS User';
-  const effectiveSchoolId =
+  let effectiveSchoolId =
     reconciled?.matched && !reconciled.blocked && reconciled.schoolId
       ? reconciled.schoolId
       : existingData?.schoolId;
+  if (!effectiveSchoolId && resolvedRole === 'guardian' && firebaseUser.emailVerified) {
+    try {
+      const linkedStudentsSnap = await getDocs(
+        query(collection(db, 'students'), where('guardianUid', '==', firebaseUser.uid), limit(1))
+      );
+      const firstStudent = linkedStudentsSnap.docs[0]?.data() as Record<string, unknown> | undefined;
+      if (typeof firstStudent?.schoolId === 'string' && firstStudent.schoolId.trim()) {
+        effectiveSchoolId = firstStudent.schoolId.trim();
+        if (existingData?.status === 'active') {
+          await updateDoc(doc(db, 'users', firebaseUser.uid), {
+            schoolId: effectiveSchoolId,
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+        }
+      }
+    } catch {
+      // Optional guardian school lookup
+    }
+  }
   const effectiveTeacherId =
     reconciled?.matched && !reconciled.blocked && reconciled.teacherId
       ? reconciled.teacherId
@@ -1325,6 +1454,28 @@ export async function resolveAndSyncFirebaseUser(
     reconciled?.matched && !reconciled.blocked && reconciled.studentId
       ? reconciled.studentId
       : existingData?.studentId;
+  let effectiveLinkedStudentIds: string[] = [];
+  if (effectiveStudentId) {
+    effectiveLinkedStudentIds.push(effectiveStudentId);
+  }
+  if (resolvedRole === 'guardian' && effectiveParentId && firebaseUser.emailVerified) {
+    try {
+      const parentSnap = await getDoc(doc(db, 'parents', effectiveParentId));
+      const pData = parentSnap.exists() ? (parentSnap.data() as Record<string, unknown>) : null;
+      if (pData && Array.isArray(pData.linkedChildIds)) {
+        pData.linkedChildIds.forEach((cid) => {
+          const cleanCid = typeof cid === 'string' ? cid.trim() : '';
+          if (cleanCid && !effectiveLinkedStudentIds.includes(cleanCid)) {
+            effectiveLinkedStudentIds.push(cleanCid);
+          }
+        });
+      }
+    } catch {
+      // Optional parent doc read
+    }
+  }
+  effectiveLinkedStudentIds = effectiveLinkedStudentIds.slice(0, 20);
+  const resolvedPrimaryStudentId = effectiveStudentId || effectiveLinkedStudentIds[0];
   const isReconciledActive = Boolean(reconciled?.matched && !reconciled.blocked && reconciled.role);
 
   if (isAdminEmail && firebaseUser.email) {
@@ -1354,6 +1505,10 @@ export async function resolveAndSyncFirebaseUser(
       : existingData
         ? existingData.isActive !== false && existingData.status === 'active'
         : true;
+    const rtdbLinkedMap =
+      effectiveLinkedStudentIds.length > 0
+        ? Object.fromEntries(effectiveLinkedStudentIds.map((id) => [id, true]))
+        : undefined;
     const userSig = JSON.stringify([
       firebaseUser.uid,
       firebaseUser.email,
@@ -1363,7 +1518,9 @@ export async function resolveAndSyncFirebaseUser(
       resolvedActive,
       effectiveSchoolId ?? '',
       effectiveTeacherId ?? '',
-      effectiveStudentId ?? '',
+      effectiveParentId ?? '',
+      resolvedPrimaryStudentId ?? '',
+      effectiveLinkedStudentIds.join(','),
     ]);
     if (rtdbSyncedSignatures.get(`user:${firebaseUser.uid}`) !== userSig) {
       try {
@@ -1377,7 +1534,8 @@ export async function resolveAndSyncFirebaseUser(
           ...(effectiveSchoolId ? { schoolId: effectiveSchoolId } : {}),
           ...(effectiveTeacherId ? { teacherId: effectiveTeacherId } : {}),
           ...(effectiveParentId ? { parentId: effectiveParentId } : {}),
-          ...(effectiveStudentId ? { studentId: effectiveStudentId } : {}),
+          ...(resolvedPrimaryStudentId ? { studentId: resolvedPrimaryStudentId } : {}),
+          ...(rtdbLinkedMap ? { linkedStudentIds: rtdbLinkedMap } : {}),
           updatedByUid: firebaseUser.uid,
           updatedAt: rtdbServerTimestamp(),
         });
@@ -1388,15 +1546,23 @@ export async function resolveAndSyncFirebaseUser(
     }
   }
 
-  if (!resolvedRole || (!isReconciledActive && existingData && existingData.status !== 'active' && !isAdminEmail)) {
+  if (
+    !resolvedRole ||
+    (!isAdminEmail && userDocActivationFailed && !firestoreProfileActive) ||
+    (!isReconciledActive && existingData && existingData.status !== 'active' && !isAdminEmail)
+  ) {
     return {
       session: null,
       pendingRoleSelection: true,
       pendingApproval: true,
       blockedReasonBn:
-        'আপনার ইমেইল যাচাই হয়েছে। অ্যাকাউন্টটি অ্যাডমিনের অনুমোদনের অপেক্ষায় রয়েছে।',
+        userDocActivationFailed
+          ? 'আপনার Firestore অ্যাকাউন্ট প্রোফাইল এখনো সক্রিয় হয়নি। অনুগ্রহ করে অ্যাডমিনকে আপনার বিদ্যালয়/অ্যাকাউন্ট রেকর্ডটি পুনরায় সেভ ও অনুমোদন করতে বলুন।'
+          : 'আপনার ইমেইল যাচাই হয়েছে। অ্যাকাউন্টটি অ্যাডমিনের অনুমোদনের অপেক্ষায় রয়েছে।',
       blockedReasonEn:
-        'Your email is verified. Your account is pending Admin approval before dashboard access.',
+        userDocActivationFailed
+          ? 'Your Firestore user profile could not be activated yet. Please ask Central Admin to save/re-approve your institutional record in cloud sync and try again.'
+          : 'Your email is verified. Your account is pending Admin approval before dashboard access.',
     };
   }
 
@@ -1471,11 +1637,13 @@ export async function resolveAndSyncFirebaseUser(
       role: resolvedRole,
       displayName: effectiveDisplayName,
       email: firebaseUser.email ?? existingData?.email,
+      phone: typeof existingData?.phone === 'string' && existingData.phone.trim() ? existingData.phone.trim() : undefined,
       provider: isGoogle ? 'firebase_google' : 'firebase_email',
       schoolId: effectiveSchoolId,
       teacherId: effectiveTeacherId,
       parentId: effectiveParentId,
-      studentId: effectiveStudentId,
+      studentId: resolvedPrimaryStudentId,
+      ...(effectiveLinkedStudentIds.length > 0 ? { linkedStudentIds: effectiveLinkedStudentIds } : {}),
       signedInAtIso: new Date().toISOString(),
     },
   };
@@ -2002,20 +2170,43 @@ export async function syncOwnFirebaseProfile(patch: {
   permanentAddress?: string;
   emergencyContact?: string;
   photoUrl?: string;
-}): Promise<{ ok: boolean; syncedCloud: boolean; rtdbOk: boolean; errorCode?: 'PERMISSION_DENIED' | 'WRITE_FAILED' }> {
+}): Promise<{
+  ok: boolean;
+  syncedCloud: boolean;
+  rtdbOk: boolean;
+  errorCode?: 'NOT_AUTHENTICATED' | 'PERMISSION_DENIED' | 'WRITE_FAILED';
+  errorMessage?: string;
+}> {
   const user = auth.currentUser;
   if (!user || !user.emailVerified) {
-    return { ok: false, syncedCloud: false, rtdbOk: false };
+    return {
+      ok: false,
+      syncedCloud: false,
+      rtdbOk: false,
+      errorCode: 'NOT_AUTHENTICATED',
+      errorMessage: 'Verified Firebase sign-in is required.',
+    };
   }
   const cleanName = patch.displayName.trim().slice(0, 120);
   const cleanPhone = (patch.phone ?? '').trim().slice(0, 24);
   if (!cleanName) {
-    return { ok: false, syncedCloud: false, rtdbOk: false };
+    return {
+      ok: false,
+      syncedCloud: false,
+      rtdbOk: false,
+      errorCode: 'WRITE_FAILED',
+      errorMessage: 'Display name is required.',
+    };
   }
+
+  const rawPhoto = (patch.photoUrl ?? '').trim();
+  const isHttpPhoto = /^https?:\/\//i.test(rawPhoto);
+  const safeCompactPhoto =
+    rawPhoto.length > 0 && (isHttpPhoto || rawPhoto.length <= 2048) ? rawPhoto.slice(0, 2048) : undefined;
 
   await updateProfile(user, {
     displayName: cleanName,
-    ...(patch.photoUrl ? { photoURL: patch.photoUrl.trim().slice(0, 2048) } : {}),
+    ...(safeCompactPhoto && isHttpPhoto ? { photoURL: safeCompactPhoto } : {}),
   }).catch(() => {});
 
   const safeUpdate: Record<string, unknown> = {
@@ -2030,36 +2221,60 @@ export async function syncOwnFirebaseProfile(patch: {
   if (patch.presentAddress !== undefined) safeUpdate.presentAddress = patch.presentAddress.trim().slice(0, 240);
   if (patch.permanentAddress !== undefined) safeUpdate.permanentAddress = patch.permanentAddress.trim().slice(0, 240);
   if (patch.emergencyContact !== undefined) safeUpdate.emergencyContact = patch.emergencyContact.trim().slice(0, 64);
-  if (patch.photoUrl !== undefined && patch.photoUrl.trim()) {
-    safeUpdate.photoUrl = patch.photoUrl.trim().slice(0, 2048);
+  if (safeCompactPhoto) {
+    safeUpdate.photoUrl = safeCompactPhoto;
   }
 
+  let fsErrorCode: 'PERMISSION_DENIED' | 'WRITE_FAILED' | undefined;
+  let fsErrorMessage: string | undefined;
   const fsOk = await updateDoc(doc(db, 'users', user.uid), safeUpdate)
-    .then(() => true)
-    .catch(() => false);
-
-  const existingRtdb = await getRealtimeUserAccount(user.uid);
-  let errorCode: 'PERMISSION_DENIED' | 'WRITE_FAILED' | undefined;
-  const rtdbOk = await rtdbUpdate(rtdbRef(rtdb, `users/${user.uid}`), {
-    uid: user.uid,
-    email: existingRtdb?.email || user.email || '',
-    displayName: cleanName,
-    phone: cleanPhone,
-    recoveryPhone: cleanPhone,
-    role: existingRtdb?.role || 'pending',
-    status: existingRtdb?.status || 'pending',
-    isActive: existingRtdb?.isActive ?? false,
-    updatedByUid: user.uid,
-    updatedAt: rtdbServerTimestamp(),
-  })
     .then(() => true)
     .catch((err) => {
       const msg = err instanceof Error ? err.message : String(err);
-      errorCode = msg.toLowerCase().includes('permission') ? 'PERMISSION_DENIED' : 'WRITE_FAILED';
+      fsErrorCode = msg.toLowerCase().includes('permission') ? 'PERMISSION_DENIED' : 'WRITE_FAILED';
+      fsErrorMessage = msg;
+      console.error('Firestore profile sync failed:', msg);
       return false;
     });
 
-  return { ok: fsOk || rtdbOk, syncedCloud: fsOk || rtdbOk, rtdbOk, errorCode };
+  const existingRtdb = await getRealtimeUserAccount(user.uid);
+  let rtdbErrorCode: 'PERMISSION_DENIED' | 'WRITE_FAILED' | undefined;
+  let rtdbErrorMessage: string | undefined;
+  let rtdbOk = true;
+  if (existingRtdb) {
+    rtdbOk = await rtdbUpdate(rtdbRef(rtdb, `users/${user.uid}`), {
+      uid: user.uid,
+      email: existingRtdb.email || user.email || '',
+      displayName: cleanName,
+      phone: cleanPhone,
+      recoveryPhone: cleanPhone,
+      updatedByUid: user.uid,
+      updatedAt: rtdbServerTimestamp(),
+    })
+      .then(() => true)
+      .catch((err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        rtdbErrorCode = msg.toLowerCase().includes('permission') ? 'PERMISSION_DENIED' : 'WRITE_FAILED';
+        rtdbErrorMessage = msg;
+        return false;
+      });
+  }
+
+  if (!fsOk) {
+    return {
+      ok: false,
+      syncedCloud: false,
+      rtdbOk,
+      errorCode: fsErrorCode ?? 'WRITE_FAILED',
+      errorMessage: fsErrorMessage,
+    };
+  }
+  return {
+    ok: true,
+    syncedCloud: true,
+    rtdbOk,
+    ...(rtdbOk ? {} : { errorCode: rtdbErrorCode, errorMessage: rtdbErrorMessage }),
+  };
 }
 
 export async function reauthenticateCurrentFirebaseUser(
@@ -2522,6 +2737,14 @@ export interface RtdbStudentPatch {
   status?: string;
 }
 
+export function reconnectRtdbClient(): void {
+  try {
+    goOnline(rtdb);
+  } catch {
+    // Non-fatal
+  }
+}
+
 export function subscribeRtdbSchoolScope(
   schoolId: string,
   callbacks: {
@@ -2529,76 +2752,125 @@ export function subscribeRtdbSchoolScope(
     onTeachers?: (list: RtdbTeacherPatch[]) => void;
     onStudents?: (list: RtdbStudentPatch[]) => void;
     onError?: (err: string) => void;
+  },
+  options?: {
+    role?: Role;
+    studentId?: string;
+    linkedStudentIds?: string[];
   }
 ): () => void {
   const cleanSchoolId = schoolId.trim();
   if (!cleanSchoolId) return () => {};
+  const role = options?.role;
+  const isStaffOrAdmin =
+    !role || role === 'central_admin' || role === 'school_admin' || role === 'teacher';
 
-  const unsubProfile = onValue(
-    rtdbRef(rtdb, `schools/${cleanSchoolId}/profile`),
-    (snapshot) => {
-      const raw = snapshot.val() as Record<string, unknown> | null;
-      if (!raw || typeof raw !== 'object') return;
-      callbacks.onProfile?.({
-        schoolId: cleanSchoolId,
-        nameBn: typeof raw.nameBn === 'string' ? raw.nameBn : undefined,
-        nameEn: typeof raw.nameEn === 'string' ? raw.nameEn : undefined,
-        headTeacher: typeof raw.headTeacher === 'string' ? raw.headTeacher : undefined,
-        email: typeof raw.email === 'string' ? raw.email : undefined,
-        mobile: typeof raw.mobile === 'string' ? raw.mobile : undefined,
-        eiin: typeof raw.eiin === 'string' ? raw.eiin : undefined,
-        fullAddress: typeof raw.fullAddress === 'string' ? raw.fullAddress : undefined,
-        status: typeof raw.status === 'string' ? raw.status : undefined,
-      });
-    },
-    (err) => callbacks.onError?.(err instanceof Error ? err.message : String(err))
+  const unsubs: Array<() => void> = [];
+
+  unsubs.push(
+    onValue(
+      rtdbRef(rtdb, `schools/${cleanSchoolId}/profile`),
+      (snapshot) => {
+        const raw = snapshot.val() as Record<string, unknown> | null;
+        if (!raw || typeof raw !== 'object') return;
+        callbacks.onProfile?.({
+          schoolId: cleanSchoolId,
+          nameBn: typeof raw.nameBn === 'string' ? raw.nameBn : undefined,
+          nameEn: typeof raw.nameEn === 'string' ? raw.nameEn : undefined,
+          headTeacher: typeof raw.headTeacher === 'string' ? raw.headTeacher : undefined,
+          email: typeof raw.email === 'string' ? raw.email : undefined,
+          mobile: typeof raw.mobile === 'string' ? raw.mobile : undefined,
+          eiin: typeof raw.eiin === 'string' ? raw.eiin : undefined,
+          fullAddress: typeof raw.fullAddress === 'string' ? raw.fullAddress : undefined,
+          status: typeof raw.status === 'string' ? raw.status : undefined,
+        });
+      },
+      (err) => callbacks.onError?.(`schools/${cleanSchoolId}/profile: ${err instanceof Error ? err.message : String(err)}`)
+    )
   );
 
-  const unsubTeachers = onValue(
-    rtdbRef(rtdb, `schools/${cleanSchoolId}/teachers`),
-    (snapshot) => {
-      const raw = snapshot.val() as Record<string, Record<string, unknown>> | null;
-      if (!raw || typeof raw !== 'object') return;
-      const list: RtdbTeacherPatch[] = Object.entries(raw).map(([tid, item]) => ({
-        teacherId: typeof item.teacherId === 'string' ? item.teacherId : tid,
-        schoolId: cleanSchoolId,
-        nameBn: typeof item.nameBn === 'string' ? item.nameBn : undefined,
-        nameEn: typeof item.nameEn === 'string' ? item.nameEn : undefined,
-        email: typeof item.email === 'string' ? item.email : undefined,
-        mobile: typeof item.mobile === 'string' ? item.mobile : undefined,
-        designation: typeof item.designation === 'string' ? item.designation : undefined,
-        status: typeof item.status === 'string' ? item.status : undefined,
-      }));
-      callbacks.onTeachers?.(list);
-    },
-    () => {}
-  );
+  if (isStaffOrAdmin) {
+    unsubs.push(
+      onValue(
+        rtdbRef(rtdb, `schools/${cleanSchoolId}/teachers`),
+        (snapshot) => {
+          const raw = snapshot.val() as Record<string, Record<string, unknown>> | null;
+          if (!raw || typeof raw !== 'object') return;
+          const list: RtdbTeacherPatch[] = Object.entries(raw).map(([tid, item]) => ({
+            teacherId: typeof item.teacherId === 'string' ? item.teacherId : tid,
+            schoolId: cleanSchoolId,
+            nameBn: typeof item.nameBn === 'string' ? item.nameBn : undefined,
+            nameEn: typeof item.nameEn === 'string' ? item.nameEn : undefined,
+            email: typeof item.email === 'string' ? item.email : undefined,
+            mobile: typeof item.mobile === 'string' ? item.mobile : undefined,
+            designation: typeof item.designation === 'string' ? item.designation : undefined,
+            status: typeof item.status === 'string' ? item.status : undefined,
+          }));
+          callbacks.onTeachers?.(list);
+        },
+        (err) => callbacks.onError?.(`schools/${cleanSchoolId}/teachers: ${err instanceof Error ? err.message : String(err)}`)
+      )
+    );
 
-  const unsubStudents = onValue(
-    rtdbRef(rtdb, `schools/${cleanSchoolId}/students`),
-    (snapshot) => {
-      const raw = snapshot.val() as Record<string, Record<string, unknown>> | null;
-      if (!raw || typeof raw !== 'object') return;
-      const list: RtdbStudentPatch[] = Object.entries(raw).map(([sid, item]) => ({
-        studentId: typeof item.studentId === 'string' ? item.studentId : sid,
-        schoolId: cleanSchoolId,
-        nameBn: typeof item.nameBn === 'string' ? item.nameBn : undefined,
-        nameEn: typeof item.nameEn === 'string' ? item.nameEn : undefined,
-        className: typeof item.className === 'string' ? item.className : undefined,
-        section: typeof item.section === 'string' ? item.section : undefined,
-        roll: typeof item.roll === 'number' || typeof item.roll === 'string' ? item.roll : undefined,
-        guardianMobile: typeof item.guardianMobile === 'string' ? item.guardianMobile : undefined,
-        status: typeof item.status === 'string' ? item.status : undefined,
-      }));
-      callbacks.onStudents?.(list);
-    },
-    () => {}
-  );
+    unsubs.push(
+      onValue(
+        rtdbRef(rtdb, `schools/${cleanSchoolId}/students`),
+        (snapshot) => {
+          const raw = snapshot.val() as Record<string, Record<string, unknown>> | null;
+          if (!raw || typeof raw !== 'object') return;
+          const list: RtdbStudentPatch[] = Object.entries(raw).map(([sid, item]) => ({
+            studentId: typeof item.studentId === 'string' ? item.studentId : sid,
+            schoolId: cleanSchoolId,
+            nameBn: typeof item.nameBn === 'string' ? item.nameBn : undefined,
+            nameEn: typeof item.nameEn === 'string' ? item.nameEn : undefined,
+            className: typeof item.className === 'string' ? item.className : undefined,
+            section: typeof item.section === 'string' ? item.section : undefined,
+            roll: typeof item.roll === 'number' || typeof item.roll === 'string' ? item.roll : undefined,
+            guardianMobile: typeof item.guardianMobile === 'string' ? item.guardianMobile : undefined,
+            status: typeof item.status === 'string' ? item.status : undefined,
+          }));
+          callbacks.onStudents?.(list);
+        },
+        (err) => callbacks.onError?.(`schools/${cleanSchoolId}/students: ${err instanceof Error ? err.message : String(err)}`)
+      )
+    );
+  } else if (role === 'guardian') {
+    const childIds = Array.from(
+      new Set(
+        [options?.studentId, ...(options?.linkedStudentIds ?? [])]
+          .map((id) => (typeof id === 'string' ? id.trim() : ''))
+          .filter(Boolean)
+      )
+    );
+    const childSnapshotMap = new Map<string, RtdbStudentPatch>();
+    childIds.forEach((childId) => {
+      unsubs.push(
+        onValue(
+          rtdbRef(rtdb, `schools/${cleanSchoolId}/students/${childId}`),
+          (snapshot) => {
+            const raw = snapshot.val() as Record<string, unknown> | null;
+            if (!raw || typeof raw !== 'object') return;
+            childSnapshotMap.set(childId, {
+              studentId: typeof raw.studentId === 'string' ? raw.studentId : childId,
+              schoolId: cleanSchoolId,
+              nameBn: typeof raw.nameBn === 'string' ? raw.nameBn : undefined,
+              nameEn: typeof raw.nameEn === 'string' ? raw.nameEn : undefined,
+              className: typeof raw.className === 'string' ? raw.className : undefined,
+              section: typeof raw.section === 'string' ? raw.section : undefined,
+              roll: typeof raw.roll === 'number' || typeof raw.roll === 'string' ? raw.roll : undefined,
+              guardianMobile: typeof raw.guardianMobile === 'string' ? raw.guardianMobile : undefined,
+              status: typeof raw.status === 'string' ? raw.status : undefined,
+            });
+            callbacks.onStudents?.(Array.from(childSnapshotMap.values()));
+          },
+          (err) => callbacks.onError?.(`schools/${cleanSchoolId}/students/${childId}: ${err instanceof Error ? err.message : String(err)}`)
+        )
+      );
+    });
+  }
 
   return () => {
-    unsubProfile();
-    unsubTeachers();
-    unsubStudents();
+    unsubs.forEach((fn) => fn());
   };
 }
 

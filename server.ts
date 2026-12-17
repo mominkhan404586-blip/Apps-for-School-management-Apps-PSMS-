@@ -560,12 +560,165 @@ async function startServer() {
       teacherId?: string;
       parentId?: string;
       studentId?: string;
+      linkedStudentIds?: string[];
     }
   >();
 
+  function decodeFirestoreRestValue(raw: unknown): unknown {
+    if (!raw || typeof raw !== 'object') return undefined;
+    const val = raw as Record<string, unknown>;
+    if (typeof val.stringValue === 'string') return val.stringValue;
+    if (typeof val.booleanValue === 'boolean') return val.booleanValue;
+    if (typeof val.integerValue === 'string' || typeof val.integerValue === 'number') {
+      return Number(val.integerValue);
+    }
+    if (typeof val.doubleValue === 'number') return val.doubleValue;
+    if (val.nullValue !== undefined) return null;
+    if (val.arrayValue && typeof val.arrayValue === 'object') {
+      const vals = (val.arrayValue as { values?: unknown[] }).values;
+      return Array.isArray(vals) ? vals.map((item) => decodeFirestoreRestValue(item)) : [];
+    }
+    if (val.mapValue && typeof val.mapValue === 'object') {
+      const fields = (val.mapValue as { fields?: Record<string, unknown> }).fields;
+      const out: Record<string, unknown> = {};
+      if (fields && typeof fields === 'object') {
+        for (const [k, v] of Object.entries(fields)) {
+          out[k] = decodeFirestoreRestValue(v);
+        }
+      }
+      return out;
+    }
+    return undefined;
+  }
+
+  async function queryFirestoreCollectionByFieldRest(
+    idToken: string,
+    collectionId: 'schools' | 'teachers' | 'parents',
+    fieldPath: 'ownerUid' | 'email',
+    fieldValue: string
+  ): Promise<Array<Record<string, unknown>>> {
+    if (!configuredFirebaseProjectId || !fieldValue.trim()) return [];
+    const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      configuredFirebaseProjectId
+    )}/databases/${encodeURIComponent(configuredFirestoreDatabaseId)}/documents:runQuery`;
+    try {
+      const resp = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId }],
+            where: {
+              fieldFilter: {
+                field: { fieldPath },
+                op: 'EQUAL',
+                value: { stringValue: fieldValue.trim() },
+              },
+            },
+            limit: 5,
+          },
+        }),
+        signal: AbortSignal.timeout(4500),
+      });
+      if (!resp.ok) return [];
+      const rows = (await resp.json().catch(() => [])) as Array<{
+        document?: { name?: string; fields?: Record<string, unknown> };
+      }>;
+      if (!Array.isArray(rows)) return [];
+      const out: Array<Record<string, unknown>> = [];
+      for (const row of rows) {
+        const docNode = row?.document;
+        if (!docNode?.fields) continue;
+        const parsed: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(docNode.fields)) {
+          parsed[k] = decodeFirestoreRestValue(v);
+        }
+        const docId = typeof docNode.name === 'string' ? docNode.name.split('/').pop() || '' : '';
+        if (docId) parsed._docId = docId;
+        out.push(parsed);
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  }
+
+  async function reconcileCallerFromFirestoreEntities(
+    uid: string,
+    idToken: string,
+    email?: string
+  ): Promise<ReturnType<typeof reconcileApprovedPortalEntity>> {
+    const rawEmail = (email ?? '').trim();
+    const emailVariants = Array.from(new Set([rawEmail.toLowerCase(), rawEmail].filter(Boolean)));
+    const fetchEntities = async (col: 'schools' | 'teachers' | 'parents') => {
+      const lists = await Promise.all([
+        queryFirestoreCollectionByFieldRest(idToken, col, 'ownerUid', uid),
+        ...emailVariants.map((em) => queryFirestoreCollectionByFieldRest(idToken, col, 'email', em)),
+      ]);
+      const merged: Array<Record<string, unknown>> = [];
+      const seen = new Set<string>();
+      for (const batch of lists) {
+        for (const item of batch) {
+          const key = String(item._docId || item.schoolId || item.teacherId || item.parentId || '');
+          if (key && seen.has(key)) continue;
+          if (key) seen.add(key);
+          merged.push(item);
+        }
+      }
+      return merged;
+    };
+    const [schools, teachers, parents] = await Promise.all([
+      fetchEntities('schools'),
+      fetchEntities('teachers'),
+      fetchEntities('parents'),
+    ]);
+    return reconcileApprovedPortalEntity({
+      uid,
+      email: rawEmail,
+      schools,
+      teachers,
+      parents,
+    });
+  }
+
+  async function fetchFirestoreDocFieldsRest(
+    idToken: string,
+    collectionId: string,
+    docId: string
+  ): Promise<Record<string, unknown> | null> {
+    if (!configuredFirebaseProjectId || !collectionId || !docId) return null;
+    const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      configuredFirebaseProjectId
+    )}/databases/${encodeURIComponent(
+      configuredFirestoreDatabaseId
+    )}/documents/${encodeURIComponent(collectionId)}/${encodeURIComponent(docId)}`;
+    try {
+      const resp = await fetch(endpoint, {
+        headers: { Authorization: `Bearer ${idToken}` },
+        signal: AbortSignal.timeout(4500),
+      });
+      if (!resp.ok) return null;
+      const docJson = (await resp.json().catch(() => null)) as {
+        fields?: Record<string, unknown>;
+      } | null;
+      if (!docJson?.fields) return null;
+      const parsed: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(docJson.fields)) {
+        parsed[k] = decodeFirestoreRestValue(v);
+      }
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
   async function resolveAuthoritativeFirestoreUserRole(
     uid: string,
-    idToken: string
+    idToken: string,
+    email?: string
   ): Promise<ResolvedFirestoreIdentity> {
     const cached = userProfileCache.get(uid);
     if (cached && Date.now() - cached.cachedAt < 60_000) {
@@ -575,62 +728,129 @@ async function startServer() {
         teacherId: cached.teacherId,
         parentId: cached.parentId,
         studentId: cached.studentId,
+        linkedStudentIds: cached.linkedStudentIds,
       };
     }
     if (!configuredFirebaseProjectId) {
       return { role: 'authenticated_user' };
     }
     try {
-      const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-        configuredFirebaseProjectId
-      )}/databases/${encodeURIComponent(
-        configuredFirestoreDatabaseId
-      )}/documents/users/${encodeURIComponent(uid)}`;
-      const resp = await fetch(endpoint, {
-        headers: { Authorization: `Bearer ${idToken}` },
-        signal: AbortSignal.timeout(5000),
-      });
-      if (!resp.ok) {
-        return { role: 'authenticated_user' };
+      const [userFields, adminFields] = await Promise.all([
+        fetchFirestoreDocFieldsRest(idToken, 'users', uid),
+        fetchFirestoreDocFieldsRest(idToken, 'admins', uid),
+      ]);
+
+      if (adminFields) {
+        const adminEmail = typeof adminFields.email === 'string' ? adminFields.email.trim().toLowerCase() : '';
+        const tokenEmail = (email ?? '').trim().toLowerCase();
+        if (!adminEmail || !tokenEmail || adminEmail === tokenEmail) {
+          userProfileCache.set(uid, {
+            cachedAt: Date.now(),
+            role: 'central_admin',
+          });
+          return { role: 'central_admin' };
+        }
       }
-      const docJson = (await resp.json()) as {
-        fields?: {
-          role?: { stringValue?: string };
-          status?: { stringValue?: string };
-          isActive?: { booleanValue?: boolean };
-          schoolId?: { stringValue?: string };
-          teacherId?: { stringValue?: string };
-          parentId?: { stringValue?: string };
-          studentId?: { stringValue?: string };
-        };
-      };
-      const fields = docJson.fields;
-      const status = fields?.status?.stringValue;
-      const isActive = fields?.isActive?.booleanValue;
-      const rawRole = fields?.role?.stringValue;
-      const schoolId = fields?.schoolId?.stringValue;
-      const teacherId = fields?.teacherId?.stringValue;
-      const parentId = fields?.parentId?.stringValue;
-      const studentId = fields?.studentId?.stringValue;
-      if (status !== 'active' || isActive === false) {
-        return { role: 'authenticated_user' };
+
+      if (userFields) {
+        const status = typeof userFields.status === 'string' ? userFields.status : undefined;
+        const isActive = typeof userFields.isActive === 'boolean' ? userFields.isActive : undefined;
+        const rawRole = typeof userFields.role === 'string' ? userFields.role : undefined;
+        let schoolId = typeof userFields.schoolId === 'string' ? userFields.schoolId : undefined;
+        let teacherId = typeof userFields.teacherId === 'string' ? userFields.teacherId : undefined;
+        let parentId = typeof userFields.parentId === 'string' ? userFields.parentId : undefined;
+        const studentId = typeof userFields.studentId === 'string' ? userFields.studentId : undefined;
+        let linkedStudentIds: string[] | undefined = studentId ? [studentId] : undefined;
+
+        if (status === 'active' && isActive !== false) {
+          const normalizedRole: VerifiedCaller['role'] =
+            rawRole === 'central_admin' ||
+            rawRole === 'school_admin' ||
+            rawRole === 'teacher' ||
+            rawRole === 'guardian'
+              ? rawRole
+              : 'authenticated_user';
+          if (normalizedRole !== 'authenticated_user') {
+            if (normalizedRole === 'guardian' && parentId) {
+              const parentFields = await fetchFirestoreDocFieldsRest(idToken, 'parents', parentId);
+              if (parentFields) {
+                if (!schoolId && typeof parentFields.schoolId === 'string' && parentFields.schoolId.trim()) {
+                  schoolId = parentFields.schoolId.trim();
+                }
+                if (Array.isArray(parentFields.linkedChildIds)) {
+                  const ids = parentFields.linkedChildIds.map((c) => String(c || '').trim()).filter(Boolean);
+                  if (ids.length > 0) linkedStudentIds = ids;
+                }
+              }
+            }
+            const needsEntityEnrichment =
+              email &&
+              ((normalizedRole === 'school_admin' && !schoolId) ||
+                (normalizedRole === 'teacher' && (!schoolId || !teacherId)) ||
+                (normalizedRole === 'guardian' && (!parentId || !linkedStudentIds?.length)));
+            if (needsEntityEnrichment) {
+              const fsEntity = await reconcileCallerFromFirestoreEntities(uid, idToken, email);
+              if (fsEntity.matched && !fsEntity.blocked) {
+                schoolId = schoolId || fsEntity.schoolId;
+                teacherId = teacherId || fsEntity.teacherId;
+                parentId = parentId || fsEntity.parentId;
+                if (!linkedStudentIds?.length && fsEntity.studentId) {
+                  linkedStudentIds = [fsEntity.studentId];
+                }
+              }
+            }
+            userProfileCache.set(uid, {
+              cachedAt: Date.now(),
+              role: normalizedRole,
+              schoolId,
+              teacherId,
+              parentId,
+              studentId,
+              linkedStudentIds,
+            });
+            return { role: normalizedRole, schoolId, teacherId, parentId, studentId, linkedStudentIds };
+          }
+        }
       }
-      const normalizedRole: VerifiedCaller['role'] =
-        rawRole === 'central_admin' ||
-        rawRole === 'school_admin' ||
-        rawRole === 'teacher' ||
-        rawRole === 'guardian'
-          ? rawRole
-          : 'authenticated_user';
-      userProfileCache.set(uid, {
-        cachedAt: Date.now(),
-        role: normalizedRole,
-        schoolId,
-        teacherId,
-        parentId,
-        studentId,
-      });
-      return { role: normalizedRole, schoolId, teacherId, parentId, studentId };
+
+      if (email) {
+        const fsEntity = await reconcileCallerFromFirestoreEntities(uid, idToken, email);
+        const reconciledRole: VerifiedCaller['role'] | null =
+          fsEntity.role === 'central_admin' ||
+          fsEntity.role === 'school_admin' ||
+          fsEntity.role === 'teacher' ||
+          fsEntity.role === 'guardian'
+            ? fsEntity.role
+            : null;
+        if (fsEntity.matched && !fsEntity.blocked && reconciledRole) {
+          let linkedStudentIds: string[] | undefined = fsEntity.studentId ? [fsEntity.studentId] : undefined;
+          if (reconciledRole === 'guardian' && fsEntity.parentId) {
+            const parentFields = await fetchFirestoreDocFieldsRest(idToken, 'parents', fsEntity.parentId);
+            if (parentFields && Array.isArray(parentFields.linkedChildIds)) {
+              const ids = parentFields.linkedChildIds.map((c) => String(c || '').trim()).filter(Boolean);
+              if (ids.length > 0) linkedStudentIds = ids;
+            }
+          }
+          userProfileCache.set(uid, {
+            cachedAt: Date.now(),
+            role: reconciledRole,
+            schoolId: fsEntity.schoolId,
+            teacherId: fsEntity.teacherId,
+            parentId: fsEntity.parentId,
+            studentId: fsEntity.studentId,
+            linkedStudentIds,
+          });
+          return {
+            role: reconciledRole,
+            schoolId: fsEntity.schoolId,
+            teacherId: fsEntity.teacherId,
+            parentId: fsEntity.parentId,
+            studentId: fsEntity.studentId,
+            linkedStudentIds,
+          };
+        }
+      }
+      return { role: 'authenticated_user' };
     } catch {
       return { role: 'authenticated_user' };
     }
@@ -809,7 +1029,7 @@ async function startServer() {
         return null;
       }
 
-      const resolved = await resolveAuthoritativeFirestoreUserRole(decoded.uid, token);
+      const resolved = await resolveAuthoritativeFirestoreUserRole(decoded.uid, token, email);
       const dbMatch = enrichCallerFromDbByEmailOrId(email, db);
       const merged = mergeFirebaseAndDbCallerIdentity(resolved, dbMatch);
       return {
@@ -862,18 +1082,18 @@ async function startServer() {
       return;
     }
     if (token.startsWith('psms1.')) {
-      const payload = verifyPortalBearerToken(token, resolvePortalSigningKey());
-      if (!payload) {
-        res.status(401).json({ verified: false, error: 'Invalid or expired portal token.' });
+      const caller = await authenticateCaller(req);
+      if (!caller || caller.authKind !== 'portal_token') {
+        res.status(401).json({ verified: false, error: 'Invalid, expired, revoked, or suspended portal session.' });
         return;
       }
       res.json({
         verified: true,
-        uid: payload.uid,
-        email: payload.email ?? null,
+        uid: caller.uid,
+        email: caller.email || null,
         emailVerified: true,
-        role: payload.role,
-        schoolId: payload.schoolId ?? null,
+        role: caller.role,
+        schoolId: caller.schoolId ?? null,
         projectId: configuredFirebaseProjectId,
       });
       return;
@@ -1755,13 +1975,20 @@ async function startServer() {
     }
 
     const db = ensureDbFile();
-    const reconciled = reconcileApprovedPortalEntity({
+    let reconciled = reconcileApprovedPortalEntity({
       uid: decodedUid,
       email: decodedEmail,
       schools: db.schools as unknown as Array<Record<string, unknown>>,
       teachers: db.teachers as unknown as Array<Record<string, unknown>>,
       parents: db.parents as unknown as Array<Record<string, unknown>>,
     });
+
+    if (!reconciled.matched) {
+      const fsReconciled = await reconcileCallerFromFirestoreEntities(decodedUid, token, decodedEmail);
+      if (fsReconciled.matched) {
+        reconciled = fsReconciled;
+      }
+    }
 
     if (reconciled.matched && !reconciled.blocked && reconciled.entityCollection && reconciled.entityId) {
       let updatedDb = false;
@@ -2322,7 +2549,6 @@ async function startServer() {
     'teachers',
     'students',
     'studentEnrollments',
-    'requests',
     'teacherRequests',
     'studentRequests',
     'teacherAttendance',
@@ -2339,9 +2565,7 @@ async function startServer() {
     'kioskScans',
     'attendanceHistory',
     'teacherLeaves',
-    'schoolSubjects',
     'notices',
-    'promotionHistory',
     'leaveRequests',
     'messages',
     'officialDocuments',
@@ -2353,8 +2577,6 @@ async function startServer() {
     'assignments',
     'leaveRequests',
     'messages',
-    'students',
-    'notices',
     'contactAdminMessages',
   ]);
 
@@ -2410,14 +2632,20 @@ async function startServer() {
         return;
       }
 
+      if ((caller.role === 'school_admin' || caller.role === 'teacher') && !caller.schoolId) {
+        res.status(403).json({
+          ok: false,
+          error: 'Scoped school membership is required to modify institutional records.',
+        });
+        return;
+      }
+
       const targetSchoolId = String(
         body.schoolId || body.item?.schoolId || (collection === 'schools' ? body.item?.id || body.id : '') || ''
       ).trim();
       if (
         (caller.role === 'school_admin' || caller.role === 'teacher') &&
-        caller.schoolId &&
         targetSchoolId &&
-        targetSchoolId !== 'global' &&
         targetSchoolId !== caller.schoolId
       ) {
         res.status(403).json({
@@ -2427,12 +2655,100 @@ async function startServer() {
         return;
       }
 
-      if (caller.role === 'teacher' && action === 'delete') {
+      if (caller.role === 'teacher' && (action === 'delete' || action === 'replace_school_scope')) {
         res.status(403).json({
           ok: false,
-          error: 'Teachers cannot permanently delete institutional records.',
+          error: 'Teachers cannot delete or bulk-replace institutional records.',
         });
         return;
+      }
+
+      if (caller.role === 'teacher' && collection === 'teachers') {
+        const teacherItems = Array.isArray(body.items) ? body.items : body.item ? [body.item] : [];
+        if (
+          !caller.teacherId ||
+          teacherItems.length === 0 ||
+          teacherItems.some((it) => String(it.id ?? '').trim() !== caller.teacherId)
+        ) {
+          res.status(403).json({
+            ok: false,
+            error: 'Teachers can only update their own teacher profile.',
+          });
+          return;
+        }
+      }
+
+      if (caller.role === 'guardian') {
+        if (action === 'delete' || action === 'replace_school_scope') {
+          res.status(403).json({
+            ok: false,
+            error: 'Guardians cannot delete or bulk-replace records.',
+          });
+          return;
+        }
+        const gItems = Array.isArray(body.items) ? body.items : body.item ? [body.item] : [];
+        const linkedChildren = new Set(caller.linkedStudentIds ?? []);
+        if (collection === 'parents') {
+          const validOwnParent =
+            caller.parentId &&
+            gItems.length > 0 &&
+            gItems.every((it) => String(it.id ?? '').trim() === caller.parentId);
+          if (!validOwnParent) {
+            res.status(403).json({
+              ok: false,
+              error: 'Guardians can only update their own parent profile.',
+            });
+            return;
+          }
+        } else if (collection === 'leaveRequests') {
+          const validLeave =
+            gItems.length > 0 &&
+            gItems.every((it) => {
+              const sid = String(it.studentId ?? '').trim();
+              const pid = String(it.parentId ?? it.guardianUserId ?? '').trim();
+              return (sid && linkedChildren.has(sid)) || (caller.parentId && pid === caller.parentId);
+            });
+          if (!validLeave) {
+            res.status(403).json({
+              ok: false,
+              error: 'Guardians can only submit leave requests for linked children.',
+            });
+            return;
+          }
+        } else if (collection === 'assignments') {
+          const validAssignment =
+            gItems.length > 0 &&
+            gItems.every((it) => {
+              const sid = String(it.studentId ?? '').trim();
+              return Boolean(sid && linkedChildren.has(sid));
+            });
+          if (!validAssignment) {
+            res.status(403).json({
+              ok: false,
+              error: 'Guardians can only update assignment submissions for linked children.',
+            });
+            return;
+          }
+        } else if (collection === 'messages') {
+          const validMessage =
+            gItems.length > 0 &&
+            gItems.every((it) => {
+              const fromId = String(it.senderId ?? it.fromId ?? it.parentId ?? '').trim();
+              return (
+                !fromId ||
+                fromId === caller.uid ||
+                (caller.parentId && fromId === caller.parentId) ||
+                linkedChildren.has(fromId)
+              );
+            });
+          if (!validMessage) {
+            res.status(403).json({
+              ok: false,
+              error: 'Unauthorized guardian message sender.',
+            });
+            return;
+          }
+        }
       }
 
       if (collection === 'parents' && caller.role === 'school_admin') {
@@ -2449,12 +2765,15 @@ async function startServer() {
           : body.item
             ? [body.item]
             : [];
-        const ownsParent = (raw: Record<string, unknown>): boolean => {
+        const bearerToken = extractBearerToken(req.headers.authorization, req.body?.idToken);
+        const ownsParent = async (raw: Record<string, unknown>): Promise<boolean> => {
           const pid = String(raw.id ?? '').trim();
-          const itemSchool = String(raw.schoolId ?? '').trim();
+          const itemSchool = String(raw.schoolId ?? body.schoolId ?? '').trim();
           if (itemSchool && itemSchool === caller.schoolId) return true;
+          if (itemSchool && itemSchool !== caller.schoolId) return false;
           const existing = pid ? checkDb.parents.find((p) => p.id === pid) : undefined;
           if (existing?.schoolId && existing.schoolId === caller.schoolId) return true;
+          if (existing?.schoolId && existing.schoolId !== caller.schoolId) return false;
           const linkedIds = Array.isArray(raw.linkedChildIds)
             ? (raw.linkedChildIds as unknown[]).map(String)
             : existing?.linkedChildIds ?? [];
@@ -2465,14 +2784,31 @@ async function startServer() {
             (pid
               ? checkDb.students.some((s) => s.guardianUserId === pid && s.schoolId === caller.schoolId)
               : false);
-          return hasChildInSchool;
+          if (hasChildInSchool) return true;
+          if (caller.authKind === 'firebase' && bearerToken && pid) {
+            const fsParent = await fetchFirestoreDocFieldsRest(bearerToken, 'parents', pid);
+            const fsSchool = typeof fsParent?.schoolId === 'string' ? fsParent.schoolId.trim() : '';
+            if (fsSchool) return fsSchool === caller.schoolId;
+            if (fsParent && Array.isArray(fsParent.linkedChildIds)) {
+              for (const cid of fsParent.linkedChildIds.map((c) => String(c || '').trim()).filter(Boolean).slice(0, 5)) {
+                const stuDoc = await fetchFirestoreDocFieldsRest(bearerToken, 'students', cid);
+                if (typeof stuDoc?.schoolId === 'string' && stuDoc.schoolId.trim() === caller.schoolId) {
+                  return true;
+                }
+              }
+            }
+          }
+          return false;
         };
-        if (candidateItems.length > 0 && !candidateItems.every(ownsParent)) {
-          res.status(403).json({
-            ok: false,
-            error: 'Cross-school Parent modification denied.',
-          });
-          return;
+        if (candidateItems.length > 0) {
+          const ownershipChecks = await Promise.all(candidateItems.map(ownsParent));
+          if (!ownershipChecks.every(Boolean)) {
+            res.status(403).json({
+              ok: false,
+              error: 'Cross-school Parent modification denied.',
+            });
+            return;
+          }
         }
       }
     }
@@ -2668,7 +3004,6 @@ async function startServer() {
         !caller.isCentralAdmin &&
         caller.schoolId &&
         sanitized.schoolId &&
-        sanitized.schoolId !== 'global' &&
         sanitized.schoolId !== caller.schoolId
       ) {
         res.status(403).json({ ok: false, error: 'Cross-school record write denied.' });
@@ -2691,6 +3026,16 @@ async function startServer() {
           }
           if (collection === 'students' && typeof existingRec.permanentId === 'string' && existingRec.permanentId) {
             sanitized.permanentId = existingRec.permanentId;
+          }
+          if (caller.role === 'teacher' && collection === 'teachers') {
+            sanitized.status = existingRec.status as string | undefined;
+            sanitized.schoolId = existingRec.schoolId as string | undefined;
+            (sanitized as Record<string, unknown>).verificationStatus = existingRec.verificationStatus;
+          }
+          if (caller.role === 'guardian' && collection === 'parents') {
+            sanitized.schoolId = existingRec.schoolId as string | undefined;
+            (sanitized as Record<string, unknown>).verificationStatus = existingRec.verificationStatus;
+            (sanitized as Record<string, unknown>).linkedChildIds = existingRec.linkedChildIds;
           }
         }
       }
@@ -2729,23 +3074,21 @@ async function startServer() {
                 return;
               }
             }
-            const activeStructure = resolveSchoolActiveAdmissionStructure(
-              targetSchool,
-              db.schoolSetupConfigs[targetSchool.id]
-            );
-            if (activeStructure.classes.length === 0) {
-              res.status(400).json({
-                ok: false,
-                error: `No active classes configured for school "${targetSchool.id}".`,
-              });
-              return;
-            }
-            if (!activeStructure.classes.includes(stuPayload.className)) {
-              res.status(400).json({
-                ok: false,
-                error: `Class "${stuPayload.className}" is not configured for school "${targetSchool.id}".`,
-              });
-              return;
+            const hasLocalConfiguredStructure =
+              (Array.isArray(targetSchool.approvedClasses) && targetSchool.approvedClasses.length > 0) ||
+              Boolean(db.schoolSetupConfigs[targetSchool.id]?.selectedClasses?.length);
+            if (hasLocalConfiguredStructure) {
+              const activeStructure = resolveSchoolActiveAdmissionStructure(
+                targetSchool,
+                db.schoolSetupConfigs[targetSchool.id]
+              );
+              if (activeStructure.classes.length > 0 && !activeStructure.classes.includes(stuPayload.className)) {
+                res.status(400).json({
+                  ok: false,
+                  error: `Class "${stuPayload.className}" is not configured for school "${targetSchool.id}".`,
+                });
+                return;
+              }
             }
           }
           const dupCheck = checkDuplicateStudent(updated as unknown as StudentRecord[], {

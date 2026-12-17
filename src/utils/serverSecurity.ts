@@ -43,6 +43,7 @@ export interface ResolvedFirestoreIdentity {
   teacherId?: string;
   parentId?: string;
   studentId?: string;
+  linkedStudentIds?: string[];
 }
 
 export interface DbCallerEnrichment {
@@ -74,6 +75,14 @@ export function mergeFirebaseAndDbCallerIdentity(
     resolved.schoolId && resolved.schoolId.toLowerCase() !== 'global'
       ? resolved.schoolId
       : undefined;
+  const mergedLinkedStudentIds =
+    resolved.linkedStudentIds && resolved.linkedStudentIds.length > 0
+      ? resolved.linkedStudentIds
+      : dbMatch.linkedStudentIds && dbMatch.linkedStudentIds.length > 0
+        ? dbMatch.linkedStudentIds
+        : resolved.studentId
+          ? [resolved.studentId]
+          : undefined;
   return {
     role: finalRole,
     isCentralAdmin: finalRole === 'central_admin',
@@ -87,7 +96,7 @@ export function mergeFirebaseAndDbCallerIdentity(
         ? resolved.parentId ?? (dbMatch.role === 'guardian' ? dbMatch.parentId : undefined)
         : resolved.parentId,
     guardianMobile: finalRole === 'guardian' ? dbMatch.guardianMobile : undefined,
-    linkedStudentIds: finalRole === 'guardian' ? dbMatch.linkedStudentIds : undefined,
+    linkedStudentIds: finalRole === 'guardian' ? mergedLinkedStudentIds : undefined,
   };
 }
 

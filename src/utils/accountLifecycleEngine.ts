@@ -164,9 +164,12 @@ export function validatePersonalProfilePatch(
   const presentAddress = String(patch.presentAddress ?? '').trim().slice(0, 240);
   const permanentAddress = String(patch.permanentAddress ?? '').trim().slice(0, 240);
   const emergencyContact = String(patch.emergencyContact ?? '').trim().slice(0, 64);
+  const rawPhoto = typeof patch.photoUrl === 'string' ? patch.photoUrl.trim() : '';
   const photoUrl =
-    typeof patch.photoUrl === 'string' && patch.photoUrl.trim().length > 0
-      ? patch.photoUrl.trim().slice(0, 2048)
+    rawPhoto.length > 0
+      ? rawPhoto.startsWith('data:image/')
+        ? rawPhoto.slice(0, 700_000)
+        : rawPhoto.slice(0, 2048)
       : undefined;
 
   if (displayName.length < 2) {

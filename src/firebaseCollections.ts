@@ -5,6 +5,7 @@ import {
   deleteField,
   doc,
   getDoc,
+  getDocFromCache,
   getDocs,
   limit,
   onSnapshot,
@@ -14,6 +15,8 @@ import {
   updateDoc,
   where,
   writeBatch,
+  type DocumentReference,
+  type DocumentSnapshot,
   type QueryConstraint,
 } from 'firebase/firestore';
 import {
@@ -71,6 +74,7 @@ import {
   buildFirestoreTeacherAssignmentHistoryPayload,
   buildFirestoreTeacherAssignmentPayload,
   buildFirestoreTeacherPayload,
+  buildNormalizedUpsertDocument,
   resolveApprovalTransition,
   sanitizeFirestoreId,
   stripUndefinedDeep,
@@ -148,6 +152,8 @@ export interface FirestoreQueryScope {
   role?: Role;
   schoolId?: string;
   uid?: string;
+  studentId?: string;
+  linkedStudentIds?: string[];
 }
 
 export type CloudSyncErrorCode =
@@ -192,13 +198,33 @@ function classifyFirestoreErrorCode(msg: string): CloudSyncErrorCode {
   return 'WRITE_FAILED';
 }
 
-const IMMUTABLE_IDENTITY_KEYS = [
-  'ownerUid',
-  'createdByUid',
-  'recordedByUid',
-  'publishedByUid',
-  'applicantUid',
-] as const;
+async function getDocWithCacheFallback(docRef: DocumentReference): Promise<{
+  resolved: boolean;
+  snap: DocumentSnapshot | null;
+  permissionDenied?: boolean;
+  errorMessage?: string;
+}> {
+  try {
+    const snap = await getDoc(docRef);
+    return { resolved: true, snap };
+  } catch (getErr) {
+    const getMsg = getErr instanceof Error ? getErr.message : String(getErr);
+    if (classifyFirestoreErrorCode(getMsg) === 'PERMISSION_DENIED') {
+      return {
+        resolved: false,
+        snap: null,
+        permissionDenied: true,
+        errorMessage: getMsg,
+      };
+    }
+    try {
+      const cachedSnap = await getDocFromCache(docRef);
+      return { resolved: true, snap: cachedSnap };
+    } catch {
+      return { resolved: false, snap: null };
+    }
+  }
+}
 
 async function upsertFirestoreDocStrict(
   collectionName: string,
@@ -216,41 +242,56 @@ async function upsertFirestoreDocStrict(
   const safeId = sanitizeFirestoreId(docId, 'doc');
   const docRef = doc(db, collectionName, safeId);
   try {
-    const existingSnap = await getDoc(docRef).catch(() => null);
-    const existingData = existingSnap?.exists()
-      ? (existingSnap.data() as Record<string, unknown>)
+    const readRes = await getDocWithCacheFallback(docRef);
+    if (readRes.permissionDenied) {
+      console.error(`Firestore sync error (${collectionName}/${safeId}):`, readRes.errorMessage);
+      return {
+        ok: false,
+        errorCode: 'PERMISSION_DENIED',
+        errorMessage: readRes.errorMessage,
+      };
+    }
+    const existingData = readRes.snap?.exists()
+      ? (readRes.snap.data() as Record<string, unknown>)
       : null;
 
-    const cleanPayload = stripUndefinedDeep(payload);
-    const preservedIdentity: Record<string, unknown> = {};
-    if (existingData) {
-      for (const key of IMMUTABLE_IDENTITY_KEYS) {
-        if (typeof existingData[key] === 'string' && existingData[key]) {
-          const existingVal = String(existingData[key]);
-          const incomingVal =
-            typeof cleanPayload[key] === 'string' ? String(cleanPayload[key]) : '';
-          const allowOwnerBackfill =
-            key === 'ownerUid' &&
-            existingVal === user.uid &&
-            incomingVal.length > 0 &&
-            incomingVal !== user.uid;
-          if (!allowOwnerBackfill) {
-            preservedIdentity[key] = existingVal;
-          }
-        }
+    const { document: nextDoc, mergeWrite } = buildNormalizedUpsertDocument({
+      payload,
+      existingData,
+      getDocResolved: readRes.resolved,
+      currentUid: user.uid,
+      isBootAdmin: isVerifiedBootAdmin(),
+      omitCreatedAtWhenUnresolved: true,
+      createdAtFallback: serverTimestamp(),
+      updatedAtValue: serverTimestamp(),
+    });
+
+    try {
+      if (mergeWrite) {
+        await setDoc(docRef, nextDoc, { merge: true });
+      } else {
+        await setDoc(docRef, nextDoc);
+      }
+    } catch (writeErr) {
+      const writeMsg = writeErr instanceof Error ? writeErr.message : String(writeErr);
+      const code = classifyFirestoreErrorCode(writeMsg);
+      // If getDoc did not resolve and document did not exist yet on server, allow create requires createdAt
+      if (!readRes.resolved && (code === 'PERMISSION_DENIED' || code === 'VALIDATION_ERROR')) {
+        const retryBuild = buildNormalizedUpsertDocument({
+          payload,
+          existingData: null,
+          getDocResolved: false,
+          currentUid: user.uid,
+          isBootAdmin: isVerifiedBootAdmin(),
+          omitCreatedAtWhenUnresolved: false,
+          createdAtFallback: serverTimestamp(),
+          updatedAtValue: serverTimestamp(),
+        });
+        await setDoc(docRef, retryBuild.document, { merge: true });
+      } else {
+        throw writeErr;
       }
     }
-
-    await setDoc(
-      docRef,
-      {
-        ...cleanPayload,
-        ...preservedIdentity,
-        createdAt: existingData?.createdAt ?? serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
     return { ok: true };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -306,31 +347,55 @@ async function upsertFirestoreDocPathStrict(
   }
   const docRef = doc(db, ...pathSegments);
   try {
-    const existingSnap = await getDoc(docRef).catch(() => null);
-    const existingData = existingSnap?.exists()
-      ? (existingSnap.data() as Record<string, unknown>)
+    const readRes = await getDocWithCacheFallback(docRef);
+    if (readRes.permissionDenied) {
+      console.error(`Firestore hierarchical sync error (${pathSegments.join('/')}):`, readRes.errorMessage);
+      return {
+        ok: false,
+        errorCode: 'PERMISSION_DENIED',
+        errorMessage: readRes.errorMessage,
+      };
+    }
+    const existingData = readRes.snap?.exists()
+      ? (readRes.snap.data() as Record<string, unknown>)
       : null;
 
-    const preservedIdentity: Record<string, unknown> = {};
-    if (existingData) {
-      for (const key of IMMUTABLE_IDENTITY_KEYS) {
-        if (typeof existingData[key] === 'string' && existingData[key]) {
-          preservedIdentity[key] = existingData[key];
-        }
+    const { document: nextDoc, mergeWrite } = buildNormalizedUpsertDocument({
+      payload,
+      existingData,
+      getDocResolved: readRes.resolved,
+      currentUid: user.uid,
+      isBootAdmin: isVerifiedBootAdmin(),
+      omitCreatedAtWhenUnresolved: true,
+      createdAtFallback: serverTimestamp(),
+      updatedAtValue: serverTimestamp(),
+    });
+
+    try {
+      if (mergeWrite) {
+        await setDoc(docRef, nextDoc, { merge: true });
+      } else {
+        await setDoc(docRef, nextDoc);
+      }
+    } catch (writeErr) {
+      const writeMsg = writeErr instanceof Error ? writeErr.message : String(writeErr);
+      const code = classifyFirestoreErrorCode(writeMsg);
+      if (!readRes.resolved && (code === 'PERMISSION_DENIED' || code === 'VALIDATION_ERROR')) {
+        const retryBuild = buildNormalizedUpsertDocument({
+          payload,
+          existingData: null,
+          getDocResolved: false,
+          currentUid: user.uid,
+          isBootAdmin: isVerifiedBootAdmin(),
+          omitCreatedAtWhenUnresolved: false,
+          createdAtFallback: serverTimestamp(),
+          updatedAtValue: serverTimestamp(),
+        });
+        await setDoc(docRef, retryBuild.document, { merge: true });
+      } else {
+        throw writeErr;
       }
     }
-
-    const cleanPayload = stripUndefinedDeep(payload);
-    await setDoc(
-      docRef,
-      {
-        ...cleanPayload,
-        ...preservedIdentity,
-        createdAt: existingData?.createdAt ?? serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
     return { ok: true };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -517,40 +582,47 @@ export async function syncStudentWithEnrollmentAtomicToFirestore(
   try {
     const stuRef = doc(db, 'students', stuPayload.studentId);
     const enrRef = doc(db, 'enrollments', enrPayload.enrollmentId);
-    const [stuSnap, enrSnap] = await Promise.all([
-      getDoc(stuRef).catch(() => null),
-      getDoc(enrRef).catch(() => null),
+    const [stuResult, enrResult] = await Promise.all([
+      getDocWithCacheFallback(stuRef),
+      getDocWithCacheFallback(enrRef),
     ]);
-    const existingStu = stuSnap?.exists() ? (stuSnap.data() as Record<string, unknown>) : null;
-    const existingEnr = enrSnap?.exists() ? (enrSnap.data() as Record<string, unknown>) : null;
+    const existingStu = stuResult.snap?.exists()
+      ? (stuResult.snap.data() as Record<string, unknown>)
+      : null;
+    const existingEnr = enrResult.snap?.exists()
+      ? (enrResult.snap.data() as Record<string, unknown>)
+      : null;
+
+    const stuUpsert = buildNormalizedUpsertDocument({
+      payload: stuPayload,
+      existingData: existingStu,
+      getDocResolved: stuResult.resolved,
+      currentUid: user.uid,
+      isBootAdmin: isVerifiedBootAdmin(),
+      createdAtFallback: serverTimestamp(),
+      updatedAtValue: serverTimestamp(),
+    });
+    const enrUpsert = buildNormalizedUpsertDocument({
+      payload: enrPayload,
+      existingData: existingEnr,
+      getDocResolved: enrResult.resolved,
+      currentUid: user.uid,
+      isBootAdmin: isVerifiedBootAdmin(),
+      createdAtFallback: serverTimestamp(),
+      updatedAtValue: serverTimestamp(),
+    });
 
     const batch = writeBatch(db);
-    batch.set(
-      stuRef,
-      {
-        ...stuPayload,
-        ownerUid:
-          typeof existingStu?.ownerUid === 'string' && existingStu.ownerUid
-            ? existingStu.ownerUid
-            : stuPayload.ownerUid,
-        createdAt: existingStu?.createdAt ?? serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-    batch.set(
-      enrRef,
-      {
-        ...enrPayload,
-        ownerUid:
-          typeof existingEnr?.ownerUid === 'string' && existingEnr.ownerUid
-            ? existingEnr.ownerUid
-            : enrPayload.ownerUid,
-        createdAt: existingEnr?.createdAt ?? serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
+    if (stuUpsert.mergeWrite) {
+      batch.set(stuRef, stuUpsert.document, { merge: true });
+    } else {
+      batch.set(stuRef, stuUpsert.document);
+    }
+    if (enrUpsert.mergeWrite) {
+      batch.set(enrRef, enrUpsert.document, { merge: true });
+    } else {
+      batch.set(enrRef, enrUpsert.document);
+    }
     await batch.commit();
 
     if (typeof nextSchoolStudentCount === 'number' && Number.isFinite(nextSchoolStudentCount)) {
@@ -722,58 +794,85 @@ export async function syncSchoolHierarchyToFirestore(
       };
     });
 
-    const [instSnap, yearSnap, ...classSnaps] = await Promise.all([
-      getDoc(instRef).catch(() => null),
-      getDoc(yearRef).catch(() => null),
-      ...classEntries.map((entry) => getDoc(entry.ref).catch(() => null)),
+    const [instResult, yearResult, ...classResults] = await Promise.all([
+      getDoc(instRef)
+        .then((snap) => ({ resolved: true, snap }))
+        .catch(() => ({ resolved: false, snap: null })),
+      getDoc(yearRef)
+        .then((snap) => ({ resolved: true, snap }))
+        .catch(() => ({ resolved: false, snap: null })),
+      ...classEntries.map((entry) =>
+        getDoc(entry.ref)
+          .then((snap) => ({ resolved: true, snap }))
+          .catch(() => ({ resolved: false, snap: null }))
+      ),
     ]);
 
-    const existingInst = instSnap?.exists() ? (instSnap.data() as Record<string, unknown>) : null;
-    const instDocData = {
-      ...instPayload,
-      ownerUid:
-        typeof existingInst?.ownerUid === 'string' && existingInst.ownerUid
-          ? existingInst.ownerUid
-          : instPayload.ownerUid,
-      createdAt: existingInst?.createdAt ?? serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    };
+    const isBootAdmin = isVerifiedBootAdmin();
+    const existingInst = instResult.snap?.exists()
+      ? (instResult.snap.data() as Record<string, unknown>)
+      : null;
+    const instUpsert = buildNormalizedUpsertDocument({
+      payload: instPayload,
+      existingData: existingInst,
+      getDocResolved: instResult.resolved,
+      currentUid: user.uid,
+      isBootAdmin,
+      createdAtFallback: serverTimestamp(),
+      updatedAtValue: serverTimestamp(),
+    });
 
     // Ensure parent institutions/{institutionId} is committed first when newly created
     // so subcollection security rules (hasActiveInstitutionParent) pass.
     if (!existingInst) {
-      await setDoc(instRef, instDocData, { merge: true });
+      if (instUpsert.mergeWrite) {
+        await setDoc(instRef, instUpsert.document, { merge: true });
+      } else {
+        await setDoc(instRef, instUpsert.document);
+      }
     }
 
-    const existingYear = yearSnap?.exists() ? (yearSnap.data() as Record<string, unknown>) : null;
-    const writes: Array<{ ref: ReturnType<typeof doc>; data: Record<string, unknown> }> = [
-      ...(existingInst ? [{ ref: instRef, data: instDocData }] : []),
+    const existingYear = yearResult.snap?.exists()
+      ? (yearResult.snap.data() as Record<string, unknown>)
+      : null;
+    const yearUpsert = buildNormalizedUpsertDocument({
+      payload: yearPayload,
+      existingData: existingYear,
+      getDocResolved: yearResult.resolved,
+      currentUid: user.uid,
+      isBootAdmin,
+      createdAtFallback: serverTimestamp(),
+      updatedAtValue: serverTimestamp(),
+    });
+    const writes: Array<{
+      ref: ReturnType<typeof doc>;
+      data: Record<string, unknown>;
+      mergeWrite: boolean;
+    }> = [
+      ...(existingInst
+        ? [{ ref: instRef, data: instUpsert.document, mergeWrite: instUpsert.mergeWrite }]
+        : []),
       {
         ref: yearRef,
-        data: {
-          ...yearPayload,
-          ownerUid:
-            typeof existingYear?.ownerUid === 'string' && existingYear.ownerUid
-              ? existingYear.ownerUid
-              : yearPayload.ownerUid,
-          createdAt: existingYear?.createdAt ?? serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        },
+        data: yearUpsert.document,
+        mergeWrite: yearUpsert.mergeWrite,
       },
       ...classEntries.map((entry, idx) => {
-        const snap = classSnaps[idx];
-        const existingCls = snap?.exists() ? (snap.data() as Record<string, unknown>) : null;
+        const res = classResults[idx];
+        const existingCls = res.snap?.exists() ? (res.snap.data() as Record<string, unknown>) : null;
+        const clsUpsert = buildNormalizedUpsertDocument({
+          payload: entry.payload,
+          existingData: existingCls,
+          getDocResolved: res.resolved,
+          currentUid: user.uid,
+          isBootAdmin,
+          createdAtFallback: serverTimestamp(),
+          updatedAtValue: serverTimestamp(),
+        });
         return {
           ref: entry.ref,
-          data: {
-            ...entry.payload,
-            ownerUid:
-              typeof existingCls?.ownerUid === 'string' && existingCls.ownerUid
-                ? existingCls.ownerUid
-                : entry.payload.ownerUid,
-            createdAt: existingCls?.createdAt ?? serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          },
+          data: clsUpsert.document,
+          mergeWrite: clsUpsert.mergeWrite,
         };
       }),
     ];
@@ -783,7 +882,11 @@ export async function syncSchoolHierarchyToFirestore(
       const batch = writeBatch(db);
       const chunk = writes.slice(i, i + CHUNK_SIZE);
       for (const op of chunk) {
-        batch.set(op.ref, op.data, { merge: true });
+        if (op.mergeWrite) {
+          batch.set(op.ref, op.data, { merge: true });
+        } else {
+          batch.set(op.ref, op.data);
+        }
       }
       await batch.commit();
     }
@@ -1513,6 +1616,9 @@ function buildScopedConstraints(
   if (collectionName === 'users') {
     return [where('uid', '==', cleanUid), limit(1)];
   }
+  if (!scope?.role || String(scope.role) === 'pending') {
+    return null;
+  }
   if (collectionName === 'applications') {
     return cleanSchoolId && scope?.role === 'school_admin'
       ? [where('schoolId', '==', cleanSchoolId), limit(maxLimit)]
@@ -1528,9 +1634,7 @@ function buildScopedConstraints(
     return [where('audience', '==', 'all'), limit(maxLimit)];
   }
   if (collectionName === 'media_assets') {
-    return cleanSchoolId
-      ? [where('scopeId', '==', cleanSchoolId), limit(maxLimit)]
-      : [where('ownerUid', '==', cleanUid), limit(maxLimit)];
+    return [where('ownerUid', '==', cleanUid), limit(maxLimit)];
   }
   if (collectionName === 'parents') {
     return scope?.role === 'school_admin' && cleanSchoolId
@@ -1547,13 +1651,39 @@ function buildScopedConstraints(
   }
   if (collectionName === 'fees') {
     if (scope?.role === 'guardian') {
-      return cleanSchoolId
-        ? [where('schoolId', '==', cleanSchoolId), limit(maxLimit)]
-        : [where('guardianUid', '==', cleanUid), limit(maxLimit)];
+      return [where('guardianUid', '==', cleanUid), limit(maxLimit)];
     }
     return cleanSchoolId
       ? [where('schoolId', '==', cleanSchoolId), limit(maxLimit)]
       : [where('ownerUid', '==', cleanUid), limit(maxLimit)];
+  }
+  if (
+    scope?.role === 'guardian' &&
+    (collectionName === 'enrollments' ||
+      collectionName === 'teacher_assignments' ||
+      collectionName === 'result_submissions' ||
+      collectionName === 'benefit_programs' ||
+      collectionName === 'beneficiaries' ||
+      collectionName === 'benefit_distributions' ||
+      collectionName === 'teacher_assignment_history')
+  ) {
+    return null;
+  }
+  if (scope?.role === 'guardian' && (collectionName === 'attendance' || collectionName === 'results')) {
+    const childIds = Array.from(
+      new Set(
+        [scope.studentId, ...(scope.linkedStudentIds ?? [])]
+          .map((id) => (id ? sanitizeFirestoreId(String(id), '').slice(0, 64) : ''))
+          .filter(Boolean)
+      )
+    );
+    if (childIds.length === 0) return null;
+    return childIds.length === 1
+      ? [where('studentId', '==', childIds[0]), limit(maxLimit)]
+      : [where('studentId', 'in', childIds.slice(0, 10)), limit(maxLimit)];
+  }
+  if (scope?.role === 'guardian' && !cleanSchoolId) {
+    return null;
   }
   if (collectionName === 'attendance') {
     return cleanSchoolId
@@ -1564,16 +1694,6 @@ function buildScopedConstraints(
     return cleanSchoolId
       ? [where('schoolId', '==', cleanSchoolId), limit(maxLimit)]
       : [where('createdByUid', '==', cleanUid), limit(maxLimit)];
-  }
-  if (
-    scope?.role === 'guardian' &&
-    (collectionName === 'enrollments' ||
-      collectionName === 'benefit_programs' ||
-      collectionName === 'beneficiaries' ||
-      collectionName === 'benefit_distributions' ||
-      collectionName === 'teacher_assignment_history')
-  ) {
-    return [where('ownerUid', '==', cleanUid), limit(maxLimit)];
   }
   if (collectionName === 'results') {
     return cleanSchoolId
@@ -1853,16 +1973,46 @@ export function subscribeFirestoreMediaAssets(
   onError?: (err: string) => void,
   scope?: FirestoreQueryScope
 ): () => void {
-  return subscribeCollectionGeneric<FirestoreMediaAssetSummary>(
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return () => {};
+
+  const ownerUnsub = subscribeCollectionGeneric<FirestoreMediaAssetSummary>(
     'media_assets',
     25,
     onData,
     onError,
     scope
   );
+
+  const cleanSchoolId = scope?.schoolId?.trim()
+    ? sanitizeFirestoreId(scope.schoolId, '').slice(0, 64)
+    : '';
+  const shouldAlsoListenSchool =
+    cleanSchoolId.length > 0 &&
+    !isVerifiedBootAdmin() &&
+    scope?.role !== 'central_admin' &&
+    (scope?.role === 'school_admin' || scope?.role === 'teacher');
+
+  if (!shouldAlsoListenSchool) {
+    return ownerUnsub;
+  }
+
+  const schoolUnsub = onSnapshot(
+    query(collection(db, 'media_assets'), where('schoolId', '==', cleanSchoolId), limit(40)),
+    (snap) => {
+      onData(snap.docs.map((d) => d.data() as FirestoreMediaAssetSummary));
+    },
+    (err) => reportListenerError('media_assets(school)', err, onError)
+  );
+
+  return () => {
+    ownerUnsub();
+    schoolUnsub();
+  };
 }
 
 const HYDRATED_COLLECTIONS = [
+  ['users', 80],
   ['schools', 100],
   ['teachers', 150],
   ['students', 250],
@@ -1887,6 +2037,7 @@ const HYDRATED_COLLECTIONS = [
   ['beneficiaries', 300],
   ['benefit_distributions', 400],
   ['teacher_assignment_history', 200],
+  ['media_assets', 40],
 ] as const;
 
 export async function hydrateFirestoreCollections(
@@ -1927,6 +2078,32 @@ export async function hydrateFirestoreCollections(
       }
     })
   );
+
+  const cleanSchoolId = scope?.schoolId?.trim()
+    ? sanitizeFirestoreId(scope.schoolId, '').slice(0, 64)
+    : '';
+  if (
+    cleanSchoolId &&
+    !isVerifiedBootAdmin() &&
+    scope?.role !== 'central_admin' &&
+    (scope?.role === 'school_admin' || scope?.role === 'teacher')
+  ) {
+    try {
+      const schoolMediaSnap = await getDocs(
+        query(collection(db, 'media_assets'), where('schoolId', '==', cleanSchoolId), limit(40))
+      );
+      const existingMap = new Map<string, Record<string, unknown>>();
+      (collections.media_assets ?? []).forEach((item) => {
+        existingMap.set(String(item._docId || item.assetId || ''), item);
+      });
+      schoolMediaSnap.docs.forEach((d) => {
+        existingMap.set(d.id, { ...(d.data() as Record<string, unknown>), _docId: d.id });
+      });
+      collections.media_assets = Array.from(existingMap.values());
+    } catch {
+      // Optional school media supplement; owner query remains primary
+    }
+  }
 
   return {
     ok: Object.keys(errors).length === 0,

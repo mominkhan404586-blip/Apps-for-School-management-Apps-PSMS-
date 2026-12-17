@@ -1000,7 +1000,9 @@ export function buildFirestoreSchoolPayload(school: SchoolRecord, ownerUid: stri
     verifiedDate: clampBoundedText(school.verifiedDate, 32, ''),
     verificationStatus: clampBoundedText(school.verificationStatus, 32, 'pending'),
     approvalStatus: clampBoundedText(school.approvalStatus, 32, 'pending'),
-    resultPublishAllowed: Boolean(school.resultPublishAllowed ?? true),
+    ...(typeof school.resultPublishAllowed === 'boolean'
+      ? { resultPublishAllowed: school.resultPublishAllowed }
+      : {}),
     studentCount: Math.min(100000, Math.max(0, Math.trunc(Number(school.studentCount) || 0))),
     teacherCount: Math.min(10000, Math.max(0, Math.trunc(Number(school.teacherCount) || 0))),
     attendanceRate: Math.min(100, Math.max(0, Math.trunc(Number(school.attendanceRate) || 0))),
@@ -2413,6 +2415,7 @@ export function buildFirestoreMediaAssetPayload(input: {
   ownerUid: string;
   category: StorageAssetCategory;
   scopeId: string;
+  schoolId?: string;
   fileName: string;
   mimeType: 'image/jpeg' | 'image/png' | 'image/webp' | 'application/pdf';
   sizeBytes: number;
@@ -2421,12 +2424,16 @@ export function buildFirestoreMediaAssetPayload(input: {
   const assetId = sanitizeFirestoreId(input.assetId, 'asset').slice(0, 128);
   const ownerUid = sanitizeFirestoreId(input.ownerUid, 'uid').slice(0, 128);
   const scopeId = sanitizeFirestoreId(input.scopeId, ownerUid).slice(0, 64);
+  const schoolId = input.schoolId?.trim()
+    ? sanitizeFirestoreId(input.schoolId, '').slice(0, 64)
+    : undefined;
   const safeBytes = Math.min(500_000, Math.max(1, Math.trunc(Number(input.sizeBytes) || 1)));
   return {
     assetId,
     ownerUid,
     category: input.category,
     scopeId,
+    ...(schoolId ? { schoolId } : {}),
     fileName: clampBoundedText(input.fileName, 160, `${input.category}.jpg`),
     mimeType: input.mimeType,
     sizeBytes: safeBytes,
@@ -2536,3 +2543,69 @@ export function buildCascadeDeletePlan(
     mediaAssetScopes: [cleanId],
   };
 }
+
+export const IMMUTABLE_IDENTITY_KEYS = [
+  'ownerUid',
+  'createdByUid',
+  'recordedByUid',
+  'publishedByUid',
+  'applicantUid',
+] as const;
+
+const PLACEHOLDER_IDENTITY_VALUES = new Set(['pending', 'unclaimed', 'unknown']);
+
+export function buildNormalizedUpsertDocument<TCreatedAt, TUpdatedAt>(input: {
+  payload: Record<string, unknown>;
+  existingData: Record<string, unknown> | null;
+  getDocResolved: boolean;
+  currentUid: string;
+  isBootAdmin?: boolean;
+  omitCreatedAtWhenUnresolved?: boolean;
+  createdAtFallback: TCreatedAt;
+  updatedAtValue: TUpdatedAt;
+}): {
+  document: Record<string, unknown>;
+  mergeWrite: boolean;
+} {
+  const cleanPayload = stripUndefinedDeep(input.payload);
+  const preservedIdentity: Record<string, unknown> = {};
+
+  if (input.existingData) {
+    for (const key of IMMUTABLE_IDENTITY_KEYS) {
+      const rawExisting = input.existingData[key];
+      if (typeof rawExisting !== 'string' || !rawExisting.trim()) continue;
+      const existingVal = rawExisting.trim();
+      const incomingVal =
+        typeof cleanPayload[key] === 'string' ? String(cleanPayload[key]).trim() : '';
+      const isPlaceholderExisting = PLACEHOLDER_IDENTITY_VALUES.has(existingVal.toLowerCase());
+      const allowOwnerBackfill =
+        key === 'ownerUid' &&
+        incomingVal.length > 0 &&
+        !PLACEHOLDER_IDENTITY_VALUES.has(incomingVal.toLowerCase()) &&
+        (isPlaceholderExisting ||
+          (existingVal === input.currentUid && incomingVal !== input.currentUid) ||
+          (Boolean(input.isBootAdmin) && incomingVal !== input.currentUid));
+      if (!allowOwnerBackfill) {
+        preservedIdentity[key] = existingVal;
+      }
+    }
+  }
+
+  const shouldIncludeCreatedAt =
+    input.getDocResolved ||
+    Boolean(input.existingData?.createdAt) ||
+    !input.omitCreatedAtWhenUnresolved;
+
+  return {
+    document: {
+      ...cleanPayload,
+      ...preservedIdentity,
+      ...(shouldIncludeCreatedAt
+        ? { createdAt: input.existingData?.createdAt ?? input.createdAtFallback }
+        : {}),
+      updatedAt: input.updatedAtValue,
+    },
+    mergeWrite: !input.getDocResolved,
+  };
+}
+

@@ -77,15 +77,7 @@ export default defineConfig(() => {
             },
             {
               urlPattern: ({url}) => url.pathname.startsWith('/api/'),
-              handler: 'NetworkFirst',
-              options: {
-                cacheName: 'psms-api-cache',
-                networkTimeoutSeconds: 5,
-                expiration: {
-                  maxEntries: 50,
-                  maxAgeSeconds: 60 * 60 * 24,
-                },
-              },
+              handler: 'NetworkOnly',
             },
             {
               urlPattern: ({url}) =>

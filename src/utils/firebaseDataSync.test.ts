@@ -230,6 +230,7 @@ test('Firestore payload builders sanitize IDs, bound strings, and enforce valid 
     ownerUid: 'uid-1',
     category: 'profile_photos',
     scopeId: 'sch/1',
+    schoolId: 'sch/1',
     fileName: 'avatar.webp',
     mimeType: 'image/webp',
     sizeBytes: 120000,
@@ -237,6 +238,7 @@ test('Firestore payload builders sanitize IDs, bound strings, and enforce valid 
   });
   assert.equal(mediaPayload.assetId, 'profile_uid-1');
   assert.equal(mediaPayload.scopeId, 'sch_1');
+  assert.equal(mediaPayload.schoolId, 'sch_1');
 });
 
 test('Spark Free Plan media validator enforces MIME allowlists, 450KB PDF limit, and safe paths', () => {

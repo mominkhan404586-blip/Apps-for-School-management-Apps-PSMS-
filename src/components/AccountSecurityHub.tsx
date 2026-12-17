@@ -274,17 +274,24 @@ export const AccountSecurityHub: React.FC<AccountSecurityHubProps> = ({
       });
       const json = (await resp.json().catch(() => null)) as {
         ok?: boolean;
+        error?: string;
         errorBn?: string;
         errorEn?: string;
       } | null;
-      if (resp.status === 400 && json) {
-        setProfileError(b(json.errorBn || 'ত্রুটি', json.errorEn || 'Error', lang));
+      if (!resp.ok || json?.ok === false) {
+        setProfileError(
+          b(
+            json?.errorBn || json?.error || 'সার্ভারে প্রোফাইল সংরক্ষণ ব্যর্থ হয়েছে।',
+            json?.errorEn || json?.error || `Profile save failed (${resp.status}).`,
+            lang
+          )
+        );
         setProfileSaving(false);
         return;
       }
 
       if (auth.currentUser) {
-        await syncOwnFirebaseProfile({
+        const cloudRes = await syncOwnFirebaseProfile({
           displayName: validation.sanitized.displayName,
           phone: validation.sanitized.phone,
           fatherName: validation.sanitized.fatherName,
@@ -295,6 +302,17 @@ export const AccountSecurityHub: React.FC<AccountSecurityHubProps> = ({
           permanentAddress: validation.sanitized.permanentAddress,
           emergencyContact: validation.sanitized.emergencyContact,
         });
+        if (!cloudRes.ok) {
+          setProfileError(
+            b(
+              `ক্লাউড ডাটাবেজে প্রোফাইল সিঙ্ক ব্যর্থ হয়েছে (${cloudRes.errorCode || 'ERROR'})${cloudRes.errorMessage ? `: ${cloudRes.errorMessage}` : ''}`,
+              `Cloud profile sync failed (${cloudRes.errorCode || 'ERROR'})${cloudRes.errorMessage ? `: ${cloudRes.errorMessage}` : ''}`,
+              lang
+            )
+          );
+          setProfileSaving(false);
+          return;
+        }
       }
 
       onUpdateActorProfile?.(

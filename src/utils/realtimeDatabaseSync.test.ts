@@ -168,21 +168,30 @@ test('normalizeRtdbUserRecord safely normalizes valid records and rejects invali
 test('database.rules.json defines role-based & school/profile-ID scoped permissions across admins, teachers, students, and guardians', () => {
   const parsedFromExport = JSON.parse(REALTIME_DATABASE_RULES_JSON);
   const filePath = path.resolve(process.cwd(), 'database.rules.json');
-  const parsedFromFile = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  const rawFile = fs.readFileSync(filePath, 'utf8');
+  const parsedFromFile = JSON.parse(rawFile);
 
   assert.deepEqual(parsedFromFile, parsedFromExport);
   assert.ok(
-    Buffer.byteLength(REALTIME_DATABASE_RULES_JSON, 'utf8') < 15360,
-    'database.rules.json must stay compact (<15KB) so mobile browsers never truncate paste'
+    Buffer.byteLength(REALTIME_DATABASE_RULES_JSON, 'utf8') < 24576,
+    'database.rules.json compact rules must stay under 24KB (well below Firebase RTDB 256KB cap)'
   );
   assert.equal(parsedFromFile.rules['.read'], false);
   assert.equal(parsedFromFile.rules['.write'], false);
+  assert.equal(/"\.read"\s*:\s*true|"\.write"\s*:\s*true/.test(rawFile), false);
   assert.ok(String(parsedFromFile.rules.users.$uid['.write']).includes('mominkhan404586@gmail.com'));
+  assert.ok(String(parsedFromFile.rules.users.$uid['.write']).includes('linkedStudentIds'));
+  assert.ok(String(parsedFromFile.rules.users.$uid['.write']).includes("data.child('isActive')"));
+  assert.ok(String(parsedFromFile.rules.schools.$schoolId.teachers['.read']).includes("role').val()=='teacher'"));
   assert.ok(String(parsedFromFile.rules.schools.$schoolId.teachers.$teacherId['.write']).includes('teacherId'));
-  assert.ok(String(parsedFromFile.rules.schools.$schoolId.students.$studentId['.read']).includes('studentId'));
+  assert.ok(String(parsedFromFile.rules.schools.$schoolId.students.$studentId['.read']).includes('linkedStudentIds'));
   assert.ok(String(parsedFromFile.rules.schools.$schoolId.students.$studentId['.read']).includes('guardian'));
+  assert.ok(Array.isArray(parsedFromFile.rules.schools.$schoolId.attendance['.indexOn']));
+  assert.ok(Array.isArray(parsedFromFile.rules.schools.$schoolId.results['.indexOn']));
   assert.ok(parsedFromFile.rules.account_snapshots.$uid);
+  assert.ok(parsedFromFile.rules.user_change_logs.$uid.$logId);
   assert.ok(parsedFromFile.rules.rtdb_sync_tests.$uid);
+  assert.ok(parsedFromFile.rules.presence.$uid);
   assert.equal(
     RTDB_DATABASE_URL,
     'https://school-management-apk-default-rtdb.asia-southeast1.firebasedatabase.app'

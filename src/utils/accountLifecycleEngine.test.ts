@@ -171,3 +171,28 @@ test('sole central_admin without another active super admin or succession email 
   assert.equal(calculateGraceDaysRemaining('invalid-date'), 0);
 });
 
+test('validatePersonalProfilePatch preserves cropped data:image URLs up to 700KB while bounding external URLs', () => {
+  const croppedAvatar = `data:image/webp;base64,${'A'.repeat(12000)}`;
+  const okRes = validatePersonalProfilePatch('school_admin', {
+    displayName: 'Headmaster Kamal',
+    photoUrl: croppedAvatar,
+  });
+  assert.equal(okRes.valid, true);
+  assert.equal(okRes.sanitized.photoUrl, croppedAvatar);
+
+  const oversizedAvatar = `data:image/webp;base64,${'B'.repeat(705000)}`;
+  const clampedData = validatePersonalProfilePatch('guardian', {
+    displayName: 'Rahim Parent',
+    photoUrl: oversizedAvatar,
+  });
+  assert.equal(clampedData.valid, true);
+  assert.equal(clampedData.sanitized.photoUrl?.length, 700_000);
+
+  const longHttp = `https://example.com/avatar/${'x'.repeat(2500)}.png`;
+  const clampedHttp = validatePersonalProfilePatch('teacher', {
+    displayName: 'Teacher Hasan',
+    photoUrl: longHttp,
+  });
+  assert.equal(clampedHttp.valid, true);
+  assert.equal(clampedHttp.sanitized.photoUrl?.length, 2048);
+});
