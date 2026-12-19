@@ -130,6 +130,7 @@ export interface SettingsCenterViewProps {
   onForceSignOutAfterLifecycleChange?: (messageBn: string, messageEn: string) => void;
   activeSchoolAdminCount?: number;
   activeSuperAdminCount?: number;
+  offlineSyncPanel?: React.ReactNode;
 }
 
 const FEATURE_GROUP_LABELS: Record<
@@ -200,6 +201,7 @@ export const SettingsCenterView: React.FC<SettingsCenterViewProps> = ({
   onForceSignOutAfterLifecycleChange,
   activeSchoolAdminCount = 1,
   activeSuperAdminCount = 1,
+  offlineSyncPanel,
 }) => {
   const visibleCategories = useMemo(() => getVisibleSettingsSectionsForRole(role), [role]);
   const [activeCategory, setActiveCategory] = useState<SettingsCategoryId>('account_profile');
@@ -218,13 +220,18 @@ export const SettingsCenterView: React.FC<SettingsCenterViewProps> = ({
   const coverFileInputRef = React.useRef<HTMLInputElement>(null);
   const canManageSchoolCover = role === 'school_admin' || role === 'central_admin';
 
+  const [schoolRulesDraft, setSchoolRulesDraft] = useState(
+    () => activeSchool?.schoolConfig ?? settings.schoolConfig
+  );
+
   useEffect(() => {
     setSchoolNameBnEdit(activeSchool?.nameBn ?? '');
     setSchoolAddressEdit(activeSchool?.fullAddress ?? '');
     setSchoolMobileEdit(activeSchool?.mobile ?? '');
+    setSchoolRulesDraft(activeSchool?.schoolConfig ?? settings.schoolConfig);
     setPendingCoverPreview(null);
     setCoverEditUnlocked(false);
-  }, [activeSchool?.id]);
+  }, [activeSchool?.id, activeSchool?.schoolConfig, settings.schoolConfig]);
 
   // Support / Feedback form state
   const [ticketType, setTicketType] = useState<'support' | 'bug' | 'feedback' | 'feature_request'>('feedback');
@@ -1350,24 +1357,22 @@ export const SettingsCenterView: React.FC<SettingsCenterViewProps> = ({
                 <div className="grid grid-cols-2 gap-2">
                   <input
                     type="time"
-                    value={settings.schoolConfig.schoolStartTime}
-                    onChange={(e) =>
-                      onUpdateSettings({
-                        ...settings,
-                        schoolConfig: { ...settings.schoolConfig, schoolStartTime: e.target.value },
-                      })
-                    }
+                    value={schoolRulesDraft.schoolStartTime}
+                    onChange={(e) => {
+                      const nextRules = { ...schoolRulesDraft, schoolStartTime: e.target.value };
+                      setSchoolRulesDraft(nextRules);
+                      onUpdateSettings({ ...settings, schoolConfig: nextRules });
+                    }}
                     className="h-10 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
                   />
                   <input
                     type="time"
-                    value={settings.schoolConfig.schoolEndTime}
-                    onChange={(e) =>
-                      onUpdateSettings({
-                        ...settings,
-                        schoolConfig: { ...settings.schoolConfig, schoolEndTime: e.target.value },
-                      })
-                    }
+                    value={schoolRulesDraft.schoolEndTime}
+                    onChange={(e) => {
+                      const nextRules = { ...schoolRulesDraft, schoolEndTime: e.target.value };
+                      setSchoolRulesDraft(nextRules);
+                      onUpdateSettings({ ...settings, schoolConfig: nextRules });
+                    }}
                     className="h-10 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
                   />
                 </div>
@@ -1379,16 +1384,15 @@ export const SettingsCenterView: React.FC<SettingsCenterViewProps> = ({
                 </label>
                 <div className="grid grid-cols-3 gap-2">
                   <select
-                    value={settings.schoolConfig.gradingScaleMode}
-                    onChange={(e) =>
-                      onUpdateSettings({
-                        ...settings,
-                        schoolConfig: {
-                          ...settings.schoolConfig,
-                          gradingScaleMode: e.target.value as 'NCTB Primary (A+ to F)' | 'Percentage Standard',
-                        },
-                      })
-                    }
+                    value={schoolRulesDraft.gradingScaleMode}
+                    onChange={(e) => {
+                      const nextRules = {
+                        ...schoolRulesDraft,
+                        gradingScaleMode: e.target.value as 'NCTB Primary (A+ to F)' | 'Percentage Standard',
+                      };
+                      setSchoolRulesDraft(nextRules);
+                      onUpdateSettings({ ...settings, schoolConfig: nextRules });
+                    }}
                     className="col-span-2 h-10 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
                   >
                     <option value="NCTB Primary (A+ to F)">NCTB Primary (A+ to F)</option>
@@ -1398,13 +1402,15 @@ export const SettingsCenterView: React.FC<SettingsCenterViewProps> = ({
                     type="number"
                     min={20}
                     max={60}
-                    value={settings.schoolConfig.passMarkPct}
-                    onChange={(e) =>
-                      onUpdateSettings({
-                        ...settings,
-                        schoolConfig: { ...settings.schoolConfig, passMarkPct: Number(e.target.value) || 33 },
-                      })
-                    }
+                    value={schoolRulesDraft.passMarkPct}
+                    onChange={(e) => {
+                      const nextRules = {
+                        ...schoolRulesDraft,
+                        passMarkPct: Number(e.target.value) || 33,
+                      };
+                      setSchoolRulesDraft(nextRules);
+                      onUpdateSettings({ ...settings, schoolConfig: nextRules });
+                    }}
                     className="h-10 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
                   />
                 </div>
@@ -1419,26 +1425,30 @@ export const SettingsCenterView: React.FC<SettingsCenterViewProps> = ({
                     type="number"
                     min={0}
                     max={45}
-                    value={settings.schoolConfig.lateGraceMinutes}
-                    onChange={(e) =>
-                      onUpdateSettings({
-                        ...settings,
-                        schoolConfig: { ...settings.schoolConfig, lateGraceMinutes: Number(e.target.value) || 15 },
-                      })
-                    }
+                    value={schoolRulesDraft.lateGraceMinutes}
+                    onChange={(e) => {
+                      const nextRules = {
+                        ...schoolRulesDraft,
+                        lateGraceMinutes: Number(e.target.value) || 15,
+                      };
+                      setSchoolRulesDraft(nextRules);
+                      onUpdateSettings({ ...settings, schoolConfig: nextRules });
+                    }}
                     className="h-10 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
                   />
                   <input
                     type="number"
                     min={50}
                     max={95}
-                    value={settings.schoolConfig.minAttendanceAlertPct}
-                    onChange={(e) =>
-                      onUpdateSettings({
-                        ...settings,
-                        schoolConfig: { ...settings.schoolConfig, minAttendanceAlertPct: Number(e.target.value) || 75 },
-                      })
-                    }
+                    value={schoolRulesDraft.minAttendanceAlertPct}
+                    onChange={(e) => {
+                      const nextRules = {
+                        ...schoolRulesDraft,
+                        minAttendanceAlertPct: Number(e.target.value) || 75,
+                      };
+                      setSchoolRulesDraft(nextRules);
+                      onUpdateSettings({ ...settings, schoolConfig: nextRules });
+                    }}
                     className="h-10 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
                   />
                 </div>
@@ -1450,25 +1460,30 @@ export const SettingsCenterView: React.FC<SettingsCenterViewProps> = ({
                 </label>
                 <input
                   type="text"
-                  value={settings.schoolConfig.roomsList}
-                  onChange={(e) =>
-                    onUpdateSettings({
-                      ...settings,
-                      schoolConfig: { ...settings.schoolConfig, roomsList: e.target.value },
-                    })
-                  }
+                  value={schoolRulesDraft.roomsList}
+                  onChange={(e) => {
+                    const nextRules = { ...schoolRulesDraft, roomsList: e.target.value };
+                    setSchoolRulesDraft(nextRules);
+                    onUpdateSettings({ ...settings, schoolConfig: nextRules });
+                  }}
                   className="w-full h-10 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
                 />
               </div>
 
               <div className="md:col-span-2 flex items-center justify-between flex-wrap gap-2">
                 <span className="text-xs text-slate-500 dark:text-slate-400">
-                  {b('কর্মদিবস:', 'Working Days:', lang)} {settings.schoolConfig.workingDays.join(', ')} ·{' '}
-                  {settings.schoolConfig.holidayCalendarSummary}
+                  {b('কর্মদিবস:', 'Working Days:', lang)} {schoolRulesDraft.workingDays.join(', ')} ·{' '}
+                  {schoolRulesDraft.holidayCalendarSummary}
                 </span>
                 <button
                   type="button"
-                  onClick={() => showToast('স্কুল সেটিংস সফলভাবে সংরক্ষিত হয়েছে।', 'School settings saved.')}
+                  onClick={() => {
+                    if (onUpdateSchoolInfo && activeSchool) {
+                      onUpdateSchoolInfo(activeSchool.id, { schoolConfig: schoolRulesDraft });
+                    }
+                    onUpdateSettings({ ...settings, schoolConfig: schoolRulesDraft });
+                    showToast('স্কুল সেটিংস সফলভাবে সংরক্ষিত হয়েছে।', 'School settings saved.');
+                  }}
                   className="h-9 px-4 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer"
                 >
                   {b('স্কুল নীতিমালা সংরক্ষণ', 'Save Rules', lang)}
@@ -1591,6 +1606,7 @@ export const SettingsCenterView: React.FC<SettingsCenterViewProps> = ({
       case 'data_backup':
         return (
           <div className="space-y-4">
+            {offlineSyncPanel}
             {/* Cloud Backup & Account Restore Card */}
             <div
               data-testid="firebase-cloud-backup-card"

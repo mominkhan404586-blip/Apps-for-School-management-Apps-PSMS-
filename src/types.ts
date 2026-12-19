@@ -408,6 +408,19 @@ export interface SchoolRecord {
   headTeacherGender?: 'Male' | 'Female' | 'Other';
   uniqueIdCode?: string;
   ownerUid?: string;
+  schoolConfig?: {
+    schoolStartTime: string;
+    schoolEndTime: string;
+    workingDays: string[];
+    holidayCalendarSummary: string;
+    gradingScaleMode: 'NCTB Primary (A+ to F)' | 'Percentage Standard';
+    passMarkPct: number;
+    lateGraceMinutes: number;
+    minAttendanceAlertPct: number;
+    defaultClassList: string;
+    defaultSections: string;
+    roomsList: string;
+  };
 }
 
 export interface ApprovalRequest {

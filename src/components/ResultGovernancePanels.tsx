@@ -46,7 +46,7 @@ interface TeacherMarksSubmissionPanelProps {
   lang: Language;
   teacher: TeacherRecord;
   allTeachers: TeacherRecord[];
-  onSwitchTeacher: (teacherId: string) => void;
+  onSwitchTeacher?: (teacherId: string) => void;
   teacherAssignments: TeacherSubjectAssignment[];
   exams: ExamRecord[];
   students: StudentRecord[];
@@ -201,20 +201,22 @@ export const TeacherMarksSubmissionPanel: React.FC<TeacherMarksSubmissionPanelPr
               )}
             </p>
           </div>
-          <select
-            aria-label={b('শিক্ষক পরিবর্তন', 'Switch Teacher', lang)}
-            value={teacher.id}
-            onChange={(e) => onSwitchTeacher(e.target.value)}
-            className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-semibold cursor-pointer"
-          >
-            {allTeachers
-              .filter((t) => t.schoolId === teacher.schoolId)
-              .map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.nameBn} ({t.subjects.join(', ')})
-                </option>
-              ))}
-          </select>
+          {onSwitchTeacher && allTeachers.filter((t) => t.schoolId === teacher.schoolId).length > 1 && (
+            <select
+              aria-label={b('শিক্ষক পরিবর্তন', 'Switch Teacher', lang)}
+              value={teacher.id}
+              onChange={(e) => onSwitchTeacher(e.target.value)}
+              className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-semibold cursor-pointer"
+            >
+              {allTeachers
+                .filter((t) => t.schoolId === teacher.schoolId)
+                .map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.nameBn} ({t.subjects.join(', ')})
+                  </option>
+                ))}
+            </select>
+          )}
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">

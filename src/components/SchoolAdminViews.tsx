@@ -2212,6 +2212,7 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
         schoolId={ownSchool.id}
         actorName={ownSchool.headTeacher}
         initialMode={activeTab === 'school_setup' ? 'setup' : 'subjects'}
+        defaultSchoolType={ownSchool.schoolType}
         schoolSetup={schoolSetup ?? createEmptySchoolSetupConfig(ownSchool.id)}
         masterFramework={masterFramework}
         schoolSubjects={schoolSubjects}
@@ -3717,7 +3718,91 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
     );
   }
 
-  // Remaining School Admin tabs: school, events, documents, reports, security, audit, support
+  if (activeTab === 'security') {
+    if (settingsCenterElement) {
+      return <div className="space-y-5">{settingsCenterElement}</div>;
+    }
+  }
+
+  if (activeTab === 'school') {
+    return (
+      <div className="space-y-5" data-testid="school-admin-school-profile-view">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 className="text-xl font-bold text-slate-900 dark:text-white">
+              {b('বিদ্যালয়ের প্রোফাইল ও প্রাতিষ্ঠানিক তথ্য', 'School Profile & Institutional Overview', lang)}
+            </h1>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {ownSchool.nameBn} ({ownSchool.schoolPublicId ?? ownSchool.code})
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onSelectTab('settings')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-blue-700 hover:bg-blue-800 text-white cursor-pointer"
+            >
+              <Edit3 className="w-3.5 h-3.5" />
+              {b('তথ্য ও কভার সম্পাদনা (Settings)', 'Edit in Settings', lang)}
+            </button>
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              {tr('print', lang)}
+            </button>
+          </div>
+        </div>
+
+        <SchoolCoverBanner
+          school={ownSchool}
+          lang={lang}
+          canEditCover={false}
+          subtitle={`${ownSchool.nameEn} · ${b(typeConfig.labelBn, typeConfig.labelEn, lang)}`}
+        />
+
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-2">
+            <div className="font-bold text-sm text-slate-900 dark:text-white">
+              {b('প্রাতিষ্ঠানিক পরিচিতি', 'Institutional Identity', lang)}
+            </div>
+            <div><span className="text-slate-500">{b('বিদ্যালয়ের নাম (বাংলা):', 'School Name (BN):', lang)}</span> <span className="font-semibold">{ownSchool.nameBn}</span></div>
+            <div><span className="text-slate-500">{b('নাম (English):', 'Name (EN):', lang)}</span> <span className="font-semibold">{ownSchool.nameEn}</span></div>
+            <div><span className="text-slate-500">{b('স্কুল কোড:', 'School Code:', lang)}</span> <span className="font-mono font-bold text-blue-700 dark:text-blue-400">{ownSchool.code}</span></div>
+            <div><span className="text-slate-500">{b('পাবলিক আইডি:', 'Public ID:', lang)}</span> <span className="font-mono">{ownSchool.schoolPublicId ?? '—'}</span></div>
+            <div><span className="text-slate-500">EIIN:</span> <span className="font-mono">{ownSchool.eiin || '—'}</span></div>
+            <div><span className="text-slate-500">{b('ধরন:', 'Type:', lang)}</span> {b(typeConfig.labelBn, typeConfig.labelEn, lang)}</div>
+          </div>
+
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-2">
+            <div className="font-bold text-sm text-slate-900 dark:text-white">
+              {b('প্রধান শিক্ষক ও যোগাযোগ', 'Head Teacher & Contact', lang)}
+            </div>
+            <div><span className="text-slate-500">{b('প্রধান শিক্ষক / অ্যাডমিন:', 'Head Teacher:', lang)}</span> <span className="font-semibold">{ownSchool.headTeacher}</span></div>
+            <div><span className="text-slate-500">{b('ইউজারনেম:', 'Username:', lang)}</span> <span className="font-mono">{ownSchool.adminUsername}</span></div>
+            <div><span className="text-slate-500">{b('মোবাইল:', 'Mobile:', lang)}</span> <span className="font-mono">{ownSchool.mobile}</span></div>
+            <div><span className="text-slate-500">{b('ইমেইল:', 'Email:', lang)}</span> <span className="font-mono">{ownSchool.email}</span></div>
+            <div><span className="text-slate-500">{b('ঠিকানা:', 'Address:', lang)}</span> {ownSchool.fullAddress || `${ownSchool.upazila}, ${ownSchool.district}`}</div>
+          </div>
+
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-2">
+            <div className="font-bold text-sm text-slate-900 dark:text-white">
+              {b('একাডেমিক ও অনুমোদন অবস্থা', 'Academic & Approval Status', lang)}
+            </div>
+            <div><span className="text-slate-500">{b('শিক্ষাবর্ষ:', 'Academic Year:', lang)}</span> <span className="font-mono font-semibold">{schoolSetup?.academicYear ?? ownSchool.academicYear}</span></div>
+            <div><span className="text-slate-500">{b('শ্রেণিসমূহ:', 'Classes:', lang)}</span> {(schoolSetup?.selectedClasses?.length ? schoolSetup.selectedClasses : ownSchool.approvedClasses).join(', ') || ownSchool.classRange}</div>
+            <div><span className="text-slate-500">{b('মোট শিক্ষার্থী:', 'Students:', lang)}</span> <span className="font-bold tabular-nums">{students.length}</span></div>
+            <div><span className="text-slate-500">{b('মোট শিক্ষক:', 'Teachers:', lang)}</span> <span className="font-bold tabular-nums">{teachers.length}</span></div>
+            <div><span className="text-slate-500">{b('স্ট্যাটাস:', 'Status:', lang)}</span> <span className="font-semibold text-emerald-700 dark:text-emerald-400">{ownSchool.status}</span></div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Remaining School Admin tabs: documents, audit
   return (
     <div className="space-y-5">
       <div className="flex items-center justify-between">
@@ -3726,9 +3811,7 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
             ? b('অফিশিয়াল ডকুমেন্ট, সনদ ও ব্যাকআপ', 'Official Documents, Certificates & Cloud Sync', lang)
             : activeTab === 'audit'
               ? b('বিদ্যালয়ের অডিট লগ', 'School Audit Log', lang)
-              : activeTab === 'school'
-                ? ownSchool.nameBn
-                : b('বিদ্যালয় ব্যবস্থাপনা প্যানেল', 'School Operations Panel', lang)}
+              : b('বিদ্যালয় ব্যবস্থাপনা প্যানেল', 'School Operations Panel', lang)}
         </h1>
         <button
           type="button"

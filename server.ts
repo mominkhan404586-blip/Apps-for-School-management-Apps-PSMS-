@@ -152,6 +152,7 @@ import {
 interface SharedDatabaseSchema {
   schemaVersion: number;
   lastSyncedAt: string;
+  processedOperationIds?: string[];
   settings: SystemSettingsState;
   auditLogs: AuditLogEntry[];
   deploymentLinks?: DeploymentLinksRecord;
@@ -445,6 +446,7 @@ function ensureDbFile(): SharedDatabaseSchema {
       sessionEpochs: objOrEmpty(parsed.sessionEpochs),
       lastLogoutAllMs: objOrEmpty(parsed.lastLogoutAllMs),
       personalProfiles: objOrEmpty(parsed.personalProfiles),
+      processedOperationIds: arrOrEmpty(parsed.processedOperationIds),
     };
   } catch {
     const fallback = createEmptySharedDb();
@@ -2260,10 +2262,17 @@ async function startServer() {
 
     if (caller.role === 'school_admin' || caller.role === 'teacher') {
       const targetSchoolIds = new Set<string>();
-      if (caller.schoolId) targetSchoolIds.add(caller.schoolId);
+      if (caller.schoolId && caller.schoolId !== 'UNASSIGNED') {
+        targetSchoolIds.add(caller.schoolId);
+      }
       if (caller.teacherId) {
         db.teacherSchoolAssignments
-          .filter((tsa) => tsa.teacherId === caller.teacherId && tsa.approvalStatus === 'approved')
+          .filter(
+            (tsa) =>
+              tsa.teacherId === caller.teacherId &&
+              tsa.approvalStatus === 'approved' &&
+              String(tsa.employmentStatus) !== 'Removed'
+          )
           .forEach((tsa) => targetSchoolIds.add(tsa.schoolId));
       }
       const inSchool = (sid?: string) => Boolean(sid && targetSchoolIds.has(sid));
@@ -2291,7 +2300,9 @@ async function startServer() {
         lastSyncedAt: db.lastSyncedAt,
         data: {
           schools: safeSchools,
-          teachers: db.teachers.filter((t) => inSchool(t.schoolId)),
+          teachers: db.teachers.filter(
+            (t) => inSchool(t.schoolId) || (caller.role === 'teacher' && caller.teacherId && t.id === caller.teacherId)
+          ),
           students: db.students.filter((s) => inSchool(s.schoolId)),
           studentEnrollments: db.studentEnrollments.filter((e) => inSchool(e.schoolId)),
           parents: db.parents
@@ -2605,10 +2616,16 @@ async function startServer() {
       id?: string;
       schoolId?: string;
       mapKey?: string;
+      operationId?: string;
+      baseUpdatedAt?: string;
+      forceOverwrite?: boolean;
     };
 
     const collection = String(body.collection ?? '').trim();
     const action = body.action ?? 'upsert';
+    const operationId = typeof body.operationId === 'string' ? body.operationId.trim().slice(0, 120) : '';
+    const baseUpdatedAt = typeof body.baseUpdatedAt === 'string' ? body.baseUpdatedAt.trim() : '';
+    const forceOverwrite = body.forceOverwrite === true;
     if (!collection) {
       res.status(400).json({ ok: false, error: 'Collection name is required.' });
       return;
@@ -2632,25 +2649,28 @@ async function startServer() {
         return;
       }
 
-      if ((caller.role === 'school_admin' || caller.role === 'teacher') && !caller.schoolId) {
+      const checkDb = ensureDbFile();
+      const teacherApprovedSchoolIds = new Set<string>();
+      if (caller.role === 'teacher') {
+        if (caller.schoolId && caller.schoolId !== 'UNASSIGNED') {
+          teacherApprovedSchoolIds.add(caller.schoolId);
+        }
+        if (caller.teacherId) {
+          checkDb.teacherSchoolAssignments
+            .filter(
+              (tsa) =>
+                tsa.teacherId === caller.teacherId &&
+                tsa.approvalStatus === 'approved' &&
+                String(tsa.employmentStatus) !== 'Removed'
+            )
+            .forEach((tsa) => teacherApprovedSchoolIds.add(tsa.schoolId));
+        }
+      }
+
+      if (caller.role === 'school_admin' && !caller.schoolId) {
         res.status(403).json({
           ok: false,
           error: 'Scoped school membership is required to modify institutional records.',
-        });
-        return;
-      }
-
-      const targetSchoolId = String(
-        body.schoolId || body.item?.schoolId || (collection === 'schools' ? body.item?.id || body.id : '') || ''
-      ).trim();
-      if (
-        (caller.role === 'school_admin' || caller.role === 'teacher') &&
-        targetSchoolId &&
-        targetSchoolId !== caller.schoolId
-      ) {
-        res.status(403).json({
-          ok: false,
-          error: 'Cross-school modification denied.',
         });
         return;
       }
@@ -2663,16 +2683,126 @@ async function startServer() {
         return;
       }
 
-      if (caller.role === 'teacher' && collection === 'teachers') {
-        const teacherItems = Array.isArray(body.items) ? body.items : body.item ? [body.item] : [];
+      const teacherCandidateItems = Array.isArray(body.items) ? body.items : body.item ? [body.item] : [];
+      const targetSchoolId = String(
+        body.schoolId || body.item?.schoolId || (collection === 'schools' ? body.item?.id || body.id : '') || ''
+      ).trim();
+
+      if (caller.role === 'teacher' && collection === 'teacherSchoolAssignments') {
+        if (!caller.teacherId || teacherCandidateItems.length === 0) {
+          res.status(403).json({
+            ok: false,
+            error: 'Valid teacher identity and application payload are required.',
+          });
+          return;
+        }
+        for (const it of teacherCandidateItems) {
+          if (String(it.teacherId ?? '').trim() !== caller.teacherId) {
+            res.status(403).json({
+              ok: false,
+              error: 'Teachers can only submit or update their own school join applications.',
+            });
+            return;
+          }
+          const joinSid = String(it.schoolId || body.schoolId || '').trim();
+          const targetSchool = checkDb.schools.find((s) => s.id === joinSid && s.status === 'active');
+          if (!targetSchool) {
+            res.status(403).json({
+              ok: false,
+              error: 'Target school is not active or does not exist.',
+            });
+            return;
+          }
+          const targetId = String(it.id ?? '').trim();
+          const existingById = targetId
+            ? checkDb.teacherSchoolAssignments.find((tsa) => tsa.id === targetId)
+            : undefined;
+          if (existingById && existingById.teacherId !== caller.teacherId) {
+            res.status(403).json({
+              ok: false,
+              error: 'Teachers can only submit or update their own school join applications.',
+            });
+            return;
+          }
+          const existingJoin =
+            existingById ||
+            checkDb.teacherSchoolAssignments.find(
+              (tsa) => tsa.teacherId === caller.teacherId && tsa.schoolId === joinSid
+            );
+          if (!existingJoin || existingJoin.approvalStatus !== 'approved') {
+            it.approvalStatus = 'pending';
+            it.employmentStatus = 'Inactive';
+          } else {
+            it.approvalStatus = existingJoin.approvalStatus;
+            it.employmentStatus = existingJoin.employmentStatus;
+          }
+        }
+      } else if (caller.role === 'teacher' && collection === 'teachers') {
         if (
           !caller.teacherId ||
-          teacherItems.length === 0 ||
-          teacherItems.some((it) => String(it.id ?? '').trim() !== caller.teacherId)
+          teacherCandidateItems.length === 0 ||
+          teacherCandidateItems.some((it) => String(it.id ?? '').trim() !== caller.teacherId)
         ) {
           res.status(403).json({
             ok: false,
             error: 'Teachers can only update their own teacher profile.',
+          });
+          return;
+        }
+        const existingSelf = checkDb.teachers.find((t) => t.id === caller.teacherId);
+        for (const it of teacherCandidateItems) {
+          const itemSid = String(it.schoolId ?? '').trim();
+          if (
+            itemSid &&
+            itemSid !== 'UNASSIGNED' &&
+            itemSid !== existingSelf?.schoolId &&
+            !teacherApprovedSchoolIds.has(itemSid)
+          ) {
+            res.status(403).json({
+              ok: false,
+              error: 'Cross-school modification denied.',
+            });
+            return;
+          }
+          if (existingSelf) {
+            it.status = existingSelf.status;
+            it.approvalStatus = existingSelf.approvalStatus;
+            it.verificationStatus = existingSelf.verificationStatus;
+            it.teacherCode = existingSelf.teacherCode;
+          }
+        }
+      } else {
+        if (caller.role === 'teacher' && teacherApprovedSchoolIds.size === 0) {
+          res.status(403).json({
+            ok: false,
+            error: 'Approved school membership is required to modify institutional records.',
+          });
+          return;
+        }
+
+        if (
+          caller.role === 'school_admin' &&
+          targetSchoolId &&
+          targetSchoolId !== caller.schoolId
+        ) {
+          res.status(403).json({
+            ok: false,
+            error: 'Cross-school modification denied.',
+          });
+          return;
+        }
+
+        if (
+          caller.role === 'teacher' &&
+          ((targetSchoolId && !teacherApprovedSchoolIds.has(targetSchoolId)) ||
+            teacherCandidateItems.some((it) => {
+              const sid = String(it.schoolId || body.schoolId || '').trim();
+              return sid && !teacherApprovedSchoolIds.has(sid);
+            }))
+        ) {
+          res.status(403).json({
+            ok: false,
+            error: 'Cross-school modification denied.',
           });
           return;
         }
@@ -2981,6 +3111,21 @@ async function startServer() {
     }
 
     let updated = currentList as Array<{ id: string }>;
+    if (operationId) {
+      const scopedOpKey = `${caller.isCentralAdmin ? 'central' : caller.schoolId || caller.role}:${operationId}`;
+      if (Array.isArray(db.processedOperationIds) && db.processedOperationIds.includes(scopedOpKey)) {
+        res.json({
+          ok: true,
+          duplicate: true,
+          operationId,
+          collection,
+          action,
+          mutatedCount: 0,
+          lastSyncedAt: db.lastSyncedAt,
+        });
+        return;
+      }
+    }
     const affectedSchoolIds = new Set<string>();
     for (const rawItem of itemsToUpsert) {
       const sanitized = sanitizeMutationItem(rawItem) as {
@@ -3006,8 +3151,25 @@ async function startServer() {
         sanitized.schoolId &&
         sanitized.schoolId !== caller.schoolId
       ) {
-        res.status(403).json({ ok: false, error: 'Cross-school record write denied.' });
-        return;
+        const isValidatedTeacherJoinApp =
+          caller.role === 'teacher' &&
+          collection === 'teacherSchoolAssignments' &&
+          Boolean(caller.teacherId) &&
+          String((sanitized as Record<string, unknown>).teacherId ?? '').trim() === caller.teacherId;
+        const isTeacherApprovedSecondarySchool =
+          caller.role === 'teacher' &&
+          Boolean(caller.teacherId) &&
+          db.teacherSchoolAssignments.some(
+            (tsa) =>
+              tsa.teacherId === caller.teacherId &&
+              tsa.schoolId === sanitized.schoolId &&
+              tsa.approvalStatus === 'approved' &&
+              String(tsa.employmentStatus) !== 'Removed'
+          );
+        if (!isValidatedTeacherJoinApp && !isTeacherApprovedSecondarySchool) {
+          res.status(403).json({ ok: false, error: 'Cross-school record write denied.' });
+          return;
+        }
       }
 
       if (!caller.isCentralAdmin) {
@@ -3164,6 +3326,32 @@ async function startServer() {
           sanitized.password;
       }
 
+      if (action === 'upsert' && itemsToUpsert.length === 1 && baseUpdatedAt && !forceOverwrite) {
+        const existingForConflict = updated.find((entry) => entry.id === sanitized.id) as
+          | Record<string, unknown>
+          | undefined;
+        if (existingForConflict) {
+          const srvTs =
+            typeof existingForConflict._serverUpdatedAt === 'string'
+              ? existingForConflict._serverUpdatedAt
+              : typeof existingForConflict.updatedAt === 'string'
+                ? existingForConflict.updatedAt
+                : undefined;
+          const baseMs = Date.parse(baseUpdatedAt);
+          const srvMs = srvTs ? Date.parse(srvTs) : NaN;
+          if (Number.isFinite(baseMs) && Number.isFinite(srvMs) && srvMs > baseMs) {
+            res.status(409).json({
+              ok: false,
+              errorCode: 'SYNC_CONFLICT',
+              error: 'Record was updated on another device. Please review and resolve the conflict.',
+              serverItem: existingForConflict,
+            });
+            return;
+          }
+        }
+      }
+
+      (sanitized as Record<string, unknown>)._serverUpdatedAt = new Date().toISOString();
       updated = upsertById(updated, sanitized);
     }
 
@@ -3213,11 +3401,19 @@ async function startServer() {
       }
       affectedSchoolIds.forEach((sid) => recalculateServerSchoolStudentCount(db, sid));
     }
+    if (operationId) {
+      const scopedOpKey = `${caller.isCentralAdmin ? 'central' : caller.schoolId || caller.role}:${operationId}`;
+      const existingOps = Array.isArray(db.processedOperationIds) ? db.processedOperationIds : [];
+      if (!existingOps.includes(scopedOpKey)) {
+        db.processedOperationIds = [...existingOps, scopedOpKey].slice(-1000);
+      }
+    }
     saveDbFile(db);
     res.json({
       ok: true,
       collection,
       action,
+      ...(operationId ? { operationId } : {}),
       mutatedCount: itemsToUpsert.length,
       lastSyncedAt: db.lastSyncedAt,
     });

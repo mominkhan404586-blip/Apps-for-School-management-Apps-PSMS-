@@ -290,7 +290,13 @@ export const AccountSecurityHub: React.FC<AccountSecurityHubProps> = ({
         return;
       }
 
-      if (auth.currentUser) {
+      const fbEmail = (auth.currentUser?.email ?? '').trim().toLowerCase();
+      const targetEmail = currentEmail.trim().toLowerCase();
+      const hasMatchingVerifiedFirebaseSession = Boolean(
+        auth.currentUser?.emailVerified && (!targetEmail || !fbEmail || fbEmail === targetEmail)
+      );
+
+      if (hasMatchingVerifiedFirebaseSession) {
         const cloudRes = await syncOwnFirebaseProfile({
           displayName: validation.sanitized.displayName,
           phone: validation.sanitized.phone,

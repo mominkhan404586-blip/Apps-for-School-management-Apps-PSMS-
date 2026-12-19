@@ -73,6 +73,7 @@ export interface SchoolClassSubjectWorkspaceProps {
   schoolId: string;
   actorName: string;
   initialMode?: 'setup' | 'subjects';
+  defaultSchoolType?: string;
   schoolSetup?: SchoolSetupConfig;
   masterFramework: MasterSubjectFrameworkItem[];
   schoolSubjects: SchoolSubjectRecord[];
@@ -95,6 +96,7 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
   schoolId,
   actorName,
   initialMode = 'setup',
+  defaultSchoolType,
   schoolSetup,
   masterFramework,
   schoolSubjects,
@@ -110,12 +112,27 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
   onChangeLockConfigs,
   onChangeTeacherPermission,
 }) => {
+  const resolveMappedSchoolType = (raw?: string | null): SchoolSetupType | null => {
+    const clean = String(raw || '').trim().toUpperCase();
+    if (!clean) return null;
+    if (clean === 'KG' || clean === 'KINDERGARTEN') return 'KINDERGARTEN';
+    if (clean === 'MADRASHA' || clean === 'MADRASA') return 'MADRASA';
+    if (
+      clean === 'PRIMARY' ||
+      clean === 'SECONDARY' ||
+      clean === 'PRIMARY_SECONDARY' ||
+      clean === 'HIGHER_SECONDARY'
+    ) {
+      return clean as SchoolSetupType;
+    }
+    return null;
+  };
+
   const [workspaceTab, setWorkspaceTab] = useState<'setup' | 'subjects'>(initialMode);
   const setup = schoolSetup ?? createEmptySchoolSetupConfig(schoolId);
+  const initialResolvedType = setup.schoolType ?? resolveMappedSchoolType(defaultSchoolType);
 
-  const [pendingType, setPendingType] = useState<SchoolSetupType | null>(
-    setup.schoolType ?? null
-  );
+  const [pendingType, setPendingType] = useState<SchoolSetupType | null>(initialResolvedType);
   const [selectedClassSet, setSelectedClassSet] = useState<string[]>(setup.selectedClasses);
   const [customClassInput, setCustomClassInput] = useState('');
   const [setupAcademicYear, setSetupAcademicYear] = useState(setup.academicYear || '2026');
@@ -132,7 +149,7 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
 
   // Reset all school-scoped draft state cleanly whenever active school or hydrated setup changes
   useEffect(() => {
-    const hydratedType = schoolSetup?.schoolType ?? null;
+    const hydratedType = schoolSetup?.schoolType ?? resolveMappedSchoolType(defaultSchoolType);
     const hydratedYear = schoolSetup?.academicYear || '2026';
     const hydratedClasses = Array.isArray(schoolSetup?.selectedClasses)
       ? schoolSetup.selectedClasses
@@ -150,7 +167,7 @@ export const SchoolClassSubjectWorkspace: React.FC<SchoolClassSubjectWorkspacePr
     setRegistryBanner(null);
     setEditingSubjectId(null);
     setBulkTargetClasses([]);
-  }, [schoolId, schoolSetup]);
+  }, [schoolId, schoolSetup, defaultSchoolType]);
 
   const activeClassConfig = setup.classConfigs[activeClassTab];
   const [subDraftNameBn, setSubDraftNameBn] = useState('');

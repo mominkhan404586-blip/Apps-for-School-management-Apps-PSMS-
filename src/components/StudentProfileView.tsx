@@ -556,7 +556,7 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
                 {b('২. একাডেমিক তথ্য (Academic Info)', '2. Academic Information', lang)}
               </h3>
               <div className="space-y-1 text-slate-600 dark:text-slate-300">
-                <div><span className="font-semibold text-slate-900 dark:text-white">{b('ফলাফল:', 'Exam Result:', lang)}</span> {student.examResultLabel ?? student.gpa ?? '4.80 (A)'}</div>
+                <div><span className="font-semibold text-slate-900 dark:text-white">{b('ফলাফল:', 'Exam Result:', lang)}</span> {student.examResultLabel ?? student.gpa ?? b('ফলাফল এখনো প্রকাশিত হয়নি', 'Not published yet', lang)}</div>
                 <div><span className="font-semibold text-slate-900 dark:text-white">{b('উপস্থিতি:', 'Attendance:', lang)}</span> <span className="tabular-nums font-bold text-emerald-700 dark:text-emerald-400">{student.attendancePct}%</span></div>
                 <div><span className="font-semibold text-slate-900 dark:text-white">{b('যাচাই:', 'Verification:', lang)}</span> {verificationStatus}</div>
               </div>

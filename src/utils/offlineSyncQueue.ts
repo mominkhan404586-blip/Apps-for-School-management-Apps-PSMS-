@@ -7,17 +7,33 @@ export type OfflineMutationAction =
   | 'set_map_entry'
   | 'replace_school_scope';
 
+export type OfflineQueueItemStatus =
+  | 'pending'
+  | 'syncing'
+  | 'synced'
+  | 'failed'
+  | 'conflict';
+
 export interface SerializedQueuedMutation {
   id: string;
+  operationId?: string;
   collection: string;
   action: OfflineMutationAction;
   item?: Record<string, unknown>;
   items?: Array<Record<string, unknown>>;
   targetId?: string;
   schoolId?: string;
+  schoolScopeKey?: string;
   mapKey?: string;
   needsFirestoreSync?: boolean;
   queuedAt?: string;
+  status?: OfflineQueueItemStatus;
+  attempts?: number;
+  nextRetryAtMs?: number;
+  lastError?: string;
+  baseUpdatedAt?: string;
+  forceOverwrite?: boolean;
+  conflictServerItem?: Record<string, unknown>;
 }
 
 export interface StorageLike {
@@ -45,6 +61,14 @@ const VALID_ACTIONS = new Set<OfflineMutationAction>([
   'replace_school_scope',
 ]);
 
+const VALID_STATUSES = new Set<OfflineQueueItemStatus>([
+  'pending',
+  'syncing',
+  'synced',
+  'failed',
+  'conflict',
+]);
+
 function sanitizeRecord(raw: unknown): Record<string, unknown> | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   return raw as Record<string, unknown>;
@@ -66,9 +90,14 @@ export function sanitizeSerializedQueuedMutation(
         .map((entry) => sanitizeRecord(entry))
         .filter((entry): entry is Record<string, unknown> => Boolean(entry))
     : undefined;
+  const conflictServerItem = sanitizeRecord(obj.conflictServerItem);
+  const rawStatus = typeof obj.status === 'string' ? (obj.status as OfflineQueueItemStatus) : undefined;
 
   return {
     id,
+    ...(typeof obj.operationId === 'string' && obj.operationId.trim()
+      ? { operationId: obj.operationId.trim() }
+      : {}),
     collection,
     action,
     ...(item ? { item } : {}),
@@ -79,6 +108,9 @@ export function sanitizeSerializedQueuedMutation(
     ...(typeof obj.schoolId === 'string' && obj.schoolId.trim()
       ? { schoolId: obj.schoolId.trim() }
       : {}),
+    ...(typeof obj.schoolScopeKey === 'string' && obj.schoolScopeKey.trim()
+      ? { schoolScopeKey: obj.schoolScopeKey.trim() }
+      : {}),
     ...(typeof obj.mapKey === 'string' && obj.mapKey.trim()
       ? { mapKey: obj.mapKey.trim() }
       : {}),
@@ -88,6 +120,21 @@ export function sanitizeSerializedQueuedMutation(
     ...(typeof obj.queuedAt === 'string' && obj.queuedAt.trim()
       ? { queuedAt: obj.queuedAt.trim() }
       : {}),
+    ...(rawStatus && VALID_STATUSES.has(rawStatus) ? { status: rawStatus } : {}),
+    ...(typeof obj.attempts === 'number' && Number.isFinite(obj.attempts) && obj.attempts >= 0
+      ? { attempts: Math.floor(obj.attempts) }
+      : {}),
+    ...(typeof obj.nextRetryAtMs === 'number' && Number.isFinite(obj.nextRetryAtMs)
+      ? { nextRetryAtMs: obj.nextRetryAtMs }
+      : {}),
+    ...(typeof obj.lastError === 'string' && obj.lastError.trim()
+      ? { lastError: obj.lastError.trim().slice(0, 400) }
+      : {}),
+    ...(typeof obj.baseUpdatedAt === 'string' && obj.baseUpdatedAt.trim()
+      ? { baseUpdatedAt: obj.baseUpdatedAt.trim() }
+      : {}),
+    ...(obj.forceOverwrite === true ? { forceOverwrite: true } : {}),
+    ...(conflictServerItem ? { conflictServerItem } : {}),
   };
 }
 

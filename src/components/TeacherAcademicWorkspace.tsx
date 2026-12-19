@@ -124,7 +124,7 @@ interface TeacherAcademicWorkspaceProps {
   lang: Language;
   teacher?: TeacherRecord;
   allTeachers: TeacherRecord[];
-  onSwitchTeacher: (teacherId: string) => void;
+  onSwitchTeacher?: (teacherId: string) => void;
   notifications: NotificationItem[];
   routineSlots: RoutineSlot[];
   students: StudentRecord[];
@@ -1758,18 +1758,20 @@ export const TeacherAcademicWorkspace: React.FC<TeacherAcademicWorkspaceProps> =
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block font-semibold mb-1">{b('শিক্ষক প্রোফাইল নির্বাচন করুন', 'Switch Active Teacher Profile', lang)}</label>
-              <select
-                value={teacher.id}
-                onChange={(e) => onSwitchTeacher(e.target.value)}
-                className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-semibold"
-              >
-                {allTeachers.map((t) => (
-                  <option key={t.id} value={t.id}>{t.nameBn} ({t.teacherCode})</option>
-                ))}
-              </select>
-            </div>
+            {onSwitchTeacher && allTeachers.length > 1 && (
+              <div>
+                <label className="block font-semibold mb-1">{b('শিক্ষক প্রোফাইল নির্বাচন করুন', 'Switch Active Teacher Profile', lang)}</label>
+                <select
+                  value={teacher.id}
+                  onChange={(e) => onSwitchTeacher(e.target.value)}
+                  className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-semibold"
+                >
+                  {allTeachers.map((t) => (
+                    <option key={t.id} value={t.id}>{t.nameBn} ({t.teacherCode})</option>
+                  ))}
+                </select>
+              </div>
+            )}
             {approvedSchoolAssignments.length > 0 && onSwitchSchool && (
               <div>
                 <label className="block font-semibold mb-1">{b('🏫 কর্মরত বিদ্যালয় পরিবর্তন (Switch School)', 'Switch Active School', lang)}</label>
@@ -1959,18 +1961,20 @@ export const TeacherAcademicWorkspace: React.FC<TeacherAcademicWorkspaceProps> =
               ))}
             </select>
           )}
-          <select
-            aria-label={b('শিক্ষক পরিবর্তন (টেস্ট)', 'Switch Teacher', lang)}
-            value={teacher.id}
-            onChange={(e) => onSwitchTeacher(e.target.value)}
-            className="h-9 px-2.5 rounded-xl border border-white/25 bg-white/15 text-white text-xs font-semibold cursor-pointer outline-none"
-          >
-            {allTeachers.map((t) => (
-              <option key={t.id} value={t.id} className="text-slate-900">
-                {t.nameBn} ({t.teacherCode})
-              </option>
-            ))}
-          </select>
+          {onSwitchTeacher && allTeachers.length > 1 && (
+            <select
+              aria-label={b('শিক্ষক পরিবর্তন (টেস্ট)', 'Switch Teacher', lang)}
+              value={teacher.id}
+              onChange={(e) => onSwitchTeacher(e.target.value)}
+              className="h-9 px-2.5 rounded-xl border border-white/25 bg-white/15 text-white text-xs font-semibold cursor-pointer outline-none"
+            >
+              {allTeachers.map((t) => (
+                <option key={t.id} value={t.id} className="text-slate-900">
+                  {t.nameBn} ({t.teacherCode})
+                </option>
+              ))}
+            </select>
+          )}
           <button
             type="button"
             onClick={() => onSelectTab('attendance')}

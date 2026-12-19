@@ -354,6 +354,7 @@ import {
   mergeDomainRecordsById,
   savePersistedDomainState,
   type GuardianProfileState,
+  type PersistedDomainState,
 } from './utils/localDomainPersistence';
 import {
   LOCAL_LANG_STORAGE_KEY,
@@ -435,6 +436,28 @@ import {
   saveOfflineSyncQueue,
   type SerializedQueuedMutation,
 } from './utils/offlineSyncQueue';
+import {
+  appendSyncHistoryEntry,
+  buildOfflineBackupEnvelope,
+  computeRetryDelayMs,
+  extractRecordTimestamp,
+  filterQueueByScope,
+  generateOperationId,
+  idbLoadQueueMirror,
+  idbReplaceQueueMirror,
+  idbSaveSchoolSnapshot,
+  isOperationEligibleForRetry,
+  loadOfflineSyncMeta,
+  loadSyncHistory,
+  requestBackgroundSyncRegistration,
+  resolveSchoolScopeKey,
+  saveOfflineSyncMeta,
+  validateOfflineBackupEnvelope,
+  type OfflineSyncMetaState,
+  type SyncHistoryEntry,
+  type SyncHistoryOutcome,
+} from './utils/offlineFirstEngine';
+import { OfflineSyncCenterPanel } from './components/OfflineSyncCenterPanel';
 import {
   PREVIEW_ORIENTATION_STORAGE_KEY,
   PREVIEW_VIEW_MODE_STORAGE_KEY,
@@ -1020,8 +1043,11 @@ export default function App() {
     setSchools((prev) => reconcileSchoolEntityCounts(prev, students, teachers));
   }, [students, teachers]);
 
+  const latestDomainStateRef = useRef<PersistedDomainState | null>(null);
+  const idbSnapshotTimerRef = useRef<number | null>(null);
+
   useEffect(() => {
-    savePersistedDomainState({
+    const domainSnapshot: PersistedDomainState = {
       version: 3,
       schools,
       teachers,
@@ -1076,7 +1102,31 @@ export default function App() {
       deletedStudentIds,
       deletedTeacherIds,
       guardianProfile,
-    });
+    };
+    latestDomainStateRef.current = domainSnapshot;
+    savePersistedDomainState(domainSnapshot);
+
+    if (authStatus === 'authenticated' && typeof window !== 'undefined') {
+      const scopeKey = resolveSchoolScopeKey(
+        authenticatedSession?.role,
+        authenticatedSession?.schoolId,
+        authenticatedSession?.teacherId ||
+          authenticatedSession?.parentId ||
+          authenticatedSession?.studentId ||
+          authenticatedSession?.uid
+      );
+      if (idbSnapshotTimerRef.current) {
+        window.clearTimeout(idbSnapshotTimerRef.current);
+      }
+      idbSnapshotTimerRef.current = window.setTimeout(() => {
+        void idbSaveSchoolSnapshot(scopeKey, domainSnapshot, authenticatedSession?.schoolId);
+      }, 1500);
+    }
+    return () => {
+      if (idbSnapshotTimerRef.current && typeof window !== 'undefined') {
+        window.clearTimeout(idbSnapshotTimerRef.current);
+      }
+    };
   }, [
     schools,
     teachers,
@@ -1297,15 +1347,109 @@ export default function App() {
     firestoreSync?: () => Promise<CloudSyncOutcome>;
   }
 
+  interface ServerMutationOutcome extends CloudSyncOutcome {
+    duplicate?: boolean;
+    isConflict?: boolean;
+    conflictServerItem?: Record<string, unknown>;
+  }
+
+  const activeSchoolScopeKey = useMemo(
+    () =>
+      resolveSchoolScopeKey(
+        authenticatedSession?.role,
+        authenticatedSession?.schoolId,
+        authenticatedSession?.teacherId ||
+          authenticatedSession?.parentId ||
+          authenticatedSession?.studentId ||
+          authenticatedSession?.uid
+      ),
+    [
+      authenticatedSession?.role,
+      authenticatedSession?.schoolId,
+      authenticatedSession?.teacherId,
+      authenticatedSession?.parentId,
+      authenticatedSession?.studentId,
+      authenticatedSession?.uid,
+    ]
+  );
+
   const offlineSyncQueueRef = useRef<QueuedCloudMutation[]>(initialOfflineQueue);
+  const flushingQueueRef = useRef(false);
+  const idbQueueHydratedRef = useRef(false);
   const lastListenerToastAtRef = useRef<number>(0);
 
-  const persistQueueSnapshot = useCallback(() => {
-    saveOfflineSyncQueue(
-      offlineSyncQueueRef.current.map(({ firestoreSync: _fn, ...serializable }) => serializable)
-    );
-    setPendingSyncCount(offlineSyncQueueRef.current.length);
+  const [syncHistory, setSyncHistory] = useState<SyncHistoryEntry[]>(() => loadSyncHistory());
+  const [offlineSyncMeta, setOfflineSyncMeta] = useState<OfflineSyncMetaState>(() =>
+    loadOfflineSyncMeta()
+  );
+  const [isFlushingQueue, setIsFlushingQueue] = useState(false);
+  const [queueMirrorVersion, setQueueMirrorVersion] = useState(0);
+
+  const recordSyncHistory = useCallback(
+    (entry: {
+      operationId?: string;
+      schoolScopeKey?: string;
+      collection: string;
+      action: string;
+      outcome: SyncHistoryOutcome;
+      detail?: string;
+    }) => {
+      const updated = appendSyncHistoryEntry({
+        ...entry,
+        schoolScopeKey: entry.schoolScopeKey || activeSchoolScopeKey,
+      });
+      setSyncHistory(updated);
+    },
+    [activeSchoolScopeKey]
+  );
+
+  const markSuccessfulSyncNow = useCallback(() => {
+    const nowIso = new Date().toISOString();
+    setOfflineSyncMeta((prev) => {
+      const next: OfflineSyncMetaState = {
+        ...prev,
+        lastSuccessfulSyncAt: nowIso,
+        lastSyncAttemptAt: nowIso,
+      };
+      saveOfflineSyncMeta(next);
+      return next;
+    });
   }, []);
+
+  const persistQueueSnapshot = useCallback(() => {
+    const serializableList = offlineSyncQueueRef.current.map(
+      ({ firestoreSync: _fn, ...serializable }) => serializable
+    );
+    saveOfflineSyncQueue(serializableList);
+    void idbReplaceQueueMirror(serializableList);
+    setPendingSyncCount(offlineSyncQueueRef.current.length);
+    setQueueMirrorVersion((v) => v + 1);
+  }, []);
+
+  useEffect(() => {
+    if (idbQueueHydratedRef.current) return;
+    idbQueueHydratedRef.current = true;
+    void idbLoadQueueMirror().then((mirrored) => {
+      if (!mirrored.length) return;
+      const existingKeys = new Set(
+        offlineSyncQueueRef.current.map((item) => item.operationId || item.id)
+      );
+      const missing = mirrored.filter(
+        (item) => !existingKeys.has(item.operationId || item.id)
+      );
+      if (missing.length > 0) {
+        offlineSyncQueueRef.current = [...offlineSyncQueueRef.current, ...missing];
+        persistQueueSnapshot();
+      }
+    });
+  }, [persistQueueSnapshot]);
+
+  const scopedOfflineQueue = useMemo(() => {
+    const allSerialized = offlineSyncQueueRef.current.map(
+      ({ firestoreSync: _fn, ...serializable }) => serializable
+    );
+    return filterQueueByScope(allSerialized, activeSchoolScopeKey, authenticatedSession?.role);
+  }, [queueMirrorVersion, activeSchoolScopeKey, authenticatedSession?.role]);
 
   const replayFirestoreSyncForQueuedMutation = useCallback(
     async (q: QueuedCloudMutation): Promise<CloudSyncOutcome> => {
@@ -1489,7 +1633,10 @@ export default function App() {
       id?: string;
       schoolId?: string;
       mapKey?: string;
-    }): Promise<CloudSyncOutcome> => {
+      operationId?: string;
+      baseUpdatedAt?: string;
+      forceOverwrite?: boolean;
+    }): Promise<ServerMutationOutcome> => {
       const hasSession = Boolean(auth.currentUser?.emailVerified || loadPortalApiToken());
       if (!hasSession) {
         return {
@@ -1507,8 +1654,29 @@ export default function App() {
         const contentType = (resp.headers.get('content-type') || '').toLowerCase();
         const isJsonResp = contentType.includes('application/json');
         const data = isJsonResp
-          ? ((await resp.json().catch(() => ({}))) as { ok?: boolean; error?: string })
-          : ({} as { ok?: boolean; error?: string });
+          ? ((await resp.json().catch(() => ({}))) as {
+              ok?: boolean;
+              duplicate?: boolean;
+              errorCode?: string;
+              error?: string;
+              serverItem?: Record<string, unknown>;
+            })
+          : ({} as {
+              ok?: boolean;
+              duplicate?: boolean;
+              errorCode?: string;
+              error?: string;
+              serverItem?: Record<string, unknown>;
+            });
+        if (resp.status === 409 && data.errorCode === 'SYNC_CONFLICT') {
+          return {
+            ok: false,
+            errorCode: 'WRITE_FAILED',
+            errorMessage: data.error || 'Sync conflict detected with server version.',
+            isConflict: true,
+            conflictServerItem: data.serverItem,
+          };
+        }
         if (!resp.ok || !data.ok) {
           const endpointUnavailable =
             (!isJsonResp && (resp.status === 404 || resp.status === 405)) ||
@@ -1526,7 +1694,7 @@ export default function App() {
             errorMessage: data.error || `HTTP ${resp.status}`,
           };
         }
-        return { ok: true };
+        return { ok: true, duplicate: Boolean(data.duplicate) };
       } catch (err) {
         return {
           ok: false,
@@ -1553,24 +1721,41 @@ export default function App() {
       onRollback?: () => void;
     }): Promise<CloudSyncOutcome> => {
       const action = options.action ?? 'upsert';
+      const operationId = generateOperationId();
+      const baseUpdatedAt =
+        action === 'upsert' ? extractRecordTimestamp(options.item) : undefined;
       const currentlyOffline =
         isOffline || (typeof navigator !== 'undefined' && navigator.onLine === false);
 
       if (currentlyOffline) {
         offlineSyncQueueRef.current.push({
           id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          operationId,
           collection: options.collection,
           action,
           item: options.item,
           items: options.items,
           targetId: options.id,
-          schoolId: options.schoolId,
+          schoolId: options.schoolId ?? authenticatedSession?.schoolId,
+          schoolScopeKey: activeSchoolScopeKey,
           mapKey: options.mapKey,
           needsFirestoreSync: Boolean(options.firestoreSync),
           queuedAt: new Date().toISOString(),
+          status: 'pending',
+          attempts: 0,
+          baseUpdatedAt,
           firestoreSync: options.firestoreSync,
         });
         persistQueueSnapshot();
+        requestBackgroundSyncRegistration('psms-offline-sync');
+        recordSyncHistory({
+          operationId,
+          schoolScopeKey: activeSchoolScopeKey,
+          collection: options.collection,
+          action,
+          outcome: 'queued',
+          detail: 'Saved offline locally',
+        });
         setRtdbSyncStatus('syncing');
         showToast(
           b(
@@ -1601,9 +1786,53 @@ export default function App() {
         id: options.id,
         schoolId: options.schoolId,
         mapKey: options.mapKey,
+        operationId,
+        baseUpdatedAt,
       });
 
       const [fsOutcome, srvOutcome] = await Promise.all([fsPromise, srvPromise]);
+
+      if (srvOutcome.isConflict) {
+        offlineSyncQueueRef.current.push({
+          id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          operationId,
+          collection: options.collection,
+          action,
+          item: options.item,
+          items: options.items,
+          targetId: options.id,
+          schoolId: options.schoolId ?? authenticatedSession?.schoolId,
+          schoolScopeKey: activeSchoolScopeKey,
+          mapKey: options.mapKey,
+          needsFirestoreSync: false,
+          queuedAt: new Date().toISOString(),
+          status: 'conflict',
+          attempts: 1,
+          baseUpdatedAt,
+          lastError: srvOutcome.errorMessage,
+          conflictServerItem: srvOutcome.conflictServerItem,
+        });
+        persistQueueSnapshot();
+        recordSyncHistory({
+          operationId,
+          schoolScopeKey: activeSchoolScopeKey,
+          collection: options.collection,
+          action,
+          outcome: 'conflict',
+          detail: srvOutcome.errorMessage,
+        });
+        setRtdbSyncStatus('error');
+        setRtdbSyncTick((v) => v + 1);
+        showToast(
+          b(
+            'সিঙ্ক দ্বন্দ্ব পাওয়া গেছে — সেটিংস → ডেটা ও ব্যাকআপ থেকে সমাধান করুন।',
+            'Sync conflict detected — resolve it in Settings → Data & Backup.',
+            lang
+          )
+        );
+        return srvOutcome;
+      }
+
       const decision = resolvePersistMutationOutcome({
         hasVerifiedFirebaseUser,
         hasFirestoreSync,
@@ -1614,18 +1843,34 @@ export default function App() {
       if (decision.shouldQueueOffline) {
         offlineSyncQueueRef.current.push({
           id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          operationId,
           collection: options.collection,
           action,
           item: options.item,
           items: options.items,
           targetId: options.id,
-          schoolId: options.schoolId,
+          schoolId: options.schoolId ?? authenticatedSession?.schoolId,
+          schoolScopeKey: activeSchoolScopeKey,
           mapKey: options.mapKey,
           needsFirestoreSync: decision.queueNeedsFirestoreSync,
           queuedAt: new Date().toISOString(),
+          status: 'pending',
+          attempts: 1,
+          nextRetryAtMs: Date.now() + computeRetryDelayMs(0),
+          baseUpdatedAt,
+          lastError: srvOutcome.errorMessage || fsOutcome.errorMessage,
           firestoreSync: decision.queueNeedsFirestoreSync ? options.firestoreSync : undefined,
         });
         persistQueueSnapshot();
+        requestBackgroundSyncRegistration('psms-offline-sync');
+        recordSyncHistory({
+          operationId,
+          schoolScopeKey: activeSchoolScopeKey,
+          collection: options.collection,
+          action,
+          outcome: 'queued',
+          detail: srvOutcome.errorMessage || fsOutcome.errorMessage || 'Network interrupted',
+        });
       }
 
       if (decision.returnOk) {
@@ -1634,6 +1879,14 @@ export default function App() {
             `[PSMS] Firestore saved "${options.collection}"; backend mirror warning: ${srvOutcome.errorMessage}`
           );
         }
+        markSuccessfulSyncNow();
+        recordSyncHistory({
+          operationId,
+          schoolScopeKey: activeSchoolScopeKey,
+          collection: options.collection,
+          action,
+          outcome: srvOutcome.duplicate ? 'duplicate_ignored' : 'synced',
+        });
         setRtdbSyncStatus('synced');
         setRtdbSyncTick((v) => v + 1);
         if (options.successToast) {
@@ -1656,6 +1909,14 @@ export default function App() {
       }
 
       options.onRollback?.();
+      recordSyncHistory({
+        operationId,
+        schoolScopeKey: activeSchoolScopeKey,
+        collection: options.collection,
+        action,
+        outcome: 'failed',
+        detail: srvOutcome.errorMessage || fsOutcome.errorMessage || 'Database sync failed',
+      });
       setRtdbSyncStatus('error');
       setRtdbSyncTick((v) => v + 1);
       const rawErrMsg =
@@ -1672,91 +1933,213 @@ export default function App() {
       );
       return !fsOutcome.ok ? fsOutcome : srvOutcome;
     },
-    [isOffline, lang, showToast, executeServerMutation, persistQueueSnapshot]
+    [
+      isOffline,
+      lang,
+      showToast,
+      executeServerMutation,
+      persistQueueSnapshot,
+      activeSchoolScopeKey,
+      authenticatedSession?.schoolId,
+      recordSyncHistory,
+      markSuccessfulSyncNow,
+    ]
   );
 
-  const flushOfflineSyncQueue = useCallback(async () => {
-    if (offlineSyncQueueRef.current.length === 0) return;
-    if (authStatus !== 'authenticated') return;
-    if (isOffline || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
+  const flushOfflineSyncQueue = useCallback(
+    async (force = false) => {
+      if (flushingQueueRef.current) return;
+      if (offlineSyncQueueRef.current.length === 0) return;
+      if (authStatus !== 'authenticated') return;
+      if (isOffline || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
 
-    const pending = [...offlineSyncQueueRef.current];
-    offlineSyncQueueRef.current = [];
-    const failedBack: QueuedCloudMutation[] = [];
-    let syncedCount = 0;
-    let firstFatalError: string | undefined;
-    setRtdbSyncStatus('syncing');
+      const isCentral = authenticatedSession?.role === 'central_admin';
+      const currentQueue = [...offlineSyncQueueRef.current];
+      const otherScopeItems = currentQueue.filter(
+        (q) => !isCentral && q.schoolScopeKey && q.schoolScopeKey !== activeSchoolScopeKey
+      );
+      const scopedPending = currentQueue.filter(
+        (q) => isCentral || !q.schoolScopeKey || q.schoolScopeKey === activeSchoolScopeKey
+      );
+      if (scopedPending.length === 0) return;
 
-    for (const q of pending) {
-      const hasFsReplay = Boolean(auth.currentUser?.emailVerified && q.needsFirestoreSync !== false);
-      const fsRes = hasFsReplay
-        ? await replayFirestoreSyncForQueuedMutation(q)
-        : { ok: true as const };
-      const srvRes = await executeServerMutation({
-        collection: q.collection,
-        action: q.action,
-        item: q.item,
-        items: q.items,
-        id: q.targetId,
-        schoolId: q.schoolId,
-        mapKey: q.mapKey,
-      });
+      const eligibleExists = scopedPending.some((q) =>
+        isOperationEligibleForRetry(q, Date.now(), force)
+      );
+      if (!eligibleExists) return;
 
-      if (fsRes.ok && (srvRes.ok || hasFsReplay)) {
-        if (!srvRes.ok && srvRes.errorMessage) {
-          console.warn(
-            `[PSMS] Offline queue synced "${q.collection}" to Firestore; mirror warning: ${srvRes.errorMessage}`
+      flushingQueueRef.current = true;
+      setIsFlushingQueue(true);
+      const remainingScoped: QueuedCloudMutation[] = [];
+      let syncedCount = 0;
+      let conflictCount = 0;
+      let firstFatalError: string | undefined;
+      setRtdbSyncStatus('syncing');
+
+      try {
+        for (const q of scopedPending) {
+          if (!isOperationEligibleForRetry(q, Date.now(), force)) {
+            remainingScoped.push(q);
+            continue;
+          }
+          const opId = q.operationId || generateOperationId();
+          const hasFsReplay = Boolean(
+            auth.currentUser?.emailVerified && q.needsFirestoreSync !== false
           );
+          const fsRes = hasFsReplay
+            ? await replayFirestoreSyncForQueuedMutation(q)
+            : { ok: true as const };
+          const srvRes = await executeServerMutation({
+            collection: q.collection,
+            action: q.action,
+            item: q.item,
+            items: q.items,
+            id: q.targetId,
+            schoolId: q.schoolId,
+            mapKey: q.mapKey,
+            operationId: opId,
+            baseUpdatedAt: q.baseUpdatedAt,
+            forceOverwrite: q.forceOverwrite,
+          });
+
+          if (srvRes.isConflict) {
+            conflictCount += 1;
+            remainingScoped.push({
+              ...q,
+              operationId: opId,
+              status: 'conflict',
+              attempts: (q.attempts ?? 0) + 1,
+              lastError: srvRes.errorMessage,
+              conflictServerItem: srvRes.conflictServerItem,
+            });
+            recordSyncHistory({
+              operationId: opId,
+              schoolScopeKey: q.schoolScopeKey || activeSchoolScopeKey,
+              collection: q.collection,
+              action: q.action,
+              outcome: 'conflict',
+              detail: srvRes.errorMessage,
+            });
+            continue;
+          }
+
+          if (fsRes.ok && (srvRes.ok || hasFsReplay)) {
+            if (!srvRes.ok && srvRes.errorMessage) {
+              console.warn(
+                `[PSMS] Offline queue synced "${q.collection}" to Firestore; mirror warning: ${srvRes.errorMessage}`
+              );
+            }
+            syncedCount += 1;
+            markSuccessfulSyncNow();
+            recordSyncHistory({
+              operationId: opId,
+              schoolScopeKey: q.schoolScopeKey || activeSchoolScopeKey,
+              collection: q.collection,
+              action: q.action,
+              outcome: srvRes.duplicate ? 'duplicate_ignored' : 'synced',
+            });
+            continue;
+          }
+
+          const fsRetryable =
+            fsRes.ok ||
+            isTransientNetworkSyncError(fsRes.errorCode, fsRes.errorMessage) ||
+            fsRes.errorCode === 'NOT_AUTHENTICATED';
+          const srvRetryable =
+            srvRes.ok ||
+            isTransientNetworkSyncError(srvRes.errorCode, srvRes.errorMessage) ||
+            srvRes.errorCode === 'NOT_AUTHENTICATED';
+
+          const nextAttempts = (q.attempts ?? 0) + 1;
+          const errText =
+            (!fsRes.ok ? fsRes.errorMessage : undefined) ||
+            srvRes.errorMessage ||
+            'Sync rejected by server rules';
+
+          if (fsRetryable && srvRetryable) {
+            remainingScoped.push({
+              ...q,
+              operationId: opId,
+              status: 'failed',
+              attempts: nextAttempts,
+              nextRetryAtMs: Date.now() + computeRetryDelayMs(nextAttempts),
+              lastError: errText,
+              needsFirestoreSync: !fsRes.ok,
+              firestoreSync: !fsRes.ok ? q.firestoreSync : undefined,
+            });
+          } else {
+            if (!firstFatalError) firstFatalError = errText;
+            // Preserve rejected item visibly so no user data is silently lost
+            remainingScoped.push({
+              ...q,
+              operationId: opId,
+              status: 'failed',
+              attempts: Math.max(nextAttempts, 6),
+              nextRetryAtMs: Date.now() + 300_000,
+              lastError: errText,
+            });
+          }
+          recordSyncHistory({
+            operationId: opId,
+            schoolScopeKey: q.schoolScopeKey || activeSchoolScopeKey,
+            collection: q.collection,
+            action: q.action,
+            outcome: 'failed',
+            detail: errText,
+          });
         }
-        syncedCount += 1;
-        continue;
+      } finally {
+        flushingQueueRef.current = false;
+        setIsFlushingQueue(false);
       }
 
-      const fsRetryable =
-        fsRes.ok ||
-        isTransientNetworkSyncError(fsRes.errorCode, fsRes.errorMessage) ||
-        fsRes.errorCode === 'NOT_AUTHENTICATED';
-      const srvRetryable =
-        srvRes.ok ||
-        isTransientNetworkSyncError(srvRes.errorCode, srvRes.errorMessage) ||
-        srvRes.errorCode === 'NOT_AUTHENTICATED';
+      // Preserve untouched items belonging to other school scopes
+      offlineSyncQueueRef.current = [...otherScopeItems, ...remainingScoped];
+      persistQueueSnapshot();
 
-      if (fsRetryable && srvRetryable) {
-        failedBack.push({
-          ...q,
-          needsFirestoreSync: !fsRes.ok,
-          firestoreSync: !fsRes.ok ? q.firestoreSync : undefined,
-        });
-      } else if (!firstFatalError) {
-        firstFatalError =
-          (!fsRes.ok ? fsRes.errorMessage : undefined) ||
-          srvRes.errorMessage ||
-          'Sync rejected by server rules';
-      }
-    }
-
-    offlineSyncQueueRef.current = failedBack;
-    persistQueueSnapshot();
-    if (failedBack.length === 0 && !firstFatalError) {
-      setRtdbSyncStatus('synced');
-      if (syncedCount > 0) {
+      if (conflictCount > 0) {
+        setRtdbSyncStatus('error');
         showToast(
           b(
-            `${syncedCount}টি অফলাইন পরিবর্তন সফলভাবে ডাটাবেজে সিঙ্ক হয়েছে।`,
-            `${syncedCount} offline change(s) synced to cloud database.`,
+            `${conflictCount}টি সিঙ্ক দ্বন্দ্ব পাওয়া গেছে — সেটিংস → ডেটা ও ব্যাকআপ থেকে সমাধান করুন।`,
+            `${conflictCount} sync conflict(s) detected — resolve in Settings → Data & Backup.`,
             lang
           )
         );
+      } else if (remainingScoped.length === 0 && !firstFatalError) {
+        setRtdbSyncStatus('synced');
+        if (syncedCount > 0) {
+          showToast(
+            b(
+              `${syncedCount}টি অফলাইন পরিবর্তন সফলভাবে ডাটাবেজে সিঙ্ক হয়েছে।`,
+              `${syncedCount} offline change(s) synced to cloud database.`,
+              lang
+            )
+          );
+        }
+      } else if (!firstFatalError) {
+        setRtdbSyncStatus('syncing');
+      } else {
+        setRtdbSyncStatus('error');
+        showToast(
+          `${b('অফলাইন সিঙ্ক আংশিক ব্যর্থ', 'Offline sync partial error', lang)}: ${firstFatalError}`
+        );
       }
-    } else if (!firstFatalError) {
-      setRtdbSyncStatus('syncing');
-    } else {
-      setRtdbSyncStatus('error');
-      showToast(
-        `${b('অফলাইন সিঙ্ক আংশিক ব্যর্থ', 'Offline sync partial error', lang)}: ${firstFatalError}`
-      );
-    }
-  }, [authStatus, isOffline, lang, showToast, executeServerMutation, persistQueueSnapshot, replayFirestoreSyncForQueuedMutation]);
+    },
+    [
+      authStatus,
+      isOffline,
+      lang,
+      showToast,
+      executeServerMutation,
+      persistQueueSnapshot,
+      replayFirestoreSyncForQueuedMutation,
+      authenticatedSession?.role,
+      activeSchoolScopeKey,
+      recordSyncHistory,
+      markSuccessfulSyncNow,
+    ]
+  );
 
   const examMarkDebounceRef = useRef<Record<string, number>>({});
   const pendingExamMarkRecordsRef = useRef<Record<string, ExamRecord>>({});
@@ -1877,6 +2260,37 @@ export default function App() {
       wasConnected = connected;
     });
   }, [authStatus, flushOfflineSyncQueue]);
+
+  // Android WebView / browser fallback retry timer & foreground visibility sync
+  useEffect(() => {
+    if (typeof window === 'undefined' || authStatus !== 'authenticated') return;
+    const intervalId = window.setInterval(() => {
+      if (isOffline || navigator.onLine === false) return;
+      const hasRetryable = offlineSyncQueueRef.current.some(
+        (q) =>
+          q.status !== 'conflict' &&
+          (q.attempts ?? 0) < 6 &&
+          (authenticatedSession?.role === 'central_admin' ||
+            !q.schoolScopeKey ||
+            q.schoolScopeKey === activeSchoolScopeKey) &&
+          isOperationEligibleForRetry(q, Date.now(), false)
+      );
+      if (hasRetryable) {
+        void flushOfflineSyncQueue(false);
+      }
+    }, 15_000);
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible' && !isOffline && navigator.onLine !== false) {
+        void flushOfflineSyncQueue(false);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [authStatus, isOffline, authenticatedSession?.role, activeSchoolScopeKey, flushOfflineSyncQueue]);
 
   const persistPreferenceChoice = useCallback(
     (patch: { nextLang?: Language; nextTheme?: Theme }) => {
@@ -4163,7 +4577,10 @@ export default function App() {
       applyVerifiedSession(nextSession);
       const currentFirebaseEmail = (auth.currentUser?.email ?? '').trim().toLowerCase();
       const targetPortalEmail = (payload.email ?? '').trim().toLowerCase();
-      if (auth.currentUser && (!targetPortalEmail || currentFirebaseEmail !== targetPortalEmail)) {
+      if (
+        auth.currentUser &&
+        (!auth.currentUser.emailVerified || !targetPortalEmail || currentFirebaseEmail !== targetPortalEmail)
+      ) {
         void signOutFirebase();
       }
       showToast(b('পোর্টালে সফলভাবে প্রবেশ করেছেন।', 'Signed in to portal.', lang));
@@ -4842,7 +5259,20 @@ export default function App() {
     setLoginModalOpen(false);
     setAuthError(null);
     setAuthNotice(null);
-    showToast(b('সফলভাবে লগআউট সম্পন্ন হয়েছে।', 'Signed out successfully.', lang));
+    const preservedPendingCount = filterQueueByScope(
+      offlineSyncQueueRef.current,
+      activeSchoolScopeKey,
+      authenticatedSession?.role
+    ).length;
+    showToast(
+      preservedPendingCount > 0
+        ? b(
+            `লগআউট সম্পন্ন। ${preservedPendingCount}টি অসিঙ্কড অফলাইন পরিবর্তন এই ডিভাইসে নিরাপদে সংরক্ষিত আছে।`,
+            `Signed out. ${preservedPendingCount} unsynced offline change(s) are safely preserved on this device.`,
+            lang
+          )
+        : b('সফলভাবে লগআউট সম্পন্ন হয়েছে।', 'Signed out successfully.', lang)
+    );
   };
 
   const persistOnboardingState = useCallback(
@@ -5699,12 +6129,27 @@ export default function App() {
     setSearchQuery('');
   };
 
-  const pendingTeacherCount = useMemo(
-    () =>
+  const pendingTeacherCount = useMemo(() => {
+    if (role === 'school_admin') {
+      const sid = schoolAdminOwnSchool?.id;
+      if (!sid) return 0;
+      const pendingInSchool = teachers.filter(
+        (t) => t.schoolId === sid && (t.status === 'pending' || t.status === 'under_review')
+      ).length;
+      const pendingReqs = teacherRequests.filter(
+        (r) => r.schoolId === sid && (r.status === 'pending' || r.status === 'under_review')
+      ).length;
+      const pendingJoins = teacherSchoolAssignments.filter(
+        (a) => a.schoolId === sid && a.approvalStatus === 'pending'
+      ).length;
+      return pendingInSchool + pendingReqs + pendingJoins;
+    }
+    return (
       teachers.filter((t) => t.status === 'pending' || t.status === 'under_review').length +
-      teacherRequests.filter((r) => r.status === 'pending' || r.status === 'under_review').length,
-    [teachers, teacherRequests]
-  );
+      teacherRequests.filter((r) => r.status === 'pending' || r.status === 'under_review').length +
+      teacherSchoolAssignments.filter((a) => a.approvalStatus === 'pending').length
+    );
+  }, [role, schoolAdminOwnSchool?.id, teachers, teacherRequests, teacherSchoolAssignments]);
 
   // Central Admin Handlers
   const handleRegisterSchool = async (
@@ -13338,8 +13783,189 @@ export default function App() {
     }
   };
 
+  const handlePreloadOfflineSnapshot = async () => {
+    const snap = latestDomainStateRef.current;
+    if (!snap) return;
+    const meta = await idbSaveSchoolSnapshot(
+      activeSchoolScopeKey,
+      snap,
+      authenticatedSession?.schoolId
+    );
+    setOfflineSyncMeta((prev) => ({
+      ...prev,
+      lastPreloadByScope: { ...prev.lastPreloadByScope, [activeSchoolScopeKey]: meta },
+    }));
+    recordSyncHistory({
+      schoolScopeKey: activeSchoolScopeKey,
+      collection: 'offline_snapshot',
+      action: 'preload',
+      outcome: 'preloaded',
+      detail: `${meta.recordCounts.students} students, ${meta.recordCounts.teachers} teachers`,
+    });
+    showToast(
+      b(
+        'অফলাইন কাজের জন্য বিদ্যালয়ের তথ্য সফলভাবে ডিভাইসে সংরক্ষিত হয়েছে।',
+        'School data saved locally for offline use.',
+        lang
+      )
+    );
+  };
+
+  const handleExportLocalBackup = () => {
+    const snap = latestDomainStateRef.current;
+    if (!snap) return;
+    const envelope = buildOfflineBackupEnvelope({
+      schoolScopeKey: activeSchoolScopeKey,
+      schoolId: authenticatedSession?.schoolId,
+      state: snap,
+      pendingQueue: scopedOfflineQueue,
+      lastSuccessfulSyncAt: offlineSyncMeta.lastSuccessfulSyncAt,
+    });
+    const blob = new Blob([JSON.stringify(envelope, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const safeScope = activeSchoolScopeKey.replace(/[^a-zA-Z0-9_-]/g, '_');
+    a.href = url;
+    a.download = `psms-local-backup-${safeScope}-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast(
+      b('লোকাল JSON ব্যাকআপ ডাউনলোড হয়েছে।', 'Local JSON backup downloaded.', lang)
+    );
+  };
+
+  const handleImportLocalBackup = (file: File) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result || '{}')) as unknown;
+        const result = validateOfflineBackupEnvelope(
+          parsed,
+          activeSchoolScopeKey,
+          authenticatedSession?.role === 'central_admin'
+        );
+        if (!result.ok) {
+          showToast(
+            `${b('ব্যাকআপ রিস্টোর ব্যর্থ', 'Backup restore blocked', lang)}: ${result.error}`
+          );
+          return;
+        }
+        savePersistedDomainState(result.envelope.state);
+        latestDomainStateRef.current = result.envelope.state;
+        void idbSaveSchoolSnapshot(
+          activeSchoolScopeKey,
+          result.envelope.state,
+          result.envelope.schoolId
+        );
+        const existingKeys = new Set(
+          offlineSyncQueueRef.current.map((q) => q.operationId || q.id)
+        );
+        const restoredOps = result.envelope.pendingQueue.filter(
+          (q) => !existingKeys.has(q.operationId || q.id)
+        );
+        if (restoredOps.length > 0) {
+          offlineSyncQueueRef.current = [...offlineSyncQueueRef.current, ...restoredOps];
+          persistQueueSnapshot();
+        }
+        showToast(
+          b(
+            'লোকাল ব্যাকআপ যাচাই ও সংরক্ষণ সম্পন্ন হয়েছে — নতুন ডেটা দেখতে পেজ রিলোড করুন।',
+            'Local backup verified and restored — reload the page to view restored records.',
+            lang
+          )
+        );
+      } catch {
+        showToast(
+          b('অবৈধ ব্যাকআপ JSON ফাইল।', 'Invalid backup JSON file.', lang)
+        );
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  const handleResolveConflictKeepLocal = async (queueId: string) => {
+    const idx = offlineSyncQueueRef.current.findIndex((q) => q.id === queueId);
+    if (idx < 0) return;
+    const item = offlineSyncQueueRef.current[idx];
+    const freshOpId = generateOperationId();
+    offlineSyncQueueRef.current[idx] = {
+      ...item,
+      operationId: freshOpId,
+      status: 'pending',
+      forceOverwrite: true,
+      nextRetryAtMs: undefined,
+      lastError: undefined,
+      conflictServerItem: undefined,
+    };
+    persistQueueSnapshot();
+    recordSyncHistory({
+      operationId: freshOpId,
+      schoolScopeKey: item.schoolScopeKey || activeSchoolScopeKey,
+      collection: item.collection,
+      action: item.action,
+      outcome: 'resolved_local',
+      detail: 'User selected Keep Local',
+    });
+    await flushOfflineSyncQueue(true);
+  };
+
+  const handleResolveConflictAcceptCloud = (queueId: string) => {
+    const target = offlineSyncQueueRef.current.find((q) => q.id === queueId);
+    if (!target) return;
+    offlineSyncQueueRef.current = offlineSyncQueueRef.current.filter((q) => q.id !== queueId);
+    persistQueueSnapshot();
+    recordSyncHistory({
+      operationId: target.operationId,
+      schoolScopeKey: target.schoolScopeKey || activeSchoolScopeKey,
+      collection: target.collection,
+      action: target.action,
+      outcome: 'resolved_cloud',
+      detail: 'User accepted cloud version',
+    });
+    showToast(
+      b(
+        'ক্লাউড সংস্করণ গ্রহণ করা হয়েছে এবং লোকাল দ্বন্দ্ব বাতিল করা হয়েছে।',
+        'Cloud version accepted and local conflict cleared.',
+        lang
+      )
+    );
+  };
+
+  const handleRetryFailedQueueItem = async (queueId: string) => {
+    const idx = offlineSyncQueueRef.current.findIndex((q) => q.id === queueId);
+    if (idx < 0) return;
+    offlineSyncQueueRef.current[idx] = {
+      ...offlineSyncQueueRef.current[idx],
+      status: 'pending',
+      nextRetryAtMs: undefined,
+      lastError: undefined,
+    };
+    persistQueueSnapshot();
+    await flushOfflineSyncQueue(true);
+  };
+
   const settingsCenterElement = (
     <SettingsCenterView
+      offlineSyncPanel={
+        <OfflineSyncCenterPanel
+          lang={lang}
+          isOffline={isOffline}
+          isSyncing={isFlushingQueue && !isOffline}
+          schoolScopeKey={activeSchoolScopeKey}
+          schoolId={authenticatedSession?.schoolId}
+          scopedQueue={scopedOfflineQueue}
+          syncHistory={syncHistory}
+          lastSuccessfulSyncAt={offlineSyncMeta.lastSuccessfulSyncAt}
+          snapshotMeta={offlineSyncMeta.lastPreloadByScope[activeSchoolScopeKey]}
+          onManualSync={() => flushOfflineSyncQueue(true)}
+          onPreloadOfflineSnapshot={handlePreloadOfflineSnapshot}
+          onExportLocalBackup={handleExportLocalBackup}
+          onImportLocalBackup={handleImportLocalBackup}
+          onResolveConflictKeepLocal={handleResolveConflictKeepLocal}
+          onResolveConflictAcceptCloud={handleResolveConflictAcceptCloud}
+          onRetryFailedItem={handleRetryFailedQueueItem}
+        />
+      }
       role={role}
       lang={lang}
       theme={theme}
@@ -14390,14 +15016,24 @@ export default function App() {
               onSelectTab={setActiveTab}
               lang={lang}
               teacher={activeTeacherRecord}
-              allTeachers={teachers}
-              onSwitchTeacher={(id) => {
-                setActiveTeacherPortalId(id);
-                const firstApproved = teacherSchoolAssignments.find(
-                  (a) => a.teacherId === id && a.approvalStatus === 'approved' && a.employmentStatus === 'Active'
-                );
-                if (firstApproved) setActiveTeacherSchoolId(firstApproved.schoolId);
-              }}
+              allTeachers={
+                authenticatedSession?.role === 'teacher'
+                  ? activeTeacherRecord
+                    ? [activeTeacherRecord]
+                    : []
+                  : teachers
+              }
+              onSwitchTeacher={
+                authenticatedSession?.role === 'teacher'
+                  ? undefined
+                  : (id) => {
+                      setActiveTeacherPortalId(id);
+                      const firstApproved = teacherSchoolAssignments.find(
+                        (a) => a.teacherId === id && a.approvalStatus === 'approved' && a.employmentStatus === 'Active'
+                      );
+                      if (firstApproved) setActiveTeacherSchoolId(firstApproved.schoolId);
+                    }
+              }
               notifications={notifications}
               routineSlots={teacherRoutineSlots}
               students={teacherScopedStudents}

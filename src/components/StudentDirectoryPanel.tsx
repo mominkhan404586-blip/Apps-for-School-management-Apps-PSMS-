@@ -859,7 +859,7 @@ export const StudentDirectoryPanel: React.FC<StudentDirectoryPanelProps> = ({
                             </div>
                           </td>
                           <td className="py-3 px-3 tabular-nums font-semibold text-blue-700 dark:text-blue-400 whitespace-nowrap">
-                            {st.examResultLabel ?? st.gpa ?? '4.80 (A)'}
+                            {st.examResultLabel ?? st.gpa ?? b('প্রকাশিত হয়নি', 'Not published', lang)}
                           </td>
                           <td className="py-3 px-3 tabular-nums font-semibold">
                             <span className={st.attendancePct < 75 ? 'text-red-600 dark:text-red-400' : 'text-emerald-700 dark:text-emerald-400'}>
