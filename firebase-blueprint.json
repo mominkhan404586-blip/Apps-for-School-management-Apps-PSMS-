@@ -603,6 +603,9 @@
         "fullMarks": { "type": "integer" },
         "passed": { "type": "boolean" },
         "status": { "type": "string", "maxLength": 32 },
+        "version": { "type": "integer" },
+        "schemaVersion": { "type": "integer" },
+        "processedOperationIds": { "type": "array" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -651,6 +654,9 @@
         "method": { "type": "string", "maxLength": 32 },
         "receiptNo": { "type": "string", "maxLength": 64 },
         "transactionRef": { "type": "string", "maxLength": 80 },
+        "version": { "type": "integer" },
+        "schemaVersion": { "type": "integer" },
+        "processedOperationIds": { "type": "array" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

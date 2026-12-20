@@ -46,6 +46,13 @@ jobs:
             node -e "JSON.parse(require('fs').readFileSync('database.rules.json', 'utf8'))"
           fi
 
+      - name: Ensure Bangladesh Location Dataset
+        run: |
+          if [ ! -f "public/data/bd-locations/divisions.json" ] || [ ! -f "public/data/bd-locations/villages.json" ]; then
+            echo "Generating missing public/data/bd-locations dataset..."
+            npx --yes tsx scripts/bd-location-pipeline.ts
+          fi
+
       - name: TypeScript Lint & Unit Tests
         run: |
           npm run lint

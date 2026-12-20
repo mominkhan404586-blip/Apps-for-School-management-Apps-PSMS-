@@ -474,15 +474,24 @@ export const CentralRealtimeDataPanel: React.FC<CentralRealtimeDataPanelProps> =
           contentType: result.contentType,
           sizeBytes: result.sizeBytes,
         });
+        const isCloudSaved = result.cloudCommitted !== false && result.storedIn === 'firestore_and_local';
         setStatusFeedback({
-          type: 'success',
-          text: b(
-            `ফ্রি Firestore মিডিয়া ভল্টে সংরক্ষিত হয়েছে: ${result.path}`,
-            `Saved to Free Firestore Media Vault: ${result.path}`,
-            lang
-          ),
+          type: isCloudSaved ? 'success' : 'error',
+          text: isCloudSaved
+            ? b(
+                `ফ্রি Firestore মিডিয়া ভল্টে সংরক্ষিত হয়েছে: ${result.path}`,
+                `Saved to Free Firestore Media Vault: ${result.path}`,
+                lang
+              )
+            : b(
+                result.errorBn ?? 'সতর্কতা: ফাইলটি কেবল ডিভাইস ক্যাশে রয়েছে, ক্লাউডে সংরক্ষিত হয়নি।',
+                result.errorEn ?? 'Warning: Saved locally only — NOT committed to cloud.',
+                lang
+              ),
         });
-        onRefreshAudit?.('Firestore Media Vault Upload', result.path, 'Local File', 'Spark Media Asset');
+        if (isCloudSaved) {
+          onRefreshAudit?.('Firestore Media Vault Upload', result.path, 'Local File', 'Spark Media Asset');
+        }
       } else {
         setStatusFeedback({
           type: 'error',
@@ -680,8 +689,8 @@ export const CentralRealtimeDataPanel: React.FC<CentralRealtimeDataPanelProps> =
           </div>
           <div className="text-[11px] text-slate-500">
             {appCheckStatus.configured
-              ? b('reCAPTCHA v3 / Debug Token সক্রিয়', 'App Check protection enabled', lang)
-              : b('ঐচ্ছিক: ফ্রি reCAPTCHA v3 কী যোগ করুন', 'Optional: add free reCAPTCHA v3 site key', lang)}
+              ? b('reCAPTCHA Enterprise / Debug Token সক্রিয়', 'App Check protection enabled', lang)
+              : b('ঐচ্ছিক: reCAPTCHA Enterprise (Fraud Defense) কী যোগ করুন', 'Optional: add reCAPTCHA Enterprise (Fraud Defense) site key', lang)}
           </div>
         </div>
 

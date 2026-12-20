@@ -2445,20 +2445,21 @@ export function buildFirestoreMediaAssetPayload(input: {
 
 export interface AppCheckConfigEvaluation {
   configured: boolean;
-  mode: 'recaptcha_v3' | 'debug_token' | 'unconfigured';
+  mode: 'recaptcha_enterprise' | 'recaptcha_v3' | 'debug_token' | 'unconfigured';
   siteKeyMasked: string;
 }
 
 export function evaluateAppCheckConfig(
   recaptchaSiteKey?: string | null,
-  debugToken?: string | null
+  debugToken?: string | null,
+  providerMode: 'enterprise' | 'v3' = 'v3'
 ): AppCheckConfigEvaluation {
   const cleanKey = (recaptchaSiteKey ?? '').trim();
   const cleanDebug = (debugToken ?? '').trim();
   if (cleanKey.length >= 10) {
     return {
       configured: true,
-      mode: 'recaptcha_v3',
+      mode: providerMode === 'enterprise' ? 'recaptcha_enterprise' : 'recaptcha_v3',
       siteKeyMasked: `${cleanKey.slice(0, 6)}...${cleanKey.slice(-4)}`,
     };
   }

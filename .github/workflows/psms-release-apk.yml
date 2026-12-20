@@ -40,6 +40,13 @@ jobs:
       - name: TypeScript Lint
         run: npm run lint
 
+      - name: Ensure Bangladesh Location Dataset
+        run: |
+          if [ ! -f "public/data/bd-locations/divisions.json" ] || [ ! -f "public/data/bd-locations/villages.json" ]; then
+            echo "Generating missing public/data/bd-locations dataset..."
+            npx --yes tsx scripts/bd-location-pipeline.ts
+          fi
+
       - name: Run Unit Tests
         run: npx --yes tsx --test src/utils/*.test.ts
 
@@ -100,6 +107,13 @@ jobs:
           if [ ! -f "android/app/build.gradle" ]; then
             echo "::error::Missing android/app/build.gradle"
             exit 1
+          fi
+
+      - name: Ensure Bangladesh Location Dataset
+        run: |
+          if [ ! -f "public/data/bd-locations/divisions.json" ] || [ ! -f "public/data/bd-locations/villages.json" ]; then
+            echo "Generating missing public/data/bd-locations dataset..."
+            npx --yes tsx scripts/bd-location-pipeline.ts
           fi
 
       - name: Sync Web Bundle to Capacitor Android Project

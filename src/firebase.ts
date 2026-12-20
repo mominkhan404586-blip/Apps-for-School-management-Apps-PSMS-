@@ -1,6 +1,7 @@
 import { getApp, getApps, initializeApp } from 'firebase/app';
 import {
   initializeAppCheck,
+  ReCaptchaEnterpriseProvider,
   ReCaptchaV3Provider,
   type AppCheck,
 } from 'firebase/app-check';
@@ -46,12 +47,17 @@ import {
   getDocFromServer,
   getDocs,
   getFirestore,
+  initializeFirestore,
   limit,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  persistentSingleTabManager,
   query,
   serverTimestamp,
   setDoc,
   updateDoc,
   where,
+  type Firestore,
 } from 'firebase/firestore';
 import {
   get as rtdbGet,
@@ -93,6 +99,11 @@ import {
   type RealtimeUserChangeLog,
   type RealtimeValidationResult,
 } from './utils/realtimeDatabaseSync';
+import {
+  recordDiagnosticEvent,
+  recordFirestoreLatency,
+  updateFirebaseRuntimeMetadata,
+} from './utils/firebaseEnterpriseEngine';
 import type { Role } from './types';
 
 export enum OperationType {
@@ -134,10 +145,75 @@ const configuredRtdbUrl =
     ? (firebaseConfig as { databaseURL?: string }).databaseURL!.trim()
     : RTDB_DATABASE_URL;
 
-export const db =
-  configuredDbId && configuredDbId !== '(default)'
-    ? getFirestore(app, configuredDbId)
-    : getFirestore(app);
+let firestorePersistenceMode:
+  | 'persistent_multi_tab'
+  | 'persistent_single_tab'
+  | 'memory_fallback' = 'memory_fallback';
+
+function createPersistentFirestoreInstance(): Firestore {
+  const dbIdArg = configuredDbId && configuredDbId !== '(default)' ? configuredDbId : undefined;
+  if (typeof window !== 'undefined' && typeof indexedDB !== 'undefined') {
+    try {
+      const inst = dbIdArg
+        ? initializeFirestore(
+            app,
+            {
+              localCache: persistentLocalCache({
+                tabManager: persistentMultipleTabManager(),
+              }),
+            },
+            dbIdArg
+          )
+        : initializeFirestore(app, {
+            localCache: persistentLocalCache({
+              tabManager: persistentMultipleTabManager(),
+            }),
+          });
+      firestorePersistenceMode = 'persistent_multi_tab';
+      return inst;
+    } catch {
+      try {
+        const inst = dbIdArg
+          ? initializeFirestore(
+              app,
+              {
+                localCache: persistentLocalCache({
+                  tabManager: persistentSingleTabManager({ forceOwnership: false }),
+                }),
+              },
+              dbIdArg
+            )
+          : initializeFirestore(app, {
+              localCache: persistentLocalCache({
+                tabManager: persistentSingleTabManager({ forceOwnership: false }),
+              }),
+            });
+        firestorePersistenceMode = 'persistent_single_tab';
+        return inst;
+      } catch {
+        // Already initialized (e.g. HMR) or IndexedDB restricted — fall back cleanly
+      }
+    }
+  }
+  firestorePersistenceMode = 'memory_fallback';
+  return dbIdArg ? getFirestore(app, dbIdArg) : getFirestore(app);
+}
+
+export const db: Firestore = createPersistentFirestoreInstance();
+
+export function getFirestorePersistenceStatus():
+  | 'persistent_multi_tab'
+  | 'persistent_single_tab'
+  | 'memory_fallback' {
+  return firestorePersistenceMode;
+}
+
+if (typeof window !== 'undefined') {
+  updateFirebaseRuntimeMetadata({
+    firestorePersistenceMode,
+    billingPlan: 'spark_free',
+  });
+}
 
 export const rtdb = getDatabase(app, configuredRtdbUrl);
 
@@ -166,6 +242,10 @@ const configuredRecaptchaSiteKey =
     ? (firebaseConfig as { recaptchaSiteKey?: string }).recaptchaSiteKey!.trim()
     : '');
 const configuredDebugToken = envRecord?.VITE_FIREBASE_APP_CHECK_DEBUG_TOKEN?.trim() || '';
+const configuredAppCheckProvider: 'enterprise' | 'v3' =
+  envRecord?.VITE_FIREBASE_APP_CHECK_PROVIDER?.trim().toLowerCase() === 'v3'
+    ? 'v3'
+    : 'enterprise';
 
 let appCheckInstance: AppCheck | null = null;
 if (typeof window !== 'undefined') {
@@ -175,8 +255,12 @@ if (typeof window !== 'undefined') {
   }
   if (configuredRecaptchaSiteKey.length >= 10) {
     try {
+      const provider =
+        configuredAppCheckProvider === 'v3'
+          ? new ReCaptchaV3Provider(configuredRecaptchaSiteKey)
+          : new ReCaptchaEnterpriseProvider(configuredRecaptchaSiteKey);
       appCheckInstance = initializeAppCheck(app, {
-        provider: new ReCaptchaV3Provider(configuredRecaptchaSiteKey),
+        provider,
         isTokenAutoRefreshEnabled: true,
       });
     } catch {
@@ -186,10 +270,18 @@ if (typeof window !== 'undefined') {
 }
 
 export function getFirebaseAppCheckStatus(): AppCheckConfigEvaluation & { initialized: boolean } {
-  const evalResult = evaluateAppCheckConfig(configuredRecaptchaSiteKey, configuredDebugToken);
+  const evalResult = evaluateAppCheckConfig(
+    configuredRecaptchaSiteKey,
+    configuredDebugToken,
+    configuredAppCheckProvider
+  );
+  const initialized = Boolean(appCheckInstance);
+  if (typeof window !== 'undefined') {
+    updateFirebaseRuntimeMetadata({ appCheckInitialized: initialized });
+  }
   return {
     ...evalResult,
-    initialized: Boolean(appCheckInstance),
+    initialized,
   };
 }
 
@@ -239,19 +331,93 @@ export function handleFirestoreError(
     operationType,
     path,
   };
+  const message = errInfo.error;
+  const category =
+    operationType === OperationType.GET || operationType === OperationType.LIST
+      ? 'firestore_read'
+      : 'firestore_write';
+  recordDiagnosticEvent({
+    category,
+    severity: 'error',
+    code: message.toLowerCase().includes('permission')
+      ? 'PERMISSION_DENIED'
+      : message.toLowerCase().includes('offline')
+        ? 'CLIENT_OFFLINE'
+        : 'FIRESTORE_ERROR',
+    message,
+    path: path ?? undefined,
+  });
   console.error('Firestore Error: ', JSON.stringify(errInfo));
   throw new Error(JSON.stringify(errInfo));
 }
 
-async function testConnection(): Promise<void> {
-  if (typeof window === 'undefined') return;
+export interface FirestoreProbeResult {
+  ok: boolean;
+  latencyMs: number;
+  status: 'connected' | 'degraded' | 'offline';
+  errorMessage?: string;
+  checkedAtIso: string;
+}
+
+export async function runLiveFirestoreHealthProbe(): Promise<FirestoreProbeResult> {
+  const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const checkedAtIso = new Date().toISOString();
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
+    const latencyMs = Math.max(
+      1,
+      Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt)
+    );
+    const status = latencyMs > 3500 ? 'degraded' : 'connected';
+    recordFirestoreLatency(latencyMs, 'read');
+    updateFirebaseRuntimeMetadata({
+      firebaseConnectionStatus: 'connected',
+      firestoreConnectionStatus: status,
+      firestorePersistenceMode,
+      appCheckInitialized: Boolean(appCheckInstance),
+      lastProbeAt: checkedAtIso,
+    });
+    return { ok: true, latencyMs, status, checkedAtIso };
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
+    const latencyMs = Math.max(
+      1,
+      Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt)
+    );
+    const rawMsg = error instanceof Error ? error.message : String(error);
+    const lower = rawMsg.toLowerCase();
+    // Permission denied on test/connection still proves server reachability; network/offline does not
+    if (lower.includes('permission') && !lower.includes('offline')) {
+      recordFirestoreLatency(latencyMs, 'read');
+      updateFirebaseRuntimeMetadata({
+        firebaseConnectionStatus: 'connected',
+        firestoreConnectionStatus: 'connected',
+        lastProbeAt: checkedAtIso,
+      });
+      return { ok: true, latencyMs, status: 'connected', checkedAtIso };
+    }
+    recordDiagnosticEvent({
+      category: 'connection',
+      severity: 'error',
+      code: lower.includes('offline') ? 'CLIENT_OFFLINE' : 'FIRESTORE_PROBE_FAILED',
+      message: rawMsg,
+      path: 'test/connection',
+      latencyMs,
+    });
+    updateFirebaseRuntimeMetadata({
+      firebaseConnectionStatus: typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'degraded',
+      firestoreConnectionStatus: 'offline',
+      lastProbeAt: checkedAtIso,
+    });
+    if (lower.includes('the client is offline')) {
       console.error('Please check your Firebase configuration.');
     }
+    return { ok: false, latencyMs, status: 'offline', errorMessage: rawMsg, checkedAtIso };
   }
+}
+
+async function testConnection(): Promise<void> {
+  if (typeof window === 'undefined') return;
+  await runLiveFirestoreHealthProbe();
 }
 
 void testConnection();

@@ -131,6 +131,7 @@ export interface SettingsCenterViewProps {
   activeSchoolAdminCount?: number;
   activeSuperAdminCount?: number;
   offlineSyncPanel?: React.ReactNode;
+  superAdminCloudMonitorPanel?: React.ReactNode;
 }
 
 const FEATURE_GROUP_LABELS: Record<
@@ -202,6 +203,7 @@ export const SettingsCenterView: React.FC<SettingsCenterViewProps> = ({
   activeSchoolAdminCount = 1,
   activeSuperAdminCount = 1,
   offlineSyncPanel,
+  superAdminCloudMonitorPanel,
 }) => {
   const visibleCategories = useMemo(() => getVisibleSettingsSectionsForRole(role), [role]);
   const [activeCategory, setActiveCategory] = useState<SettingsCategoryId>('account_profile');
@@ -270,6 +272,7 @@ export const SettingsCenterView: React.FC<SettingsCenterViewProps> = ({
   const [cloudBackupMessage, setCloudBackupMessage] = useState<string | null>(null);
   const [cloudBackupError, setCloudBackupError] = useState<string | null>(null);
   const [storageDocBusy, setStorageDocBusy] = useState(false);
+  const [storageUploadPct, setStorageUploadPct] = useState(0);
   const [storageDocUrl, setStorageDocUrl] = useState<string | null>(null);
 
   const handleSaveCloudBackup = async () => {
@@ -1606,6 +1609,7 @@ export const SettingsCenterView: React.FC<SettingsCenterViewProps> = ({
       case 'data_backup':
         return (
           <div className="space-y-4">
+            {role === 'central_admin' && superAdminCloudMonitorPanel}
             {offlineSyncPanel}
             {/* Cloud Backup & Account Restore Card */}
             <div
@@ -1691,7 +1695,11 @@ export const SettingsCenterView: React.FC<SettingsCenterViewProps> = ({
                   <FileUp className="w-4 h-4" />
                   <span>
                     {storageDocBusy
-                      ? b('সংরক্ষণ হচ্ছে...', 'Saving...', lang)
+                      ? b(
+                          `সংরক্ষণ হচ্ছে... ${storageUploadPct}%`,
+                          `Saving... ${storageUploadPct}%`,
+                          lang
+                        )
                       : b('ডকুমেন্ট আপলোড করুন', 'Upload Document', lang)}
                   </span>
                   <input
@@ -1704,22 +1712,36 @@ export const SettingsCenterView: React.FC<SettingsCenterViewProps> = ({
                       if (!f) return;
                       setCloudBackupError(null);
                       setCloudBackupMessage(null);
+                      setStorageUploadPct(10);
                       setStorageDocBusy(true);
                       void uploadFileToStorage({
                         file: f,
                         category: 'documents',
                         scopeId: activeSchool?.id || auth.currentUser?.uid || actorId,
+                        onProgress: (pct) => setStorageUploadPct(pct),
                       })
                         .then((res) => {
                           if (res.ok && res.url) {
+                            const isCloudSaved =
+                              res.cloudCommitted !== false && res.storedIn === 'firestore_and_local';
                             setStorageDocUrl(res.url);
-                            setCloudBackupMessage(
-                              b(
-                                'ডকুমেন্ট নিরাপদে সংরক্ষিত হয়েছে।',
-                                'Document saved securely.',
-                                lang
-                              )
-                            );
+                            if (isCloudSaved) {
+                              setCloudBackupMessage(
+                                b(
+                                  'ডকুমেন্ট সফলভাবে ক্লাউড ভল্টে সংরক্ষিত হয়েছে।',
+                                  'Document committed securely to Cloud Vault.',
+                                  lang
+                                )
+                              );
+                            } else {
+                              setCloudBackupError(
+                                b(
+                                  res.errorBn ?? 'সতর্কতা: ফাইলটি কেবল ডিভাইস ক্যাশে রয়েছে, ক্লাউডে সংরক্ষিত হয়নি।',
+                                  res.errorEn ?? 'Warning: Saved locally on device only — NOT committed to cloud.',
+                                  lang
+                                )
+                              );
+                            }
                           } else {
                             setCloudBackupError(
                               b(
@@ -1730,7 +1752,10 @@ export const SettingsCenterView: React.FC<SettingsCenterViewProps> = ({
                             );
                           }
                         })
-                        .finally(() => setStorageDocBusy(false));
+                        .finally(() => {
+                          setStorageDocBusy(false);
+                          setStorageUploadPct(0);
+                        });
                     }}
                   />
                 </label>

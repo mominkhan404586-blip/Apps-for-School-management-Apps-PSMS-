@@ -1,7 +1,8 @@
 {
   "firestore": {
     "database": "ai-studio-schoolmanagement-5d63cd27-f6ca-432e-badb-c7d2f2e7d66d",
-    "rules": "firestore.rules"
+    "rules": "firestore.rules",
+    "indexes": "firestore.indexes.json"
   },
   "database": {
     "rules": "database.rules.json"

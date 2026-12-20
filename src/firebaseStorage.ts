@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDocs,
+  limit,
   query,
   serverTimestamp,
   setDoc,
@@ -18,9 +19,18 @@ import {
   validateStorageUploadCandidate,
   type StorageAssetCategory,
 } from './utils/firebaseDataSync';
+import {
+  computeUploadBackoffMs,
+  recordDiagnosticEvent,
+  recordFirestoreLatency,
+  resolveStrictUploadTruth,
+  shouldRetryUpload,
+} from './utils/firebaseEnterpriseEngine';
 
 export interface StorageUploadResult {
   ok: boolean;
+  cloudCommitted?: boolean;
+  retryAttempts?: number;
   url?: string;
   path?: string;
   assetId?: string;
@@ -221,14 +231,26 @@ async function persistSparkMediaAsset(params: {
   mimeType: 'image/jpeg' | 'image/png' | 'image/webp' | 'application/pdf';
   sizeBytes: number;
   dataUrl: string;
+  onProgress?: (pct: number) => void;
+  maxRetries?: number;
 }): Promise<StorageUploadResult> {
   if (params.sizeBytes > MAX_SPARK_INLINE_BYTES || params.dataUrl.length > MAX_SPARK_DATAURL_CHARS) {
+    recordDiagnosticEvent({
+      category: 'upload',
+      severity: 'error',
+      code: 'PAYLOAD_TOO_LARGE',
+      message: `Upload rejected: ${params.sizeBytes} bytes exceeds Spark inline limit (${MAX_SPARK_INLINE_BYTES}).`,
+      path: params.objectPath,
+    });
     return {
       ok: false,
+      cloudCommitted: false,
       errorBn: 'ফাইলের আকার সর্বোচ্চ ৪৫০ KB সীমা অতিক্রম করেছে। ছোট ফাইল নির্বাচন করুন।',
       errorEn: 'File exceeds the 450 KB limit. Choose a smaller file.',
     };
   }
+
+  params.onProgress?.(20);
 
   writeLocalMediaCacheEntry({
     assetId: params.assetId,
@@ -242,58 +264,108 @@ async function persistSparkMediaAsset(params: {
     updatedAtIso: new Date().toISOString(),
   });
 
+  params.onProgress?.(40);
+
   const user = auth.currentUser;
   if (user && user.emailVerified) {
-    try {
-      const payload = buildFirestoreMediaAssetPayload({
-        assetId: params.assetId,
-        ownerUid: user.uid,
-        category: params.category,
-        scopeId: params.scopeId,
-        schoolId: params.schoolId,
-        fileName: params.fileName,
-        mimeType: params.mimeType,
-        sizeBytes: params.sizeBytes,
-        dataUrl: params.dataUrl,
-      });
-      await setDoc(doc(db, 'media_assets', payload.assetId), {
-        ...payload,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      return {
-        ok: true,
-        url: payload.dataUrl,
-        path: `media_assets/${payload.assetId}`,
-        assetId: payload.assetId,
-        contentType: payload.mimeType,
-        sizeBytes: payload.sizeBytes,
-        storedIn: 'firestore_and_local',
-      };
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      return {
-        ok: true,
-        url: params.dataUrl,
-        path: `local:${params.objectPath}`,
-        assetId: params.assetId,
-        contentType: params.mimeType,
-        sizeBytes: params.sizeBytes,
-        storedIn: 'local_spark_cache',
-        errorBn: `ডিভাইস ক্যাশে সংরক্ষিত হয়েছে (ক্লাউড সিঙ্ক অপেক্ষমাণ: ${msg})`,
-        errorEn: `Saved locally on device (cloud sync pending: ${msg})`,
-      };
+    const maxRetries = Math.max(0, Math.min(4, params.maxRetries ?? 2));
+    const payload = buildFirestoreMediaAssetPayload({
+      assetId: params.assetId,
+      ownerUid: user.uid,
+      category: params.category,
+      scopeId: params.scopeId,
+      schoolId: params.schoolId,
+      fileName: params.fileName,
+      mimeType: params.mimeType,
+      sizeBytes: params.sizeBytes,
+      dataUrl: params.dataUrl,
+    });
+
+    let lastErrorMessage = '';
+    let attempt = 0;
+    while (attempt <= maxRetries) {
+      const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      try {
+        params.onProgress?.(Math.min(90, 55 + attempt * 15));
+        await setDoc(doc(db, 'media_assets', payload.assetId), {
+          ...payload,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        const latencyMs = Math.max(
+          1,
+          Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt)
+        );
+        recordFirestoreLatency(latencyMs, 'write');
+        params.onProgress?.(100);
+        return {
+          ok: true,
+          cloudCommitted: true,
+          retryAttempts: attempt,
+          url: payload.dataUrl,
+          path: `media_assets/${payload.assetId}`,
+          assetId: payload.assetId,
+          contentType: payload.mimeType,
+          sizeBytes: payload.sizeBytes,
+          storedIn: 'firestore_and_local',
+        };
+      } catch (error) {
+        lastErrorMessage = error instanceof Error ? error.message : String(error);
+        if (!shouldRetryUpload(attempt, maxRetries, lastErrorMessage)) {
+          break;
+        }
+        const waitMs = computeUploadBackoffMs(attempt);
+        await new Promise((resolve) => setTimeout(resolve, waitMs));
+        attempt += 1;
+      }
     }
+
+    const truth = resolveStrictUploadTruth({
+      storedIn: 'local_spark_cache',
+      cloudCommitted: false,
+      errorMessage: lastErrorMessage,
+    });
+    recordDiagnosticEvent({
+      category: 'upload',
+      severity: 'error',
+      code: lastErrorMessage.toLowerCase().includes('permission')
+        ? 'UPLOAD_PERMISSION_DENIED'
+        : 'UPLOAD_CLOUD_COMMIT_FAILED',
+      message: lastErrorMessage,
+      path: `media_assets/${params.assetId}`,
+    });
+    return {
+      ok: true,
+      cloudCommitted: false,
+      retryAttempts: attempt,
+      url: params.dataUrl,
+      path: `local:${params.objectPath}`,
+      assetId: params.assetId,
+      contentType: params.mimeType,
+      sizeBytes: params.sizeBytes,
+      storedIn: 'local_spark_cache',
+      errorBn: truth.summaryBn,
+      errorEn: truth.summaryEn,
+    };
   }
 
+  const unauthTruth = resolveStrictUploadTruth({
+    storedIn: 'local_spark_cache',
+    cloudCommitted: false,
+    errorMessage: 'Verified Firebase sign-in required for cloud vault commit',
+  });
   return {
     ok: true,
+    cloudCommitted: false,
+    retryAttempts: 0,
     url: params.dataUrl,
     path: `local:${params.objectPath}`,
     assetId: params.assetId,
     contentType: params.mimeType,
     sizeBytes: params.sizeBytes,
     storedIn: 'local_spark_cache',
+    errorBn: unauthTruth.summaryBn,
+    errorEn: unauthTruth.summaryEn,
   };
 }
 
@@ -302,11 +374,14 @@ export async function uploadFileToStorage(params: {
   category: StorageAssetCategory;
   scopeId?: string;
   schoolId?: string;
+  onProgress?: (pct: number) => void;
+  maxRetries?: number;
 }): Promise<StorageUploadResult> {
   const check = validateStorageUploadCandidate(params.file.type, params.file.size, params.category);
   if (!check.valid) {
     return {
       ok: false,
+      cloudCommitted: false,
       errorBn: check.errorBn,
       errorEn: check.errorEn,
     };
@@ -330,6 +405,8 @@ export async function uploadFileToStorage(params: {
         mimeType: 'application/pdf',
         sizeBytes: Math.max(1, meta.approxBytes),
         dataUrl: rawDataUrl,
+        onProgress: params.onProgress,
+        maxRetries: params.maxRetries,
       });
     }
 
@@ -344,11 +421,21 @@ export async function uploadFileToStorage(params: {
       mimeType: compressed.mimeType,
       sizeBytes: compressed.sizeBytes,
       dataUrl: compressed.dataUrl,
+      onProgress: params.onProgress,
+      maxRetries: params.maxRetries,
     });
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
+    recordDiagnosticEvent({
+      category: 'upload',
+      severity: 'error',
+      code: 'UPLOAD_PREPARATION_FAILED',
+      message: msg,
+      path: objectPath,
+    });
     return {
       ok: false,
+      cloudCommitted: false,
       errorBn: `মিডিয়া সংরক্ষণ ব্যর্থ হয়েছে: ${msg}`,
       errorEn: `Media save failed: ${msg}`,
     };
@@ -361,12 +448,15 @@ export async function uploadDataUrlToStorage(params: {
   scopeId?: string;
   schoolId?: string;
   fileName?: string;
+  onProgress?: (pct: number) => void;
+  maxRetries?: number;
 }): Promise<StorageUploadResult> {
   const { mimeType, approxBytes } = parseDataUrlMeta(params.dataUrl);
   const check = validateStorageUploadCandidate(mimeType, approxBytes || 1024, params.category);
   if (!check.valid) {
     return {
       ok: false,
+      cloudCommitted: false,
       errorBn: check.errorBn,
       errorEn: check.errorEn,
     };
@@ -397,6 +487,8 @@ export async function uploadDataUrlToStorage(params: {
     mimeType: compressed.mimeType,
     sizeBytes: compressed.sizeBytes,
     dataUrl: compressed.dataUrl,
+    onProgress: params.onProgress,
+    maxRetries: params.maxRetries,
   });
 }
 
@@ -436,7 +528,7 @@ export async function deleteStorageFolderPrefix(scopeId: string): Promise<number
   if (user && user.emailVerified) {
     try {
       const snap = await getDocs(
-        query(collection(db, 'media_assets'), where('ownerUid', '==', user.uid))
+        query(collection(db, 'media_assets'), where('ownerUid', '==', user.uid), limit(100))
       );
       for (const docSnap of snap.docs) {
         const data = docSnap.data() as { scopeId?: string };

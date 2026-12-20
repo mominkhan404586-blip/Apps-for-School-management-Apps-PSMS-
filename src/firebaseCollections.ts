@@ -10,6 +10,7 @@ import {
   limit,
   onSnapshot,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -19,6 +20,13 @@ import {
   type DocumentSnapshot,
   type QueryConstraint,
 } from 'firebase/firestore';
+import {
+  CURRENT_SCHEMA_VERSION,
+  chunkOperationsForBatch,
+  evaluateVersionedTransaction,
+  recordDiagnosticEvent,
+  recordFirestoreLatency,
+} from './utils/firebaseEnterpriseEngine';
 import {
   ref as rtdbRef,
   remove as rtdbRemove,
@@ -161,12 +169,16 @@ export type CloudSyncErrorCode =
   | 'PERMISSION_DENIED'
   | 'VALIDATION_ERROR'
   | 'NETWORK_ERROR'
+  | 'CONFLICT'
   | 'WRITE_FAILED';
 
 export interface CloudSyncOutcome {
   ok: boolean;
   errorCode?: CloudSyncErrorCode;
   errorMessage?: string;
+  version?: number;
+  skippedDuplicate?: boolean;
+  serverVersion?: number;
 }
 
 function isVerifiedBootAdmin(): boolean {
@@ -241,9 +253,17 @@ async function upsertFirestoreDocStrict(
   }
   const safeId = sanitizeFirestoreId(docId, 'doc');
   const docRef = doc(db, collectionName, safeId);
+  const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
   try {
     const readRes = await getDocWithCacheFallback(docRef);
     if (readRes.permissionDenied) {
+      recordDiagnosticEvent({
+        category: 'firestore_write',
+        severity: 'error',
+        code: 'PERMISSION_DENIED',
+        message: readRes.errorMessage || 'Permission denied',
+        path: `${collectionName}/${safeId}`,
+      });
       console.error(`Firestore sync error (${collectionName}/${safeId}):`, readRes.errorMessage);
       return {
         ok: false,
@@ -292,13 +312,26 @@ async function upsertFirestoreDocStrict(
         throw writeErr;
       }
     }
+    const latencyMs = Math.max(
+      1,
+      Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt)
+    );
+    recordFirestoreLatency(latencyMs, 'write');
     return { ok: true };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
+    const errCode = classifyFirestoreErrorCode(msg);
+    recordDiagnosticEvent({
+      category: 'firestore_write',
+      severity: 'error',
+      code: errCode,
+      message: msg,
+      path: `${collectionName}/${safeId}`,
+    });
     console.error(`Firestore sync error (${collectionName}/${safeId}):`, msg);
     return {
       ok: false,
-      errorCode: classifyFirestoreErrorCode(msg),
+      errorCode: errCode,
       errorMessage: msg,
     };
   }
@@ -877,10 +910,9 @@ export async function syncSchoolHierarchyToFirestore(
       }),
     ];
 
-    const CHUNK_SIZE = 400;
-    for (let i = 0; i < writes.length; i += CHUNK_SIZE) {
+    const chunks = chunkOperationsForBatch(writes, 450);
+    for (const chunk of chunks) {
       const batch = writeBatch(db);
-      const chunk = writes.slice(i, i + CHUNK_SIZE);
       for (const op of chunk) {
         if (op.mergeWrite) {
           batch.set(op.ref, op.data, { merge: true });
@@ -1064,12 +1096,7 @@ export async function syncResultToFirestore(
   entry: ExamMarkEntry,
   statusLabel = 'published'
 ): Promise<CloudSyncOutcome> {
-  const user = auth.currentUser;
-  if (!user || !user.emailVerified) {
-    return { ok: false, errorCode: 'NOT_AUTHENTICATED', errorMessage: 'Verified Firebase sign-in required.' };
-  }
-  const payload = buildFirestoreResultPayload(examId, schoolId, entry, user.uid, statusLabel);
-  return upsertFirestoreDocStrict('results', payload.resultId, payload);
+  return saveExamResultWithTransaction({ examId, schoolId, entry, statusLabel });
 }
 
 export async function syncResultSubmissionToFirestore(
@@ -1085,16 +1112,189 @@ export async function syncResultSubmissionToFirestore(
   return upsertFirestoreDocStrict('result_submissions', payload.submissionId, payload);
 }
 
-export async function syncFeeToFirestore(
-  fee: FeeRecord,
-  guardianUid?: string
-): Promise<CloudSyncOutcome> {
+export async function saveExamResultWithTransaction(params: {
+  examId: string;
+  schoolId: string;
+  entry: ExamMarkEntry;
+  statusLabel?: string;
+  expectedVersion?: number;
+  operationId?: string;
+  actorRole?: Role;
+}): Promise<CloudSyncOutcome> {
   const user = auth.currentUser;
   if (!user || !user.emailVerified) {
     return { ok: false, errorCode: 'NOT_AUTHENTICATED', errorMessage: 'Verified Firebase sign-in required.' };
   }
-  const payload = buildFirestoreFeePayload(fee, user.uid, guardianUid);
-  return upsertFirestoreDocStrict('fees', payload.feeId, payload);
+  const basePayload = buildFirestoreResultPayload(
+    params.examId,
+    params.schoolId,
+    params.entry,
+    user.uid,
+    params.statusLabel ?? 'published'
+  );
+  const resultRef = doc(db, 'results', basePayload.resultId);
+  const auditRef = doc(collection(db, 'audit_logs'));
+  const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const opId = params.operationId || `RES-${basePayload.resultId}-${Date.now().toString(36)}`;
+  try {
+    const outcome = await runTransaction(db, async (tx) => {
+      const snap = await tx.get(resultRef);
+      const existingData = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+      const decision = evaluateVersionedTransaction({
+        entityType: 'result',
+        entityId: basePayload.resultId,
+        actorUid: user.uid,
+        operationId: opId,
+        expectedVersion: params.expectedVersion,
+        existingData,
+        incomingData: basePayload,
+      });
+      if (decision.status === 'IDEMPOTENT_SKIP') {
+        return { ok: true, skippedDuplicate: true, version: decision.currentVersion } as CloudSyncOutcome;
+      }
+      if (decision.status === 'CONFLICT') {
+        recordDiagnosticEvent({
+          category: 'transaction_conflict',
+          severity: 'warning',
+          code: 'RESULT_VERSION_CONFLICT',
+          message: decision.reason,
+          path: `results/${basePayload.resultId}`,
+        });
+        return {
+          ok: false,
+          errorCode: 'CONFLICT',
+          errorMessage: decision.reason,
+          serverVersion: decision.serverVersion,
+        } as CloudSyncOutcome;
+      }
+      tx.set(resultRef, {
+        ...basePayload,
+        version: decision.nextVersion,
+        schemaVersion: CURRENT_SCHEMA_VERSION,
+        processedOperationIds: decision.nextProcessedOperationIds,
+        createdAt: existingData?.createdAt ?? serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      tx.set(auditRef, {
+        createdByUid: user.uid,
+        role: params.actorRole ?? 'school_admin',
+        what: `Result TX v${decision.nextVersion}: ${basePayload.subjectEn} (${basePayload.totalMarks}/${basePayload.fullMarks})`.slice(0, 240),
+        targetName: `${basePayload.studentId} / ${basePayload.examId}`.slice(0, 240),
+        schoolId: basePayload.schoolId.slice(0, 64),
+        createdAt: serverTimestamp(),
+      });
+      return { ok: true, version: decision.nextVersion } as CloudSyncOutcome;
+    });
+    const latencyMs = Math.max(
+      1,
+      Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt)
+    );
+    if (outcome.ok) recordFirestoreLatency(latencyMs, 'write');
+    return outcome;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    const errCode = classifyFirestoreErrorCode(msg);
+    recordDiagnosticEvent({
+      category: 'firestore_write',
+      severity: 'error',
+      code: errCode,
+      message: msg,
+      path: `results/${basePayload.resultId}`,
+    });
+    return { ok: false, errorCode: errCode, errorMessage: msg };
+  }
+}
+
+export async function saveFeeWithTransaction(params: {
+  fee: FeeRecord;
+  guardianUid?: string;
+  expectedVersion?: number;
+  operationId?: string;
+  actorRole?: Role;
+}): Promise<CloudSyncOutcome> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    return { ok: false, errorCode: 'NOT_AUTHENTICATED', errorMessage: 'Verified Firebase sign-in required.' };
+  }
+  const basePayload = buildFirestoreFeePayload(params.fee, user.uid, params.guardianUid);
+  const feeRef = doc(db, 'fees', basePayload.feeId);
+  const auditRef = doc(collection(db, 'audit_logs'));
+  const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const opId = params.operationId || `FEE-${basePayload.feeId}-${Date.now().toString(36)}`;
+  try {
+    const outcome = await runTransaction(db, async (tx) => {
+      const snap = await tx.get(feeRef);
+      const existingData = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+      const decision = evaluateVersionedTransaction({
+        entityType: 'fee',
+        entityId: basePayload.feeId,
+        actorUid: user.uid,
+        operationId: opId,
+        expectedVersion: params.expectedVersion,
+        existingData,
+        incomingData: basePayload,
+      });
+      if (decision.status === 'IDEMPOTENT_SKIP') {
+        return { ok: true, skippedDuplicate: true, version: decision.currentVersion } as CloudSyncOutcome;
+      }
+      if (decision.status === 'CONFLICT') {
+        recordDiagnosticEvent({
+          category: 'transaction_conflict',
+          severity: 'warning',
+          code: 'FEE_VERSION_CONFLICT',
+          message: decision.reason,
+          path: `fees/${basePayload.feeId}`,
+        });
+        return {
+          ok: false,
+          errorCode: 'CONFLICT',
+          errorMessage: decision.reason,
+          serverVersion: decision.serverVersion,
+        } as CloudSyncOutcome;
+      }
+      tx.set(feeRef, {
+        ...basePayload,
+        version: decision.nextVersion,
+        schemaVersion: CURRENT_SCHEMA_VERSION,
+        processedOperationIds: decision.nextProcessedOperationIds,
+        createdAt: existingData?.createdAt ?? serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      tx.set(auditRef, {
+        createdByUid: user.uid,
+        role: params.actorRole ?? 'school_admin',
+        what: `Fee TX v${decision.nextVersion}: paid=${basePayload.paidAmount}/${basePayload.totalAmount}`.slice(0, 240),
+        targetName: `${basePayload.studentId} / ${basePayload.feeId}`.slice(0, 240),
+        schoolId: basePayload.schoolId.slice(0, 64),
+        createdAt: serverTimestamp(),
+      });
+      return { ok: true, version: decision.nextVersion } as CloudSyncOutcome;
+    });
+    const latencyMs = Math.max(
+      1,
+      Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt)
+    );
+    if (outcome.ok) recordFirestoreLatency(latencyMs, 'write');
+    return outcome;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    const errCode = classifyFirestoreErrorCode(msg);
+    recordDiagnosticEvent({
+      category: 'firestore_write',
+      severity: 'error',
+      code: errCode,
+      message: msg,
+      path: `fees/${basePayload.feeId}`,
+    });
+    return { ok: false, errorCode: errCode, errorMessage: msg };
+  }
+}
+
+export async function syncFeeToFirestore(
+  fee: FeeRecord,
+  guardianUid?: string
+): Promise<CloudSyncOutcome> {
+  return saveFeeWithTransaction({ fee, guardianUid });
 }
 
 export async function syncSchoolConfigToFirestore(

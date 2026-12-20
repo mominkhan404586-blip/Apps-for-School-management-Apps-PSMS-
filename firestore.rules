@@ -17,6 +17,26 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function optStr(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function optInt(data, field, minVal, maxVal) {
+      return !(field in data) || (data[field] is int && data[field] >= minVal && data[field] <= maxVal);
+    }
+
+    function optList(data, field, maxLen) {
+      return !(field in data) || (data[field] is list && data[field].size() <= maxLen);
+    }
+
+    function optMap(data, field) {
+      return !(field in data) || data[field] is map;
+    }
+
+    function optBool(data, field) {
+      return !(field in data) || data[field] is bool;
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -730,32 +750,32 @@ service cloud.firestore {
         && data.recordKind in ['master', 'slot', 'substitute_permission']
         && isValidId(data.schoolId) && data.schoolId.size() <= 64
         && isValidId(data.ownerUid)
-        && (!('className' in data) || (data.className is string && data.className.size() <= 64))
-        && (!('section' in data) || (data.section is string && data.section.size() <= 32))
-        && (!('titleBn' in data) || (data.titleBn is string && data.titleBn.size() <= 200))
-        && (!('titleEn' in data) || (data.titleEn is string && data.titleEn.size() <= 200))
-        && (!('routineType' in data) || (data.routineType is string && data.routineType.size() <= 48))
-        && (!('academicYear' in data) || (data.academicYear is string && data.academicYear.size() <= 32))
-        && (!('version' in data) || (data.version is int && data.version >= 1 && data.version <= 1000))
-        && (!('status' in data) || (data.status is string && data.status.size() <= 48))
-        && (!('day' in data) || (data.day is string && data.day.size() <= 32))
-        && (!('period' in data) || (data.period is int && data.period >= 0 && data.period <= 30))
-        && (!('timeRange' in data) || (data.timeRange is string && data.timeRange.size() <= 64))
-        && (!('subjectBn' in data) || (data.subjectBn is string && data.subjectBn.size() <= 120))
-        && (!('subjectEn' in data) || (data.subjectEn is string && data.subjectEn.size() <= 120))
-        && (!('teacherId' in data) || (data.teacherId is string && data.teacherId.size() <= 64))
-        && (!('teacherName' in data) || (data.teacherName is string && data.teacherName.size() <= 120))
-        && (!('roomNo' in data) || (data.roomNo is string && data.roomNo.size() <= 48))
-        && (!('lessonTopic' in data) || (data.lessonTopic is string && data.lessonTopic.size() <= 400))
-        && (!('homeworkText' in data) || (data.homeworkText is string && data.homeworkText.size() <= 1000))
-        && (!('substituteTeacher' in data) || (data.substituteTeacher is string && data.substituteTeacher.size() <= 120))
-        && (!('substituteTeacherId' in data) || (data.substituteTeacherId is string && data.substituteTeacherId.size() <= 64))
-        && (!('substituteReason' in data) || (data.substituteReason is string && data.substituteReason.size() <= 240))
-        && (!('cancelReason' in data) || (data.cancelReason is string && data.cancelReason.size() <= 240))
-        && (!('cancelRemarks' in data) || (data.cancelRemarks is string && data.cancelRemarks.size() <= 300))
-        && (!('periods' in data) || (data.periods is list && data.periods.size() <= 150))
-        && (!('session' in data) || data.session is map)
-        && (!('extra' in data) || data.extra is map)
+        && optStr(data, 'className', 64)
+        && optStr(data, 'section', 32)
+        && optStr(data, 'titleBn', 200)
+        && optStr(data, 'titleEn', 200)
+        && optStr(data, 'routineType', 48)
+        && optStr(data, 'academicYear', 32)
+        && optInt(data, 'version', 1, 1000)
+        && optStr(data, 'status', 48)
+        && optStr(data, 'day', 32)
+        && optInt(data, 'period', 0, 30)
+        && optStr(data, 'timeRange', 64)
+        && optStr(data, 'subjectBn', 120)
+        && optStr(data, 'subjectEn', 120)
+        && optStr(data, 'teacherId', 64)
+        && optStr(data, 'teacherName', 120)
+        && optStr(data, 'roomNo', 48)
+        && optStr(data, 'lessonTopic', 400)
+        && optStr(data, 'homeworkText', 1000)
+        && optStr(data, 'substituteTeacher', 120)
+        && optStr(data, 'substituteTeacherId', 64)
+        && optStr(data, 'substituteReason', 240)
+        && optStr(data, 'cancelReason', 240)
+        && optStr(data, 'cancelRemarks', 300)
+        && optList(data, 'periods', 150)
+        && optMap(data, 'session')
+        && optMap(data, 'extra')
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -772,23 +792,23 @@ service cloud.firestore {
         && data.recordKind in ['daily_lesson', 'lesson_plan', 'classwork', 'homework']
         && isValidId(data.schoolId) && data.schoolId.size() <= 64
         && isValidId(data.ownerUid)
-        && (!('teacherId' in data) || (data.teacherId is string && data.teacherId.size() <= 64))
-        && (!('teacherName' in data) || (data.teacherName is string && data.teacherName.size() <= 120))
-        && (!('className' in data) || (data.className is string && data.className.size() <= 64))
-        && (!('section' in data) || (data.section is string && data.section.size() <= 32))
-        && (!('subjectBn' in data) || (data.subjectBn is string && data.subjectBn.size() <= 120))
-        && (!('subjectEn' in data) || (data.subjectEn is string && data.subjectEn.size() <= 120))
-        && (!('date' in data) || (data.date is string && data.date.size() <= 32))
-        && (!('dueDate' in data) || (data.dueDate is string && data.dueDate.size() <= 32))
-        && (!('titleBn' in data) || (data.titleBn is string && data.titleBn.size() <= 240))
-        && (!('titleEn' in data) || (data.titleEn is string && data.titleEn.size() <= 240))
-        && (!('lessonTopic' in data) || (data.lessonTopic is string && data.lessonTopic.size() <= 500))
-        && (!('homeworkTextBn' in data) || (data.homeworkTextBn is string && data.homeworkTextBn.size() <= 1500))
-        && (!('homeworkTextEn' in data) || (data.homeworkTextEn is string && data.homeworkTextEn.size() <= 1500))
-        && (!('status' in data) || (data.status is string && data.status.size() <= 48))
-        && (!('studentStates' in data) || data.studentStates is map)
-        && (!('studentStatuses' in data) || (data.studentStatuses is list && data.studentStatuses.size() <= 300))
-        && (!('extra' in data) || data.extra is map)
+        && optStr(data, 'teacherId', 64)
+        && optStr(data, 'teacherName', 120)
+        && optStr(data, 'className', 64)
+        && optStr(data, 'section', 32)
+        && optStr(data, 'subjectBn', 120)
+        && optStr(data, 'subjectEn', 120)
+        && optStr(data, 'date', 32)
+        && optStr(data, 'dueDate', 32)
+        && optStr(data, 'titleBn', 240)
+        && optStr(data, 'titleEn', 240)
+        && optStr(data, 'lessonTopic', 500)
+        && optStr(data, 'homeworkTextBn', 1500)
+        && optStr(data, 'homeworkTextEn', 1500)
+        && optStr(data, 'status', 48)
+        && optMap(data, 'studentStates')
+        && optList(data, 'studentStatuses', 300)
+        && optMap(data, 'extra')
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -802,13 +822,13 @@ service cloud.firestore {
         && isValidId(data.routineId) && data.routineId.size() <= 64
         && isValidId(data.schoolId) && data.schoolId.size() <= 64
         && isValidId(data.ownerUid)
-        && (!('titleBn' in data) || (data.titleBn is string && data.titleBn.size() <= 200))
-        && (!('titleEn' in data) || (data.titleEn is string && data.titleEn.size() <= 200))
-        && (!('className' in data) || (data.className is string && data.className.size() <= 64))
-        && (!('academicYear' in data) || (data.academicYear is string && data.academicYear.size() <= 32))
-        && (!('status' in data) || (data.status is string && data.status.size() <= 48))
-        && (!('entries' in data) || (data.entries is list && data.entries.size() <= 200))
-        && (!('extra' in data) || data.extra is map)
+        && optStr(data, 'titleBn', 200)
+        && optStr(data, 'titleEn', 200)
+        && optStr(data, 'className', 64)
+        && optStr(data, 'academicYear', 32)
+        && optStr(data, 'status', 48)
+        && optList(data, 'entries', 200)
+        && optMap(data, 'extra')
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -821,7 +841,7 @@ service cloud.firestore {
         && isValidId(data.studentId) && data.studentId.size() <= 64
         && isValidId(data.recordedByUid)
         && data.dateIso is string && data.dateIso.size() >= 8 && data.dateIso.size() <= 20
-        && (!('scanTime' in data) || (data.scanTime is string && data.scanTime.size() <= 32))
+        && optStr(data, 'scanTime', 32)
         && data.status in ['present', 'late', 'absent']
         && data.source in ['auto_camera', 'manual_teacher', 'kiosk']
         && data.guardianNotified is bool
@@ -847,18 +867,18 @@ service cloud.firestore {
         && data.status in ['scheduled', 'marks_entry', 'finalized', 'published', 'held']
         && data.centralPublished is bool
         && data.fullMarks is int && data.fullMarks >= 1 && data.fullMarks <= 1000
-        && (!('examCategory' in data) || (data.examCategory is string && data.examCategory.size() <= 48))
-        && (!('subjectBn' in data) || (data.subjectBn is string && data.subjectBn.size() <= 120))
-        && (!('subjectEn' in data) || (data.subjectEn is string && data.subjectEn.size() <= 120))
-        && (!('createdByTeacherId' in data) || (data.createdByTeacherId is string && data.createdByTeacherId.size() <= 64))
-        && (!('createdByRole' in data) || (data.createdByRole is string && data.createdByRole.size() <= 32))
-        && (!('createdByName' in data) || (data.createdByName is string && data.createdByName.size() <= 120))
-        && (!('academicYear' in data) || (data.academicYear is string && data.academicYear.size() <= 32))
-        && (!('isLocked' in data) || data.isLocked is bool)
-        && (!('finalizedBy' in data) || (data.finalizedBy is string && data.finalizedBy.size() <= 120))
-        && (!('finalizedAt' in data) || (data.finalizedAt is string && data.finalizedAt.size() <= 64))
-        && (!('publishedAt' in data) || (data.publishedAt is string && data.publishedAt.size() <= 64))
-        && (!('entries' in data) || (data.entries is list && data.entries.size() <= 500))
+        && optStr(data, 'examCategory', 48)
+        && optStr(data, 'subjectBn', 120)
+        && optStr(data, 'subjectEn', 120)
+        && optStr(data, 'createdByTeacherId', 64)
+        && optStr(data, 'createdByRole', 32)
+        && optStr(data, 'createdByName', 120)
+        && optStr(data, 'academicYear', 32)
+        && optBool(data, 'isLocked')
+        && optStr(data, 'finalizedBy', 120)
+        && optStr(data, 'finalizedAt', 64)
+        && optStr(data, 'publishedAt', 64)
+        && optList(data, 'entries', 500)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -868,27 +888,30 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'resultId', 'examId', 'schoolId', 'studentId', 'publishedByUid', 'studentName', 'className', 'roll',
           'subjectBn', 'subjectEn', 'written', 'mcq', 'oral', 'continuous', 'passMarks', 'totalMarks',
-          'fullMarks', 'passed', 'status', 'createdAt', 'updatedAt'
+          'fullMarks', 'passed', 'status', 'version', 'schemaVersion', 'processedOperationIds', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.resultId) && data.resultId.size() <= 64
         && isValidId(data.examId) && data.examId.size() <= 64
         && isValidId(data.schoolId) && data.schoolId.size() <= 64
         && isValidId(data.studentId) && data.studentId.size() <= 64
         && isValidId(data.publishedByUid)
-        && (!('studentName' in data) || (data.studentName is string && data.studentName.size() <= 120))
-        && (!('className' in data) || (data.className is string && data.className.size() <= 64))
-        && (!('roll' in data) || (data.roll is int && data.roll >= 1 && data.roll <= 99999))
-        && (!('subjectBn' in data) || (data.subjectBn is string && data.subjectBn.size() <= 120))
+        && optStr(data, 'studentName', 120)
+        && optStr(data, 'className', 64)
+        && optInt(data, 'roll', 1, 99999)
+        && optStr(data, 'subjectBn', 120)
         && data.subjectEn is string && data.subjectEn.size() >= 1 && data.subjectEn.size() <= 80
-        && (!('written' in data) || (data.written is int && data.written >= 0 && data.written <= 500))
-        && (!('mcq' in data) || (data.mcq is int && data.mcq >= 0 && data.mcq <= 500))
-        && (!('oral' in data) || (data.oral is int && data.oral >= 0 && data.oral <= 500))
-        && (!('continuous' in data) || (data.continuous is int && data.continuous >= 0 && data.continuous <= 500))
-        && (!('passMarks' in data) || (data.passMarks is int && data.passMarks >= 0 && data.passMarks <= 1000))
+        && optInt(data, 'written', 0, 500)
+        && optInt(data, 'mcq', 0, 500)
+        && optInt(data, 'oral', 0, 500)
+        && optInt(data, 'continuous', 0, 500)
+        && optInt(data, 'passMarks', 0, 1000)
         && data.totalMarks is int && data.totalMarks >= 0 && data.totalMarks <= 1000
         && data.fullMarks is int && data.fullMarks >= 1 && data.fullMarks <= 1000
         && data.passed is bool
-        && (!('status' in data) || (data.status is string && data.status.size() <= 32))
+        && optStr(data, 'status', 32)
+        && optInt(data, 'version', 1, 1000000)
+        && optInt(data, 'schemaVersion', 1, 100)
+        && (!('processedOperationIds' in data) || (data.processedOperationIds is list && data.processedOperationIds.size() <= 50 && (data.processedOperationIds.size() == 0 || data.processedOperationIds[0] is string)))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -903,14 +926,14 @@ service cloud.firestore {
         && data.recordKind in ['submission', 'grading_rule', 'result_audit']
         && isValidId(data.schoolId) && data.schoolId.size() <= 64
         && isValidId(data.ownerUid)
-        && (!('examId' in data) || (data.examId is string && data.examId.size() <= 64))
-        && (!('className' in data) || (data.className is string && data.className.size() <= 64))
-        && (!('subjectBn' in data) || (data.subjectBn is string && data.subjectBn.size() <= 120))
-        && (!('subjectEn' in data) || (data.subjectEn is string && data.subjectEn.size() <= 120))
-        && (!('teacherId' in data) || (data.teacherId is string && data.teacherId.size() <= 64))
-        && (!('teacherName' in data) || (data.teacherName is string && data.teacherName.size() <= 120))
-        && (!('status' in data) || (data.status is string && data.status.size() <= 48))
-        && (!('extra' in data) || data.extra is map)
+        && optStr(data, 'examId', 64)
+        && optStr(data, 'className', 64)
+        && optStr(data, 'subjectBn', 120)
+        && optStr(data, 'subjectEn', 120)
+        && optStr(data, 'teacherId', 64)
+        && optStr(data, 'teacherName', 120)
+        && optStr(data, 'status', 48)
+        && optMap(data, 'extra')
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -920,24 +943,27 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'feeId', 'schoolId', 'studentId', 'ownerUid', 'guardianUid', 'studentName', 'className',
           'titleBn', 'month', 'totalAmount', 'paidAmount', 'dueDate', 'paidDate', 'method',
-          'receiptNo', 'transactionRef', 'createdAt', 'updatedAt'
+          'receiptNo', 'transactionRef', 'version', 'schemaVersion', 'processedOperationIds', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.feeId) && data.feeId.size() <= 64
         && isValidId(data.schoolId) && data.schoolId.size() <= 64
         && isValidId(data.studentId) && data.studentId.size() <= 64
         && isValidId(data.ownerUid)
-        && (!('guardianUid' in data) || (data.guardianUid is string && data.guardianUid.size() <= 128))
-        && (!('studentName' in data) || (data.studentName is string && data.studentName.size() <= 120))
-        && (!('className' in data) || (data.className is string && data.className.size() <= 64))
-        && (!('titleBn' in data) || (data.titleBn is string && data.titleBn.size() <= 200))
-        && (!('month' in data) || (data.month is string && data.month.size() <= 48))
+        && optStr(data, 'guardianUid', 128)
+        && optStr(data, 'studentName', 120)
+        && optStr(data, 'className', 64)
+        && optStr(data, 'titleBn', 200)
+        && optStr(data, 'month', 48)
         && data.totalAmount is int && data.totalAmount >= 0 && data.totalAmount <= 1000000
         && data.paidAmount is int && data.paidAmount >= 0 && data.paidAmount <= 1000000
-        && (!('dueDate' in data) || (data.dueDate is string && data.dueDate.size() <= 32))
-        && (!('paidDate' in data) || (data.paidDate is string && data.paidDate.size() <= 32))
-        && (!('method' in data) || (data.method is string && data.method.size() <= 32))
-        && (!('receiptNo' in data) || (data.receiptNo is string && data.receiptNo.size() <= 64))
-        && (!('transactionRef' in data) || (data.transactionRef is string && data.transactionRef.size() <= 80))
+        && optStr(data, 'dueDate', 32)
+        && optStr(data, 'paidDate', 32)
+        && optStr(data, 'method', 32)
+        && optStr(data, 'receiptNo', 64)
+        && optStr(data, 'transactionRef', 80)
+        && optInt(data, 'version', 1, 1000000)
+        && optInt(data, 'schemaVersion', 1, 100)
+        && (!('processedOperationIds' in data) || (data.processedOperationIds is list && data.processedOperationIds.size() <= 50 && (data.processedOperationIds.size() == 0 || data.processedOperationIds[0] is string)))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -2009,6 +2035,7 @@ service cloud.firestore {
         && incoming().resultId == existing().resultId
         && incoming().schoolId == existing().schoolId
         && (incoming().publishedByUid == existing().publishedByUid || isSuperCentralAdmin() || (isEffectiveSchoolAdminOf(existing().schoolId) && isValidId(incoming().publishedByUid)))
+        && (!('version' in existing()) || !('version' in incoming()) || incoming().version >= existing().version)
         && hasImmutableCreatedAt()
         && incoming().updatedAt == request.time
         && (isSuperCentralAdmin() || isSchoolStaffOf(existing().schoolId));
@@ -2059,6 +2086,7 @@ service cloud.firestore {
         && incoming().feeId == existing().feeId
         && incoming().schoolId == existing().schoolId
         && canTransferPendingOwner(existing())
+        && (!('version' in existing()) || !('version' in incoming()) || incoming().version >= existing().version)
         && hasImmutableCreatedAt()
         && incoming().updatedAt == request.time
         && (isSuperCentralAdmin() || isEffectiveSchoolAdminOf(existing().schoolId));

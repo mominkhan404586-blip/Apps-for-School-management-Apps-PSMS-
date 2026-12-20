@@ -458,6 +458,7 @@ import {
   type SyncHistoryOutcome,
 } from './utils/offlineFirstEngine';
 import { OfflineSyncCenterPanel } from './components/OfflineSyncCenterPanel';
+import { SuperAdminCloudMonitorPanel } from './components/SuperAdminCloudMonitorPanel';
 import {
   PREVIEW_ORIENTATION_STORAGE_KEY,
   PREVIEW_VIEW_MODE_STORAGE_KEY,
@@ -13946,6 +13947,30 @@ export default function App() {
 
   const settingsCenterElement = (
     <SettingsCenterView
+      superAdminCloudMonitorPanel={
+        role === 'central_admin' ? (
+          <SuperAdminCloudMonitorPanel
+            lang={lang}
+            isOffline={isOffline}
+            pendingSyncCount={
+              scopedOfflineQueue.filter((q) => q.status === 'pending' || q.status === 'syncing').length
+            }
+            failedSyncCount={scopedOfflineQueue.filter((q) => q.status === 'failed').length}
+            lastSuccessfulSyncAt={offlineSyncMeta.lastSuccessfulSyncAt}
+            actorEmail={authenticatedSession?.email || activeCentralAdmin?.email || 'central_admin'}
+            schoolScope={activeSchoolScopeKey || 'global'}
+            snapshotData={{
+              schools,
+              teachers,
+              students,
+              fees,
+              exams,
+              notices,
+            }}
+            onRetryFailedSync={() => flushOfflineSyncQueue(true)}
+          />
+        ) : undefined
+      }
       offlineSyncPanel={
         <OfflineSyncCenterPanel
           lang={lang}
