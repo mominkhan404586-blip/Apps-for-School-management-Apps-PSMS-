@@ -26,6 +26,7 @@ import type {
   CurriculumUnit,
   DailyLessonHomeworkItem,
   DailyLessonStatus,
+  ExamMarkEntry,
   ExamRecord,
   ExamRoutineRecord,
   ExamScheduleItem,
@@ -343,6 +344,8 @@ import {
   syncTeacherAssignmentToFirestore,
   syncTeacherToFirestore,
   loadUserOnboardingFromFirestore,
+  saveExamResultWithTransaction,
+  saveFeeWithTransaction,
   saveUserOnboardingToFirestore,
   type CloudSyncOutcome,
   type FirestoreQueryScope,
@@ -439,12 +442,15 @@ import {
 import {
   appendSyncHistoryEntry,
   buildOfflineBackupEnvelope,
+  classifyQueueRetryOutcome,
   computeRetryDelayMs,
   extractRecordTimestamp,
   filterQueueByScope,
   generateOperationId,
+  idbListAutoBackups,
   idbLoadQueueMirror,
   idbReplaceQueueMirror,
+  idbSaveAutoBackup,
   idbSaveSchoolSnapshot,
   isOperationEligibleForRetry,
   loadOfflineSyncMeta,
@@ -453,6 +459,8 @@ import {
   resolveSchoolScopeKey,
   saveOfflineSyncMeta,
   validateOfflineBackupEnvelope,
+  type AutoBackupReason,
+  type OfflineAutoBackupRecord,
   type OfflineSyncMetaState,
   type SyncHistoryEntry,
   type SyncHistoryOutcome,
@@ -1385,6 +1393,63 @@ export default function App() {
   );
   const [isFlushingQueue, setIsFlushingQueue] = useState(false);
   const [queueMirrorVersion, setQueueMirrorVersion] = useState(0);
+  const [autoBackups, setAutoBackups] = useState<OfflineAutoBackupRecord[]>([]);
+  const lastAutoBackupAtRef = useRef<Record<string, number>>({});
+
+  const refreshAutoBackups = useCallback(async (scopeKey: string) => {
+    const list = await idbListAutoBackups(scopeKey);
+    setAutoBackups(list);
+  }, []);
+
+  const createAutoBackupSnapshot = useCallback(
+    async (reason: AutoBackupReason, force = false) => {
+      const snap = latestDomainStateRef.current;
+      if (!snap) return null;
+      const scopeKey = activeSchoolScopeKey;
+      const nowMs = Date.now();
+      const lastMs = lastAutoBackupAtRef.current[scopeKey] ?? 0;
+      if (!force && nowMs - lastMs < 10 * 60 * 1000) {
+        return null;
+      }
+      lastAutoBackupAtRef.current[scopeKey] = nowMs;
+      const scopedPending = offlineSyncQueueRef.current
+        .map(({ firestoreSync: _fn, ...serializable }) => serializable)
+        .filter((item) => !item.schoolScopeKey || item.schoolScopeKey === scopeKey);
+      const saved = await idbSaveAutoBackup({
+        schoolScopeKey: scopeKey,
+        schoolId: authenticatedSession?.schoolId,
+        state: snap,
+        pendingQueue: scopedPending,
+        lastSuccessfulSyncAt: offlineSyncMeta.lastSuccessfulSyncAt,
+        reason,
+      });
+      if (saved) {
+        await refreshAutoBackups(scopeKey);
+      }
+      return saved;
+    },
+    [
+      activeSchoolScopeKey,
+      authenticatedSession?.schoolId,
+      offlineSyncMeta.lastSuccessfulSyncAt,
+      refreshAutoBackups,
+    ]
+  );
+
+  useEffect(() => {
+    if (authStatus !== 'authenticated') return;
+    void refreshAutoBackups(activeSchoolScopeKey);
+    const initialTimer = window.setTimeout(() => {
+      void createAutoBackupSnapshot('periodic', false);
+    }, 8000);
+    const interval = window.setInterval(() => {
+      void createAutoBackupSnapshot('periodic', false);
+    }, 10 * 60 * 1000);
+    return () => {
+      window.clearTimeout(initialTimer);
+      window.clearInterval(interval);
+    };
+  }, [authStatus, activeSchoolScopeKey, refreshAutoBackups, createAutoBackupSnapshot]);
 
   const recordSyncHistory = useCallback(
     (entry: {
@@ -1472,6 +1537,7 @@ export default function App() {
           notices: 'notices',
           fees: 'fees',
           exams: 'exams',
+          results: 'results',
           examRoutines: 'exam_routines',
           attendanceHistory: 'attendance',
           classSections: 'classes',
@@ -1522,9 +1588,27 @@ export default function App() {
           case 'notices':
             return syncNoticeToFirestore(item as unknown as NoticeItem);
           case 'fees':
-            return syncFeeToFirestore(item as unknown as FeeRecord);
+            return saveFeeWithTransaction({
+              fee: item as unknown as FeeRecord,
+              operationId: q.operationId,
+              expectedVersion:
+                !q.forceOverwrite && typeof item.version === 'number' ? item.version : undefined,
+            });
           case 'exams':
             return syncExamToFirestore(item as unknown as ExamRecord);
+          case 'results': {
+            const examId = String(item.examId || '');
+            const entry = (item.entry ?? item) as unknown as ExamMarkEntry;
+            return saveExamResultWithTransaction({
+              examId,
+              schoolId: sid,
+              entry,
+              statusLabel: typeof item.statusLabel === 'string' ? item.statusLabel : 'published',
+              operationId: q.operationId,
+              expectedVersion:
+                !q.forceOverwrite && typeof item.version === 'number' ? item.version : undefined,
+            });
+          }
           case 'examRoutines':
             return syncExamRoutineToFirestore(item as unknown as ExamRoutineRecord);
           case 'attendanceHistory':
@@ -1793,7 +1877,11 @@ export default function App() {
 
       const [fsOutcome, srvOutcome] = await Promise.all([fsPromise, srvPromise]);
 
-      if (srvOutcome.isConflict) {
+      if (srvOutcome.isConflict || fsOutcome.errorCode === 'CONFLICT') {
+        const isFsConflict = fsOutcome.errorCode === 'CONFLICT';
+        const conflictDetail = isFsConflict
+          ? fsOutcome.errorMessage || 'Firestore version conflict detected.'
+          : srvOutcome.errorMessage;
         offlineSyncQueueRef.current.push({
           id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           operationId,
@@ -1805,13 +1893,14 @@ export default function App() {
           schoolId: options.schoolId ?? authenticatedSession?.schoolId,
           schoolScopeKey: activeSchoolScopeKey,
           mapKey: options.mapKey,
-          needsFirestoreSync: false,
+          needsFirestoreSync: isFsConflict,
           queuedAt: new Date().toISOString(),
           status: 'conflict',
           attempts: 1,
           baseUpdatedAt,
-          lastError: srvOutcome.errorMessage,
+          lastError: conflictDetail,
           conflictServerItem: srvOutcome.conflictServerItem,
+          firestoreSync: isFsConflict ? options.firestoreSync : undefined,
         });
         persistQueueSnapshot();
         recordSyncHistory({
@@ -1820,7 +1909,7 @@ export default function App() {
           collection: options.collection,
           action,
           outcome: 'conflict',
-          detail: srvOutcome.errorMessage,
+          detail: conflictDetail,
         });
         setRtdbSyncStatus('error');
         setRtdbSyncTick((v) => v + 1);
@@ -1831,7 +1920,7 @@ export default function App() {
             lang
           )
         );
-        return srvOutcome;
+        return isFsConflict ? fsOutcome : srvOutcome;
       }
 
       const decision = resolvePersistMutationOutcome({
@@ -1984,11 +2073,11 @@ export default function App() {
             continue;
           }
           const opId = q.operationId || generateOperationId();
-          const hasFsReplay = Boolean(
-            auth.currentUser?.emailVerified && q.needsFirestoreSync !== false
-          );
+          const hasVerifiedFirebaseUser = Boolean(auth.currentUser?.emailVerified);
+          const needsFs = q.needsFirestoreSync !== false;
+          const hasFsReplay = hasVerifiedFirebaseUser && needsFs;
           const fsRes = hasFsReplay
-            ? await replayFirestoreSyncForQueuedMutation(q)
+            ? await replayFirestoreSyncForQueuedMutation({ ...q, operationId: opId })
             : { ok: true as const };
           const srvRes = await executeServerMutation({
             collection: q.collection,
@@ -2003,15 +2092,25 @@ export default function App() {
             forceOverwrite: q.forceOverwrite,
           });
 
-          if (srvRes.isConflict) {
+          const retryDecision = classifyQueueRetryOutcome({
+            hasVerifiedFirebaseUser,
+            needsFirestoreSync: needsFs,
+            fsRes,
+            srvRes,
+            attempts: q.attempts ?? 0,
+            isTransientError: isTransientNetworkSyncError,
+          });
+
+          if (retryDecision.kind === 'conflict') {
             conflictCount += 1;
             remainingScoped.push({
               ...q,
               operationId: opId,
               status: 'conflict',
-              attempts: (q.attempts ?? 0) + 1,
-              lastError: srvRes.errorMessage,
-              conflictServerItem: srvRes.conflictServerItem,
+              attempts: retryDecision.nextAttempts ?? (q.attempts ?? 0) + 1,
+              needsFirestoreSync: retryDecision.needsFirestoreSync ?? needsFs,
+              lastError: retryDecision.errorText,
+              conflictServerItem: retryDecision.conflictServerItem,
             });
             recordSyncHistory({
               operationId: opId,
@@ -2019,12 +2118,34 @@ export default function App() {
               collection: q.collection,
               action: q.action,
               outcome: 'conflict',
-              detail: srvRes.errorMessage,
+              detail: retryDecision.errorText,
             });
             continue;
           }
 
-          if (fsRes.ok && (srvRes.ok || hasFsReplay)) {
+          if (retryDecision.kind === 'awaiting_auth') {
+            // Preserve item for verified Firebase Firestore commit instead of falsely marking synced!
+            remainingScoped.push({
+              ...q,
+              operationId: opId,
+              status: 'pending',
+              attempts: retryDecision.nextAttempts ?? q.attempts ?? 0,
+              nextRetryAtMs: retryDecision.nextRetryAtMs,
+              needsFirestoreSync: true,
+              lastError: retryDecision.errorText,
+            });
+            recordSyncHistory({
+              operationId: opId,
+              schoolScopeKey: q.schoolScopeKey || activeSchoolScopeKey,
+              collection: q.collection,
+              action: q.action,
+              outcome: 'queued',
+              detail: retryDecision.errorText,
+            });
+            continue;
+          }
+
+          if (retryDecision.dropFromQueue && retryDecision.kind === 'synced') {
             if (!srvRes.ok && srvRes.errorMessage) {
               console.warn(
                 `[PSMS] Offline queue synced "${q.collection}" to Firestore; mirror warning: ${srvRes.errorMessage}`
@@ -2037,49 +2158,25 @@ export default function App() {
               schoolScopeKey: q.schoolScopeKey || activeSchoolScopeKey,
               collection: q.collection,
               action: q.action,
-              outcome: srvRes.duplicate ? 'duplicate_ignored' : 'synced',
+              outcome: retryDecision.duplicate ? 'duplicate_ignored' : 'synced',
             });
             continue;
           }
 
-          const fsRetryable =
-            fsRes.ok ||
-            isTransientNetworkSyncError(fsRes.errorCode, fsRes.errorMessage) ||
-            fsRes.errorCode === 'NOT_AUTHENTICATED';
-          const srvRetryable =
-            srvRes.ok ||
-            isTransientNetworkSyncError(srvRes.errorCode, srvRes.errorMessage) ||
-            srvRes.errorCode === 'NOT_AUTHENTICATED';
-
-          const nextAttempts = (q.attempts ?? 0) + 1;
-          const errText =
-            (!fsRes.ok ? fsRes.errorMessage : undefined) ||
-            srvRes.errorMessage ||
-            'Sync rejected by server rules';
-
-          if (fsRetryable && srvRetryable) {
-            remainingScoped.push({
-              ...q,
-              operationId: opId,
-              status: 'failed',
-              attempts: nextAttempts,
-              nextRetryAtMs: Date.now() + computeRetryDelayMs(nextAttempts),
-              lastError: errText,
-              needsFirestoreSync: !fsRes.ok,
-              firestoreSync: !fsRes.ok ? q.firestoreSync : undefined,
-            });
-          } else {
-            if (!firstFatalError) firstFatalError = errText;
-            // Preserve rejected item visibly so no user data is silently lost
-            remainingScoped.push({
-              ...q,
-              operationId: opId,
-              status: 'failed',
-              attempts: Math.max(nextAttempts, 6),
-              nextRetryAtMs: Date.now() + 300_000,
-              lastError: errText,
-            });
+          const errText = retryDecision.errorText || 'Sync rejected by server rules';
+          if (retryDecision.kind === 'dead_letter_manual' && !firstFatalError) {
+            firstFatalError = errText;
           }
+          remainingScoped.push({
+            ...q,
+            operationId: opId,
+            status: 'failed',
+            attempts: retryDecision.nextAttempts ?? (q.attempts ?? 0) + 1,
+            nextRetryAtMs: retryDecision.nextRetryAtMs,
+            lastError: errText,
+            needsFirestoreSync: retryDecision.needsFirestoreSync ?? !fsRes.ok,
+            firestoreSync: !fsRes.ok ? q.firestoreSync : undefined,
+          });
           recordSyncHistory({
             operationId: opId,
             schoolScopeKey: q.schoolScopeKey || activeSchoolScopeKey,
@@ -13803,6 +13900,7 @@ export default function App() {
       outcome: 'preloaded',
       detail: `${meta.recordCounts.students} students, ${meta.recordCounts.teachers} teachers`,
     });
+    void createAutoBackupSnapshot('preload', true);
     showToast(
       b(
         'অফলাইন কাজের জন্য বিদ্যালয়ের তথ্য সফলভাবে ডিভাইসে সংরক্ষিত হয়েছে।',
@@ -13830,8 +13928,44 @@ export default function App() {
     a.download = `psms-local-backup-${safeScope}-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
+    void createAutoBackupSnapshot('manual', true);
     showToast(
-      b('লোকাল JSON ব্যাকআপ ডাউনলোড হয়েছে।', 'Local JSON backup downloaded.', lang)
+      b(
+        `লোকাল JSON ব্যাকআপ ডাউনলোড হয়েছে (চেকসাম: ${(envelope.checksum || '').slice(0, 8)})।`,
+        `Local JSON backup downloaded (checksum: ${(envelope.checksum || '').slice(0, 8)}).`,
+        lang
+      )
+    );
+  };
+
+  const applyVerifiedBackupEnvelope = (
+    envelope: ReturnType<typeof buildOfflineBackupEnvelope>,
+    sourceLabelBn: string,
+    sourceLabelEn: string
+  ) => {
+    savePersistedDomainState(envelope.state);
+    latestDomainStateRef.current = envelope.state;
+    void idbSaveSchoolSnapshot(
+      activeSchoolScopeKey,
+      envelope.state,
+      envelope.schoolId
+    );
+    const existingKeys = new Set(
+      offlineSyncQueueRef.current.map((q) => q.operationId || q.id)
+    );
+    const restoredOps = envelope.pendingQueue.filter(
+      (q) => !existingKeys.has(q.operationId || q.id)
+    );
+    if (restoredOps.length > 0) {
+      offlineSyncQueueRef.current = [...offlineSyncQueueRef.current, ...restoredOps];
+      persistQueueSnapshot();
+    }
+    showToast(
+      b(
+        `${sourceLabelBn} যাচাই ও সংরক্ষণ সম্পন্ন হয়েছে — নতুন ডেটা দেখতে পেজ রিলোড করুন।`,
+        `${sourceLabelEn} verified and restored — reload the page to view restored records.`,
+        lang
+      )
     );
   };
 
@@ -13851,30 +13985,17 @@ export default function App() {
           );
           return;
         }
-        savePersistedDomainState(result.envelope.state);
-        latestDomainStateRef.current = result.envelope.state;
-        void idbSaveSchoolSnapshot(
-          activeSchoolScopeKey,
-          result.envelope.state,
-          result.envelope.schoolId
-        );
-        const existingKeys = new Set(
-          offlineSyncQueueRef.current.map((q) => q.operationId || q.id)
-        );
-        const restoredOps = result.envelope.pendingQueue.filter(
-          (q) => !existingKeys.has(q.operationId || q.id)
-        );
-        if (restoredOps.length > 0) {
-          offlineSyncQueueRef.current = [...offlineSyncQueueRef.current, ...restoredOps];
-          persistQueueSnapshot();
-        }
-        showToast(
-          b(
-            'লোকাল ব্যাকআপ যাচাই ও সংরক্ষণ সম্পন্ন হয়েছে — নতুন ডেটা দেখতে পেজ রিলোড করুন।',
-            'Local backup verified and restored — reload the page to view restored records.',
-            lang
-          )
-        );
+        void createAutoBackupSnapshot('pre_restore', true).finally(() => {
+          const verifiedLabelBn =
+            result.checksumStatus === 'verified'
+              ? 'লোকাল ব্যাকআপ (চেকসাম যাচাইকৃত)'
+              : 'লিগ্যাসি লোকাল ব্যাকআপ';
+          const verifiedLabelEn =
+            result.checksumStatus === 'verified'
+              ? 'Local backup (checksum verified)'
+              : 'Legacy local backup';
+          applyVerifiedBackupEnvelope(result.envelope, verifiedLabelBn, verifiedLabelEn);
+        });
       } catch {
         showToast(
           b('অবৈধ ব্যাকআপ JSON ফাইল।', 'Invalid backup JSON file.', lang)
@@ -13882,6 +14003,28 @@ export default function App() {
       }
     };
     reader.readAsText(file);
+  };
+
+  const handleRestoreAutoBackup = async (backupId: string) => {
+    const target = autoBackups.find((bk) => bk.id === backupId);
+    if (!target) return;
+    const result = validateOfflineBackupEnvelope(
+      target.envelope,
+      activeSchoolScopeKey,
+      authenticatedSession?.role === 'central_admin'
+    );
+    if (!result.ok) {
+      showToast(
+        `${b('অটো-ব্যাকআপ রিস্টোর ব্যর্থ', 'Auto-backup restore blocked', lang)}: ${result.error}`
+      );
+      return;
+    }
+    await createAutoBackupSnapshot('pre_restore', true);
+    applyVerifiedBackupEnvelope(
+      result.envelope,
+      'স্বয়ংক্রিয় নিরাপত্তা ব্যাকআপ',
+      'Automatic safety backup'
+    );
   };
 
   const handleResolveConflictKeepLocal = async (queueId: string) => {
@@ -13982,10 +14125,12 @@ export default function App() {
           syncHistory={syncHistory}
           lastSuccessfulSyncAt={offlineSyncMeta.lastSuccessfulSyncAt}
           snapshotMeta={offlineSyncMeta.lastPreloadByScope[activeSchoolScopeKey]}
+          autoBackups={autoBackups}
           onManualSync={() => flushOfflineSyncQueue(true)}
           onPreloadOfflineSnapshot={handlePreloadOfflineSnapshot}
           onExportLocalBackup={handleExportLocalBackup}
           onImportLocalBackup={handleImportLocalBackup}
+          onRestoreAutoBackup={handleRestoreAutoBackup}
           onResolveConflictKeepLocal={handleResolveConflictKeepLocal}
           onResolveConflictAcceptCloud={handleResolveConflictAcceptCloud}
           onRetryFailedItem={handleRetryFailedQueueItem}

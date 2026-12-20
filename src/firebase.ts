@@ -49,9 +49,7 @@ import {
   getFirestore,
   initializeFirestore,
   limit,
-  persistentLocalCache,
-  persistentMultipleTabManager,
-  persistentSingleTabManager,
+  memoryLocalCache,
   query,
   serverTimestamp,
   setDoc,
@@ -150,56 +148,24 @@ let firestorePersistenceMode:
   | 'persistent_single_tab'
   | 'memory_fallback' = 'memory_fallback';
 
-function createPersistentFirestoreInstance(): Firestore {
+function createFirestoreInstance(): Firestore {
   const dbIdArg = configuredDbId && configuredDbId !== '(default)' ? configuredDbId : undefined;
-  if (typeof window !== 'undefined' && typeof indexedDB !== 'undefined') {
-    try {
-      const inst = dbIdArg
-        ? initializeFirestore(
-            app,
-            {
-              localCache: persistentLocalCache({
-                tabManager: persistentMultipleTabManager(),
-              }),
-            },
-            dbIdArg
-          )
-        : initializeFirestore(app, {
-            localCache: persistentLocalCache({
-              tabManager: persistentMultipleTabManager(),
-            }),
-          });
-      firestorePersistenceMode = 'persistent_multi_tab';
-      return inst;
-    } catch {
-      try {
-        const inst = dbIdArg
-          ? initializeFirestore(
-              app,
-              {
-                localCache: persistentLocalCache({
-                  tabManager: persistentSingleTabManager({ forceOwnership: false }),
-                }),
-              },
-              dbIdArg
-            )
-          : initializeFirestore(app, {
-              localCache: persistentLocalCache({
-                tabManager: persistentSingleTabManager({ forceOwnership: false }),
-              }),
-            });
-        firestorePersistenceMode = 'persistent_single_tab';
-        return inst;
-      } catch {
-        // Already initialized (e.g. HMR) or IndexedDB restricted — fall back cleanly
-      }
-    }
+  // Use memoryLocalCache() in the Firestore SDK to avoid the upstream Firebase JS SDK 13.4.0
+  // multi-tab IndexedDbTargetCache bug (`isCorePipeline` of null -> fatal `b815` assertion lockout,
+  // firebase/firebase-js-sdk#10466). Durable offline persistence and queued auto-sync are handled
+  // reliably by PSMS's own IndexedDB offline-first engine (src/utils/offlineFirstEngine.ts).
+  try {
+    firestorePersistenceMode = 'memory_fallback';
+    return dbIdArg
+      ? initializeFirestore(app, { localCache: memoryLocalCache() }, dbIdArg)
+      : initializeFirestore(app, { localCache: memoryLocalCache() });
+  } catch {
+    firestorePersistenceMode = 'memory_fallback';
+    return dbIdArg ? getFirestore(app, dbIdArg) : getFirestore(app);
   }
-  firestorePersistenceMode = 'memory_fallback';
-  return dbIdArg ? getFirestore(app, dbIdArg) : getFirestore(app);
 }
 
-export const db: Firestore = createPersistentFirestoreInstance();
+export const db: Firestore = createFirestoreInstance();
 
 export function getFirestorePersistenceStatus():
   | 'persistent_multi_tab'
@@ -212,6 +178,23 @@ if (typeof window !== 'undefined') {
   updateFirebaseRuntimeMetadata({
     firestorePersistenceMode,
     billingPlan: 'spark_free',
+  });
+  const handleFirestoreInternalCrash = (rawMessage: string) => {
+    const isPipelineAssertion =
+      rawMessage.includes('isCorePipeline') ||
+      (rawMessage.includes('INTERNAL ASSERTION FAILED') && rawMessage.includes('b815'));
+    if (!isPipelineAssertion) return;
+    recordDiagnosticEvent({
+      category: 'connection',
+      severity: 'error',
+      code: 'FIRESTORE_INTERNAL_ASSERTION',
+      message: rawMessage.slice(0, 300),
+    });
+  };
+  window.addEventListener('unhandledrejection', (event) => {
+    const reason = event.reason;
+    const msg = reason instanceof Error ? reason.message : String(reason ?? '');
+    handleFirestoreInternalCrash(msg);
   });
 }
 

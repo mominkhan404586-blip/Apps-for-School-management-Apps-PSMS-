@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   buildOfflineBackupEnvelope,
+  classifyQueueRetryOutcome,
   computeRetryDelayMs,
   countQueueStatuses,
   detectRecordConflict,
@@ -13,7 +14,7 @@ import {
   resolveSchoolScopeKey,
   validateOfflineBackupEnvelope,
 } from './offlineFirstEngine';
-import { sanitizeSerializedQueuedMutation } from './offlineSyncQueue';
+import { isTransientNetworkSyncError, sanitizeSerializedQueuedMutation } from './offlineSyncQueue';
 
 test('resolveSchoolScopeKey isolates schools, teachers, guardians and central admin', () => {
   assert.equal(resolveSchoolScopeKey('central_admin', 'DEMO2026', 'u1'), 'central_admin');
@@ -128,7 +129,7 @@ test('redactSensitiveBackupFields removes passwords and tokens recursively', () 
   assert.deepEqual(clean, { name: 'Demo', nested: { safe: 42 } });
 });
 
-test('offline backup envelope validates school scope and blocks cross-school restore', () => {
+test('offline backup envelope verifies checksum, rejects tampering, allows legacy v1, and blocks cross-school restore', () => {
   const envelope = buildOfflineBackupEnvelope({
     schoolScopeKey: 'school:DEMO2026',
     schoolId: 'DEMO2026',
@@ -139,13 +140,98 @@ test('offline backup envelope validates school scope and blocks cross-school res
     ],
   });
   assert.equal(envelope.pendingOperationsCount, 1);
+  assert.ok(typeof envelope.checksum === 'string' && envelope.checksum.length >= 16);
   assert.equal((envelope.state.schools?.[0] as unknown as Record<string, unknown>).loginPassword, undefined);
 
   const okRes = validateOfflineBackupEnvelope(envelope, 'school:DEMO2026');
   assert.equal(okRes.ok, true);
+  if (okRes.ok) assert.equal(okRes.checksumStatus, 'verified');
+
+  const tampered = {
+    ...envelope,
+    state: { ...envelope.state, students: [{ id: 'injected' } as never] },
+  };
+  const tamperRes = validateOfflineBackupEnvelope(tampered, 'school:DEMO2026');
+  assert.equal(tamperRes.ok, false);
+
+  const { checksum: _omit, ...legacyNoChecksum } = envelope;
+  const legacyRes = validateOfflineBackupEnvelope(legacyNoChecksum, 'school:DEMO2026');
+  assert.equal(legacyRes.ok, true);
+  if (legacyRes.ok) assert.equal(legacyRes.checksumStatus, 'legacy_no_checksum');
 
   const crossRes = validateOfflineBackupEnvelope(envelope, 'school:OTHER2026');
   assert.equal(crossRes.ok, false);
+});
+
+test('classifyQueueRetryOutcome handles conflicts, awaiting_auth, synced/duplicate, retries and dead-letter safely', () => {
+  const now = 5_000_000;
+
+  const fsConflict = classifyQueueRetryOutcome({
+    hasVerifiedFirebaseUser: true,
+    needsFirestoreSync: true,
+    fsRes: { ok: false, errorCode: 'CONFLICT', errorMessage: 'Version mismatch' },
+    srvRes: { ok: true },
+    attempts: 0,
+    nowMs: now,
+    isTransientError: isTransientNetworkSyncError,
+  });
+  assert.equal(fsConflict.kind, 'conflict');
+  assert.equal(fsConflict.dropFromQueue, false);
+  assert.equal(fsConflict.nextStatus, 'conflict');
+
+  const awaitingAuth = classifyQueueRetryOutcome({
+    hasVerifiedFirebaseUser: false,
+    needsFirestoreSync: true,
+    fsRes: { ok: true },
+    srvRes: { ok: true },
+    attempts: 0,
+    nowMs: now,
+    isTransientError: isTransientNetworkSyncError,
+  });
+  assert.equal(awaitingAuth.kind, 'awaiting_auth');
+  assert.equal(awaitingAuth.dropFromQueue, false);
+  assert.equal(awaitingAuth.needsFirestoreSync, true);
+
+  const syncedDup = classifyQueueRetryOutcome({
+    hasVerifiedFirebaseUser: true,
+    needsFirestoreSync: true,
+    fsRes: { ok: true, skippedDuplicate: true },
+    srvRes: { ok: false, errorCode: 'NETWORK_ERROR', errorMessage: 'mirror down' },
+    attempts: 1,
+    nowMs: now,
+    isTransientError: isTransientNetworkSyncError,
+  });
+  assert.equal(syncedDup.kind, 'synced');
+  assert.equal(syncedDup.dropFromQueue, true);
+  assert.equal(syncedDup.duplicate, true);
+
+  const retry = classifyQueueRetryOutcome({
+    hasVerifiedFirebaseUser: true,
+    needsFirestoreSync: true,
+    fsRes: { ok: false, errorCode: 'NETWORK_ERROR', errorMessage: 'offline' },
+    srvRes: { ok: true },
+    attempts: 1,
+    nowMs: now,
+    isTransientError: isTransientNetworkSyncError,
+  });
+  assert.equal(retry.kind, 'retry_scheduled');
+  assert.equal(retry.dropFromQueue, false);
+  assert.equal(retry.needsFirestoreSync, true);
+  assert.ok((retry.nextRetryAtMs ?? 0) > now);
+
+  const deadLetter = classifyQueueRetryOutcome({
+    hasVerifiedFirebaseUser: true,
+    needsFirestoreSync: true,
+    fsRes: { ok: false, errorCode: 'PERMISSION_DENIED', errorMessage: 'Missing permission' },
+    srvRes: { ok: true },
+    attempts: 0,
+    nowMs: now,
+    isTransientError: isTransientNetworkSyncError,
+  });
+  assert.equal(deadLetter.kind, 'dead_letter_manual');
+  assert.equal(deadLetter.dropFromQueue, false);
+  assert.equal(deadLetter.nextStatus, 'failed');
+  assert.ok((deadLetter.nextRetryAtMs ?? 0) >= now + 3_600_000);
 });
 
 test('sanitizeSerializedQueuedMutation preserves offline-first tracking fields', () => {

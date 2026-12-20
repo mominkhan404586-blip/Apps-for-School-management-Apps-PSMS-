@@ -18,6 +18,7 @@ import {
   countQueueStatuses,
   estimateDeviceStorageUsage,
   formatBytesCompact,
+  type OfflineAutoBackupRecord,
   type OfflineSnapshotMeta,
   type StorageUsageEstimate,
   type SyncHistoryEntry,
@@ -34,10 +35,12 @@ export interface OfflineSyncCenterPanelProps {
   syncHistory: SyncHistoryEntry[];
   lastSuccessfulSyncAt?: string;
   snapshotMeta?: OfflineSnapshotMeta;
+  autoBackups?: OfflineAutoBackupRecord[];
   onManualSync: () => Promise<void> | void;
   onPreloadOfflineSnapshot: () => Promise<void> | void;
   onExportLocalBackup: () => void;
   onImportLocalBackup: (file: File) => void;
+  onRestoreAutoBackup?: (backupId: string) => Promise<void> | void;
   onResolveConflictKeepLocal: (queueId: string) => Promise<void> | void;
   onResolveConflictAcceptCloud: (queueId: string) => void;
   onRetryFailedItem: (queueId: string) => Promise<void> | void;
@@ -66,10 +69,12 @@ export const OfflineSyncCenterPanel: React.FC<OfflineSyncCenterPanelProps> = ({
   syncHistory,
   lastSuccessfulSyncAt,
   snapshotMeta,
+  autoBackups = [],
   onManualSync,
   onPreloadOfflineSnapshot,
   onExportLocalBackup,
   onImportLocalBackup,
+  onRestoreAutoBackup,
   onResolveConflictKeepLocal,
   onResolveConflictAcceptCloud,
   onRetryFailedItem,
@@ -326,6 +331,58 @@ export const OfflineSyncCenterPanel: React.FC<OfflineSyncCenterPanelProps> = ({
           )}
         </div>
       </div>
+
+      {/* Automatic Rotating Safety Backups (IndexedDB) */}
+      {autoBackups.length > 0 && (
+        <div
+          data-testid="offline-auto-backups-list"
+          className="rounded-lg bg-white/85 dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800/70 p-3 space-y-2"
+        >
+          <div className="flex items-center justify-between gap-2 text-xs font-bold text-slate-800 dark:text-slate-100">
+            <span className="flex items-center gap-1.5">
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+              {b(
+                `স্বয়ংক্রিয় নিরাপত্তা ব্যাকআপ (${autoBackups.length}/5 — চেকসাম যাচাইকৃত)`,
+                `Automatic Safety Backups (${autoBackups.length}/5 — Checksum Verified)`,
+                lang
+              )}
+            </span>
+          </div>
+          <div className="space-y-1.5 max-h-36 overflow-y-auto">
+            {autoBackups.map((bk) => (
+              <div
+                key={bk.id}
+                className="rounded-md bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-200/70 dark:border-emerald-800/60 px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+              >
+                <div className="min-w-0">
+                  <span className="font-bold text-slate-800 dark:text-slate-100">
+                    {formatIsoShort(bk.createdAtIso)}
+                  </span>{' '}
+                  <span className="text-[10px] text-slate-500">
+                    · {bk.reason} · {formatBytesCompact(bk.approxBytes)}
+                  </span>
+                  <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                    {b(
+                      `শিক্ষার্থী: ${bk.recordCounts.students} · শিক্ষক: ${bk.recordCounts.teachers} · ফি: ${bk.recordCounts.fees} · চেকসাম: ${bk.checksum.slice(0, 8)}`,
+                      `Students: ${bk.recordCounts.students} · Teachers: ${bk.recordCounts.teachers} · Fees: ${bk.recordCounts.fees} · Checksum: ${bk.checksum.slice(0, 8)}`,
+                      lang
+                    )}
+                  </div>
+                </div>
+                {onRestoreAutoBackup && (
+                  <button
+                    type="button"
+                    onClick={() => void onRestoreAutoBackup(bk.id)}
+                    className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] cursor-pointer shrink-0"
+                  >
+                    {b('রিস্টোর', 'Restore', lang)}
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Conflicts Resolution */}
       {conflictItems.length > 0 && (

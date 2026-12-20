@@ -3,7 +3,15 @@ name: PSMS Web & Android APK Release
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'GitHub Release tag for APK delivery'
+        required: false
+        default: 'v2026.1.0'
+        type: string
 
 permissions:
   contents: write
@@ -13,90 +21,60 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  verify-and-build-web:
-    name: 1. Verify & Build Web App (PSMS Bangladesh)
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-
-      - name: Install Dependencies
-        run: npm install --no-audit --no-fund --legacy-peer-deps
-
-      - name: Validate Firebase Security Rules
-        run: |
-          if [ -f "firestore.rules" ]; then
-            npx eslint firestore.rules
-          fi
-          if [ -f "database.rules.json" ]; then
-            node -e "JSON.parse(require('fs').readFileSync('database.rules.json', 'utf8'))"
-          fi
-
-      - name: TypeScript Lint
-        run: npm run lint
-
-      - name: Ensure Bangladesh Location Dataset
-        run: |
-          if [ ! -f "public/data/bd-locations/divisions.json" ] || [ ! -f "public/data/bd-locations/villages.json" ]; then
-            echo "Generating missing public/data/bd-locations dataset..."
-            npx --yes tsx scripts/bd-location-pipeline.ts
-          fi
-
-      - name: Run Unit Tests
-        run: npx --yes tsx --test src/utils/*.test.ts
-
-      - name: Build Responsive Web App
-        env:
-          VITE_BASE_PATH: '/'
-          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || 'https://ais-pre-4w57xuvknnfzbbvhv73pty-549117009752.asia-east1.run.app' }}
-          VITE_LIVE_WEB_APP_URL: ${{ vars.VITE_LIVE_WEB_APP_URL || 'https://ais-pre-4w57xuvknnfzbbvhv73pty-549117009752.asia-east1.run.app' }}
-          VITE_ANDROID_APK_URL: ${{ vars.VITE_ANDROID_APK_URL || format('{0}/{1}/releases/latest/download/psms-android.apk', github.server_url, github.repository) }}
-          VITE_GITHUB_REPO_URL: ${{ github.server_url }}/${{ github.repository }}
-        run: npm run build
-
-      - name: Upload Web Dist Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: psms-web-dist
-          path: dist
-          if-no-files-found: error
+  verify:
+    name: 1. Verify Code, Rules & Tests
+    uses: ./.github/workflows/psms-ci-verify.yml
 
   build-android-apk:
-    name: 2. Build & Publish Android APK
+    name: 2. Build, Verify & Publish Fresh Android APK
     runs-on: ubuntu-latest
-    needs: verify-and-build-web
+    needs: verify
+    timeout-minutes: 30
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
+      - name: Setup Node.js 22 (with npm cache)
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: package-lock.json
 
-      - name: Setup Java 21
+      - name: Setup Java 21 (Temurin)
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Setup Android SDK
+      - name: Setup Android SDK 36
         uses: android-actions/setup-android@v4
         with:
           packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
 
-      - name: Setup Gradle
+      - name: Setup Gradle 8.14.3 (with build cache)
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.14.3'
+          cache-disabled: false
 
-      - name: Install Dependencies
-        run: npm install --no-audit --no-fund --legacy-peer-deps
+      - name: Prepare Diagnostic Log Directory
+        run: mkdir -p ci-logs
+
+      - name: Install Dependencies (with bounded retry)
+        run: |
+          set -o pipefail
+          for attempt in 1 2 3; do
+            echo "npm install attempt ${attempt}/3..."
+            if npm install --no-audit --no-fund --legacy-peer-deps 2>&1 | tee ci-logs/npm-install.log; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              sleep $((attempt * 5))
+            fi
+          done
+          echo "::error::npm install failed after 3 attempts."
+          exit 1
 
       - name: Verify Capacitor Android Project
         run: |
@@ -111,9 +89,18 @@ jobs:
 
       - name: Ensure Bangladesh Location Dataset
         run: |
+          set -o pipefail
           if [ ! -f "public/data/bd-locations/divisions.json" ] || [ ! -f "public/data/bd-locations/villages.json" ]; then
-            echo "Generating missing public/data/bd-locations dataset..."
-            npx --yes tsx scripts/bd-location-pipeline.ts
+            for attempt in 1 2 3; do
+              if npx --yes tsx scripts/bd-location-pipeline.ts 2>&1 | tee ci-logs/bd-location-pipeline.log; then
+                break
+              fi
+              if [ "$attempt" -eq 3 ]; then
+                echo "::error::Failed to generate Bangladesh location dataset."
+                exit 1
+              fi
+              sleep $((attempt * 5))
+            done
           fi
 
       - name: Sync Web Bundle to Capacitor Android Project
@@ -123,7 +110,23 @@ jobs:
           VITE_LIVE_WEB_APP_URL: ${{ vars.VITE_LIVE_WEB_APP_URL || 'https://ais-pre-4w57xuvknnfzbbvhv73pty-549117009752.asia-east1.run.app' }}
           VITE_ANDROID_APK_URL: ${{ vars.VITE_ANDROID_APK_URL || format('{0}/{1}/releases/latest/download/psms-android.apk', github.server_url, github.repository) }}
           VITE_GITHUB_REPO_URL: ${{ github.server_url }}/${{ github.repository }}
-        run: npm run android:sync
+          VITE_FIREBASE_APP_CHECK_SITE_KEY: ${{ vars.VITE_FIREBASE_APP_CHECK_SITE_KEY || '' }}
+          VITE_FIREBASE_APP_CHECK_PROVIDER: ${{ vars.VITE_FIREBASE_APP_CHECK_PROVIDER || 'enterprise' }}
+        run: |
+          set -o pipefail
+          npm run android:sync 2>&1 | tee ci-logs/android-sync.log
+          if [ ! -f "dist/index.html" ] || [ ! -f "dist/data/bd-locations/divisions.json" ]; then
+            echo "::error::Web bundle missing required assets after android:sync."
+            exit 1
+          fi
+
+      - name: Upload Web Dist Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: psms-web-dist-apk-build
+          path: dist
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Configure Android Keystore from GitHub Secrets
         id: keystore
@@ -146,8 +149,12 @@ jobs:
             echo "build_variant=Debug APK (Direct Installable)" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build Android APK
+      - name: Build Fresh Android APK & Verify Integrity
+        id: apk_build
         run: |
+          set -o pipefail
+          rm -rf android/app/build/outputs/apk android-release-output
+          BUILD_START_EPOCH=$(date +%s)
           cd android
           GRADLE_CMD="gradle"
           if [ -f "./gradlew" ]; then
@@ -156,64 +163,148 @@ jobs:
           fi
 
           if [ "${{ steps.keystore.outputs.has_keystore }}" = "true" ]; then
-            "$GRADLE_CMD" assembleRelease --no-daemon
+            "$GRADLE_CMD" assembleRelease --no-daemon 2>&1 | tee ../ci-logs/gradle-build.log
             APK_SRC=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
           else
-            "$GRADLE_CMD" assembleDebug --no-daemon
+            "$GRADLE_CMD" assembleDebug --no-daemon 2>&1 | tee ../ci-logs/gradle-build.log
             APK_SRC=$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)
           fi
 
-          if [ -z "$APK_SRC" ] || [ ! -f "$APK_SRC" ]; then
-            echo "::error::APK file was not generated."
+          cd ..
+          if [ -z "$APK_SRC" ] || [ ! -f "android/${APK_SRC}" ]; then
+            echo "::error::APK file was not generated in this build."
             exit 1
           fi
 
-          mkdir -p ../android-release-output
-          cp "$APK_SRC" ../android-release-output/psms-android.apk
-          ls -lh ../android-release-output
+          APK_MTIME=$(stat -c %Y "android/${APK_SRC}")
+          APK_BYTES=$(stat -c %s "android/${APK_SRC}")
+          if [ "$APK_MTIME" -lt "$BUILD_START_EPOCH" ]; then
+            echo "::error::Refusing stale APK (mtime ${APK_MTIME} < build start ${BUILD_START_EPOCH})."
+            exit 1
+          fi
+          if [ "$APK_BYTES" -lt 1048576 ]; then
+            echo "::error::Generated APK is unexpectedly small (${APK_BYTES} bytes)."
+            exit 1
+          fi
+
+          mkdir -p android-release-output
+          cp "android/${APK_SRC}" android-release-output/psms-android.apk
+          APK_SHA=$(sha256sum android-release-output/psms-android.apk | cut -d' ' -f1)
+          APK_SIZE=$(du -h android-release-output/psms-android.apk | cut -f1)
+          VERSION_NAME=$(grep -oE 'versionName\s+"[^"]+"' android/app/build.gradle | head -n 1 | sed -E 's/.*"([^"]+)"/\1/')
+          VERSION_CODE=$(grep -oE 'versionCode\s+[0-9]+' android/app/build.gradle | head -n 1 | grep -oE '[0-9]+')
+          BUILD_DATE_UTC=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          RELEASE_TAG="${{ inputs.release_tag || 'v2026.1.0' }}"
+          DOWNLOAD_URL="${{ github.server_url }}/${{ github.repository }}/releases/latest/download/psms-android.apk"
+          RELEASE_URL="${{ github.server_url }}/${{ github.repository }}/releases/latest"
+
+          node -e "
+            const fs = require('fs');
+            const meta = {
+              app: 'PSMS Bangladesh',
+              fileName: 'psms-android.apk',
+              releaseTag: process.argv[1],
+              versionName: process.argv[2] || 'unknown',
+              versionCode: Number(process.argv[3] || 0),
+              buildNumber: Number(process.argv[4] || 0),
+              buildDateUtc: process.argv[5],
+              commitSha: process.argv[6],
+              variant: process.argv[7],
+              sizeBytes: Number(process.argv[8]),
+              sizeHuman: process.argv[9],
+              sha256: process.argv[10],
+              directDownloadUrl: process.argv[11],
+              releasePageUrl: process.argv[12],
+            };
+            fs.writeFileSync('android-release-output/apk-metadata.json', JSON.stringify(meta, null, 2));
+          " "$RELEASE_TAG" "$VERSION_NAME" "$VERSION_CODE" "${{ github.run_number }}" "$BUILD_DATE_UTC" "$GITHUB_SHA" "${{ steps.keystore.outputs.build_variant }}" "$APK_BYTES" "$APK_SIZE" "$APK_SHA" "$DOWNLOAD_URL" "$RELEASE_URL"
+
+          echo "apk_bytes=${APK_BYTES}" >> "$GITHUB_OUTPUT"
+          echo "apk_size=${APK_SIZE}" >> "$GITHUB_OUTPUT"
+          echo "apk_sha=${APK_SHA}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "build_date=${BUILD_DATE_UTC}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+          ls -lh android-release-output
 
       - name: Clean Temporary Keystore
         if: always()
         run: rm -f "${RUNNER_TEMP}/psms-release.jks"
 
-      - name: Upload Android APK Artifact
+      - name: Upload Android APK & Metadata Artifact
         uses: actions/upload-artifact@v4
         with:
           name: psms-android-apk
-          path: android-release-output/psms-android.apk
+          path: |
+            android-release-output/psms-android.apk
+            android-release-output/apk-metadata.json
           if-no-files-found: error
+          retention-days: 30
 
       - name: Publish Fresh Android APK to GitHub Release
+        if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v2026.1.0"
+          TAG="${{ steps.apk_build.outputs.release_tag }}"
+          EXPECTED_BYTES="${{ steps.apk_build.outputs.apk_bytes }}"
           LIVE_WEB_URL="${{ vars.VITE_LIVE_WEB_APP_URL || 'https://ais-pre-4w57xuvknnfzbbvhv73pty-549117009752.asia-east1.run.app' }}"
-          NOTES="PSMS Bangladesh Android APK (${{ steps.keystore.outputs.build_variant }}) · Build #${{ github.run_number }} (${GITHUB_SHA::7}) · Web Link: ${LIVE_WEB_URL}"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" android-release-output/psms-android.apk --clobber
-            gh release edit "$TAG" --draft=false --latest --title "PSMS Bangladesh Android APK ($TAG · Build #${{ github.run_number }})" --notes "$NOTES"
-          else
-            gh release create "$TAG" android-release-output/psms-android.apk \
-              --title "PSMS Bangladesh Android APK ($TAG · Build #${{ github.run_number }})" \
-              --notes "$NOTES" \
-              --latest
+          NOTES="PSMS Bangladesh Android APK (${{ steps.keystore.outputs.build_variant }}) · Version ${{ steps.apk_build.outputs.version_name }} · Build #${{ github.run_number }} (${GITHUB_SHA::7}) · Built ${{ steps.apk_build.outputs.build_date }} · SHA-256: ${{ steps.apk_build.outputs.apk_sha }} · Web Link: ${LIVE_WEB_URL}"
+
+          for attempt in 1 2 3; do
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              if gh release upload "$TAG" android-release-output/psms-android.apk android-release-output/apk-metadata.json --clobber && \
+                 gh release edit "$TAG" --draft=false --latest --title "PSMS Bangladesh Android APK ($TAG · Build #${{ github.run_number }})" --notes "$NOTES"; then
+                break
+              fi
+            else
+              if gh release create "$TAG" android-release-output/psms-android.apk android-release-output/apk-metadata.json \
+                   --title "PSMS Bangladesh Android APK ($TAG · Build #${{ github.run_number }})" \
+                   --notes "$NOTES" \
+                   --latest; then
+                break
+              fi
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "::error::Failed to publish APK release after 3 attempts."
+              exit 1
+            fi
+            sleep $((attempt * 5))
+          done
+
+          PUBLISHED_BYTES=$(gh release view "$TAG" --json assets --jq '.assets[] | select(.name=="psms-android.apk") | .size')
+          if [ "$PUBLISHED_BYTES" != "$EXPECTED_BYTES" ]; then
+            echo "::error::Published APK size (${PUBLISHED_BYTES}) does not match fresh build (${EXPECTED_BYTES})."
+            exit 1
           fi
+          echo "Verified published APK size matches fresh build: ${PUBLISHED_BYTES} bytes."
 
       - name: Write APK Download Summary
         run: |
-          APK_SIZE=$(du -h android-release-output/psms-android.apk | cut -f1)
-          APK_SHA=$(sha256sum android-release-output/psms-android.apk | cut -d' ' -f1)
           DOWNLOAD_URL="${{ github.server_url }}/${{ github.repository }}/releases/latest/download/psms-android.apk"
+          META_URL="${{ github.server_url }}/${{ github.repository }}/releases/latest/download/apk-metadata.json"
           RELEASE_URL="${{ github.server_url }}/${{ github.repository }}/releases/latest"
           LIVE_WEB_URL="${{ vars.VITE_LIVE_WEB_APP_URL || 'https://ais-pre-4w57xuvknnfzbbvhv73pty-549117009752.asia-east1.run.app' }}"
           {
             echo "## PSMS Bangladesh Android APK Ready"
             echo ""
+            echo "- **Version:** \`${{ steps.apk_build.outputs.version_name }}\` (\`${{ steps.apk_build.outputs.release_tag }}\`)"
+            echo "- **Build Number:** \`#${{ github.run_number }}\` (\`${GITHUB_SHA::7}\`)"
+            echo "- **Build Date (UTC):** \`${{ steps.apk_build.outputs.build_date }}\`"
             echo "- **Build Type:** ${{ steps.keystore.outputs.build_variant }}"
-            echo "- **File:** \`psms-android.apk\` (\`${APK_SIZE}\`)"
-            echo "- **SHA-256:** \`${APK_SHA}\`"
+            echo "- **File:** \`psms-android.apk\` (\`${{ steps.apk_build.outputs.apk_size }}\` / \`${{ steps.apk_build.outputs.apk_bytes }}\` bytes)"
+            echo "- **SHA-256:** \`${{ steps.apk_build.outputs.apk_sha }}\`"
             echo "- **Direct APK Download Link:** ${DOWNLOAD_URL}"
+            echo "- **APK Metadata JSON:** ${META_URL}"
             echo "- **Live Web Browser URL:** ${LIVE_WEB_URL}"
             echo "- **GitHub Release Page:** ${RELEASE_URL}"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Android Error Logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: psms-android-error-logs-${{ github.run_number }}
+          path: ci-logs
+          if-no-files-found: ignore
+          retention-days: 14

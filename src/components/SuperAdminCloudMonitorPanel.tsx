@@ -441,7 +441,7 @@ export const SuperAdminCloudMonitorPanel: React.FC<SuperAdminCloudMonitorProps> 
               ? b('মাল্টি-ট্যাব অফলাইন ক্যাশ ✓', 'Multi-tab persistence ✓', lang)
               : persistenceMode === 'persistent_single_tab'
                 ? b('সিঙ্গেল-ট্যাব ক্যাশ', 'Single-tab persistence', lang)
-                : b('মেমরি ফলব্যাক', 'Memory fallback', lang)}
+                : b('নিরাপদ মেমরি ক্যাশ + অ্যাপ IndexedDB ✓', 'Safe memory cache + app IndexedDB ✓', lang)}
           </div>
         </div>
 

@@ -1,17 +1,21 @@
 import type { PersistedDomainState } from './localDomainPersistence';
+import { computeBackupChecksum } from './firebaseEnterpriseEngine';
 import {
   sanitizeSerializedQueuedMutation,
   type SerializedQueuedMutation,
 } from './offlineSyncQueue';
 
 export const OFFLINE_IDB_NAME = 'psms_offline_first_v1';
-export const OFFLINE_IDB_VERSION = 1;
+export const OFFLINE_IDB_VERSION = 2;
 export const OFFLINE_HISTORY_STORAGE_KEY = 'psms_offline_sync_history_v1';
 export const OFFLINE_META_STORAGE_KEY = 'psms_offline_sync_meta_v1';
 export const OFFLINE_MAX_HISTORY_ENTRIES = 120;
 export const OFFLINE_MAX_QUEUE_ENTRIES = 500;
+export const OFFLINE_MAX_AUTO_BACKUPS_PER_SCOPE = 5;
+export const OFFLINE_MAX_AUTO_RETRY_ATTEMPTS = 6;
 export const OFFLINE_BASE_RETRY_MS = 2000;
 export const OFFLINE_MAX_RETRY_MS = 30000;
+export const OFFLINE_DEAD_LETTER_PAUSE_MS = 24 * 60 * 60 * 1000;
 
 export type SyncHistoryOutcome =
   | 'synced'
@@ -80,6 +84,8 @@ export interface RecordConflictAssessment {
 
 export interface OfflineBackupEnvelope {
   format: 'psms-offline-backup-v1';
+  schemaVersion?: number;
+  checksum?: string;
   exportedAtIso: string;
   schoolScopeKey: string;
   schoolId?: string;
@@ -87,6 +93,39 @@ export interface OfflineBackupEnvelope {
   state: PersistedDomainState;
   pendingQueue: SerializedQueuedMutation[];
   lastSuccessfulSyncAt?: string;
+}
+
+export type AutoBackupReason = 'periodic' | 'preload' | 'pre_restore' | 'manual';
+
+export interface OfflineAutoBackupRecord {
+  id: string;
+  schoolScopeKey: string;
+  schoolId?: string;
+  reason: AutoBackupReason;
+  createdAtIso: string;
+  checksum: string;
+  approxBytes: number;
+  recordCounts: OfflineSnapshotMeta['recordCounts'];
+  envelope: OfflineBackupEnvelope;
+}
+
+export type QueueRetryOutcomeKind =
+  | 'conflict'
+  | 'awaiting_auth'
+  | 'synced'
+  | 'retry_scheduled'
+  | 'dead_letter_manual';
+
+export interface QueueRetryDecision {
+  kind: QueueRetryOutcomeKind;
+  dropFromQueue: boolean;
+  nextStatus?: SerializedQueuedMutation['status'];
+  nextAttempts?: number;
+  nextRetryAtMs?: number;
+  needsFirestoreSync?: boolean;
+  duplicate?: boolean;
+  errorText?: string;
+  conflictServerItem?: Record<string, unknown>;
 }
 
 export interface ServerOnlyActionDescriptor {
@@ -180,6 +219,103 @@ export function isOperationEligibleForRetry(
     return false;
   }
   return true;
+}
+
+export function classifyQueueRetryOutcome(params: {
+  hasVerifiedFirebaseUser: boolean;
+  needsFirestoreSync: boolean;
+  fsRes: { ok: boolean; errorCode?: string; errorMessage?: string; skippedDuplicate?: boolean };
+  srvRes: {
+    ok: boolean;
+    errorCode?: string;
+    errorMessage?: string;
+    duplicate?: boolean;
+    isConflict?: boolean;
+    conflictServerItem?: Record<string, unknown>;
+  };
+  attempts: number;
+  nowMs?: number;
+  isTransientError: (errorCode?: string, errorMessage?: string) => boolean;
+}): QueueRetryDecision {
+  const nowMs = params.nowMs ?? Date.now();
+  const nextAttempts = Math.max(0, Math.floor(params.attempts || 0)) + 1;
+
+  // 1. Version conflict from either Firestore Transaction or Server API — NEVER drop!
+  if (params.srvRes.isConflict || params.fsRes.errorCode === 'CONFLICT') {
+    return {
+      kind: 'conflict',
+      dropFromQueue: false,
+      nextStatus: 'conflict',
+      nextAttempts,
+      needsFirestoreSync: params.fsRes.errorCode === 'CONFLICT' ? true : params.needsFirestoreSync,
+      errorText:
+        params.fsRes.errorCode === 'CONFLICT'
+          ? params.fsRes.errorMessage || 'Firestore version conflict detected.'
+          : params.srvRes.errorMessage || 'Server sync conflict detected.',
+      conflictServerItem: params.srvRes.conflictServerItem,
+    };
+  }
+
+  // 2. Item requires Firestore commit, but verified Firebase Auth is unavailable right now.
+  // NEVER silently drop it as cloud-synced!
+  if (params.needsFirestoreSync && !params.hasVerifiedFirebaseUser) {
+    return {
+      kind: 'awaiting_auth',
+      dropFromQueue: false,
+      nextStatus: 'pending',
+      nextAttempts: Math.max(0, Math.floor(params.attempts || 0)),
+      nextRetryAtMs: nowMs + OFFLINE_MAX_RETRY_MS,
+      needsFirestoreSync: true,
+      errorText: 'Waiting for verified Firebase sign-in to commit to Cloud Firestore.',
+    };
+  }
+
+  // 3. Confirmed cloud commit (Firestore committed, or Firestore not needed and Server committed)
+  const fsCommittedOrSkipped = !params.needsFirestoreSync || params.fsRes.ok;
+  if (fsCommittedOrSkipped && (params.srvRes.ok || (params.needsFirestoreSync && params.hasVerifiedFirebaseUser && params.fsRes.ok))) {
+    return {
+      kind: 'synced',
+      dropFromQueue: true,
+      duplicate: Boolean(params.srvRes.duplicate || params.fsRes.skippedDuplicate),
+    };
+  }
+
+  // 4. Error handling — retry transient errors with backoff; dead-letter permanent rejections safely (never dropped!)
+  const fsRetryable =
+    params.fsRes.ok ||
+    params.isTransientError(params.fsRes.errorCode, params.fsRes.errorMessage) ||
+    params.fsRes.errorCode === 'NOT_AUTHENTICATED';
+  const srvRetryable =
+    params.srvRes.ok ||
+    params.isTransientError(params.srvRes.errorCode, params.srvRes.errorMessage) ||
+    params.srvRes.errorCode === 'NOT_AUTHENTICATED';
+
+  const errorText =
+    (!params.fsRes.ok ? params.fsRes.errorMessage : undefined) ||
+    params.srvRes.errorMessage ||
+    'Sync rejected by server rules';
+
+  if (fsRetryable && srvRetryable && nextAttempts < OFFLINE_MAX_AUTO_RETRY_ATTEMPTS) {
+    return {
+      kind: 'retry_scheduled',
+      dropFromQueue: false,
+      nextStatus: 'failed',
+      nextAttempts,
+      nextRetryAtMs: nowMs + computeRetryDelayMs(nextAttempts),
+      needsFirestoreSync: params.needsFirestoreSync && !params.fsRes.ok,
+      errorText,
+    };
+  }
+
+  return {
+    kind: 'dead_letter_manual',
+    dropFromQueue: false,
+    nextStatus: 'failed',
+    nextAttempts: Math.max(nextAttempts, OFFLINE_MAX_AUTO_RETRY_ATTEMPTS),
+    nextRetryAtMs: nowMs + OFFLINE_DEAD_LETTER_PAUSE_MS,
+    needsFirestoreSync: params.needsFirestoreSync && !params.fsRes.ok,
+    errorText,
+  };
 }
 
 export function filterQueueByScope(
@@ -325,6 +461,20 @@ export function buildSnapshotMeta(
   };
 }
 
+export function computeOfflineBackupEnvelopeChecksum(
+  schoolScopeKey: string,
+  state: PersistedDomainState,
+  pendingQueue: SerializedQueuedMutation[]
+): string {
+  return computeBackupChecksum(
+    JSON.stringify({
+      schoolScopeKey,
+      state,
+      pendingQueue,
+    })
+  );
+}
+
 export function buildOfflineBackupEnvelope(input: {
   schoolScopeKey: string;
   schoolId?: string;
@@ -332,17 +482,25 @@ export function buildOfflineBackupEnvelope(input: {
   pendingQueue: SerializedQueuedMutation[];
   lastSuccessfulSyncAt?: string;
 }): OfflineBackupEnvelope {
-  const scopedQueue = input.pendingQueue.filter(
-    (entry) => !entry.schoolScopeKey || entry.schoolScopeKey === input.schoolScopeKey
+  const scopedQueue = input.pendingQueue
+    .filter((entry) => !entry.schoolScopeKey || entry.schoolScopeKey === input.schoolScopeKey)
+    .map((entry) => redactSensitiveBackupFields(entry));
+  const safeState = redactSensitiveBackupFields(input.state);
+  const checksum = computeOfflineBackupEnvelopeChecksum(
+    input.schoolScopeKey,
+    safeState,
+    scopedQueue
   );
   return {
     format: 'psms-offline-backup-v1',
+    schemaVersion: 2,
+    checksum,
     exportedAtIso: new Date().toISOString(),
     schoolScopeKey: input.schoolScopeKey,
     ...(input.schoolId ? { schoolId: input.schoolId } : {}),
     pendingOperationsCount: scopedQueue.length,
-    state: redactSensitiveBackupFields(input.state),
-    pendingQueue: scopedQueue.map((entry) => redactSensitiveBackupFields(entry)),
+    state: safeState,
+    pendingQueue: scopedQueue,
     ...(input.lastSuccessfulSyncAt ? { lastSuccessfulSyncAt: input.lastSuccessfulSyncAt } : {}),
   };
 }
@@ -351,7 +509,9 @@ export function validateOfflineBackupEnvelope(
   raw: unknown,
   expectedSchoolScopeKey?: string,
   allowCrossScope = false
-): { ok: true; envelope: OfflineBackupEnvelope } | { ok: false; error: string } {
+):
+  | { ok: true; envelope: OfflineBackupEnvelope; checksumStatus: 'verified' | 'legacy_no_checksum' }
+  | { ok: false; error: string } {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { ok: false, error: 'Invalid backup file format.' };
   }
@@ -377,17 +537,36 @@ export function validateOfflineBackupEnvelope(
     ? obj.pendingQueue
         .map((entry) => sanitizeSerializedQueuedMutation(entry))
         .filter((entry): entry is SerializedQueuedMutation => Boolean(entry))
+        .map((entry) => redactSensitiveBackupFields(entry))
     : [];
+  const safeState = redactSensitiveBackupFields(state);
+
+  let checksumStatus: 'verified' | 'legacy_no_checksum' = 'legacy_no_checksum';
+  const providedChecksum = typeof obj.checksum === 'string' ? obj.checksum.trim() : '';
+  if (providedChecksum) {
+    const computed = computeOfflineBackupEnvelopeChecksum(fileScope, safeState, pendingQueue);
+    if (computed !== providedChecksum) {
+      return {
+        ok: false,
+        error: 'Backup checksum mismatch — file may be corrupted or modified.',
+      };
+    }
+    checksumStatus = 'verified';
+  }
+
   return {
     ok: true,
+    checksumStatus,
     envelope: {
       format: 'psms-offline-backup-v1',
+      ...(typeof obj.schemaVersion === 'number' ? { schemaVersion: obj.schemaVersion } : {}),
+      ...(providedChecksum ? { checksum: providedChecksum } : {}),
       exportedAtIso:
         typeof obj.exportedAtIso === 'string' ? obj.exportedAtIso : new Date().toISOString(),
       schoolScopeKey: fileScope,
       ...(typeof obj.schoolId === 'string' ? { schoolId: obj.schoolId } : {}),
       pendingOperationsCount: pendingQueue.length,
-      state: redactSensitiveBackupFields(state),
+      state: safeState,
       pendingQueue,
       ...(typeof obj.lastSuccessfulSyncAt === 'string'
         ? { lastSuccessfulSyncAt: obj.lastSuccessfulSyncAt }
@@ -431,6 +610,10 @@ function openOfflineIdb(): Promise<IDBDatabase | null> {
         }
         if (!db.objectStoreNames.contains('meta')) {
           db.createObjectStore('meta', { keyPath: 'key' });
+        }
+        if (!db.objectStoreNames.contains('autoBackups')) {
+          const bStore = db.createObjectStore('autoBackups', { keyPath: 'id' });
+          bStore.createIndex('schoolScopeKey', 'schoolScopeKey', { unique: false });
         }
       };
       req.onsuccess = () => resolve(req.result);
@@ -529,6 +712,80 @@ export async function idbLoadQueueMirror(): Promise<SerializedQueuedMutation[]> 
             .map((entry) => sanitizeSerializedQueuedMutation(entry))
             .filter((entry): entry is SerializedQueuedMutation => Boolean(entry))
         );
+      };
+      req.onerror = () => resolve([]);
+    } catch {
+      resolve([]);
+    }
+  });
+}
+
+export async function idbSaveAutoBackup(input: {
+  schoolScopeKey: string;
+  schoolId?: string;
+  state: PersistedDomainState;
+  pendingQueue: SerializedQueuedMutation[];
+  lastSuccessfulSyncAt?: string;
+  reason: AutoBackupReason;
+}): Promise<OfflineAutoBackupRecord | null> {
+  const envelope = buildOfflineBackupEnvelope({
+    schoolScopeKey: input.schoolScopeKey,
+    schoolId: input.schoolId,
+    state: input.state,
+    pendingQueue: input.pendingQueue,
+    lastSuccessfulSyncAt: input.lastSuccessfulSyncAt,
+  });
+  const meta = buildSnapshotMeta(input.schoolScopeKey, envelope.state, input.schoolId);
+  const record: OfflineAutoBackupRecord = {
+    id: `ab-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    schoolScopeKey: input.schoolScopeKey,
+    ...(input.schoolId ? { schoolId: input.schoolId } : {}),
+    reason: input.reason,
+    createdAtIso: envelope.exportedAtIso,
+    checksum: envelope.checksum || '',
+    approxBytes: meta.approxBytes,
+    recordCounts: meta.recordCounts,
+    envelope,
+  };
+  const db = await openOfflineIdb();
+  if (!db) return null;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction('autoBackups', 'readwrite');
+      const store = tx.objectStore('autoBackups');
+      store.put(record);
+      const idx = store.index('schoolScopeKey');
+      const req = idx.getAll(input.schoolScopeKey);
+      req.onsuccess = () => {
+        const list = (Array.isArray(req.result) ? req.result : []) as OfflineAutoBackupRecord[];
+        list.sort((a, b) => Date.parse(b.createdAtIso) - Date.parse(a.createdAtIso));
+        const toDelete = list.slice(OFFLINE_MAX_AUTO_BACKUPS_PER_SCOPE);
+        for (const stale of toDelete) {
+          store.delete(stale.id);
+        }
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+  return record;
+}
+
+export async function idbListAutoBackups(
+  schoolScopeKey: string
+): Promise<OfflineAutoBackupRecord[]> {
+  const db = await openOfflineIdb();
+  if (!db) return [];
+  return new Promise<OfflineAutoBackupRecord[]>((resolve) => {
+    try {
+      const tx = db.transaction('autoBackups', 'readonly');
+      const req = tx.objectStore('autoBackups').index('schoolScopeKey').getAll(schoolScopeKey);
+      req.onsuccess = () => {
+        const list = (Array.isArray(req.result) ? req.result : []) as OfflineAutoBackupRecord[];
+        list.sort((a, b) => Date.parse(b.createdAtIso) - Date.parse(a.createdAtIso));
+        resolve(list.slice(0, OFFLINE_MAX_AUTO_BACKUPS_PER_SCOPE));
       };
       req.onerror = () => resolve([]);
     } catch {

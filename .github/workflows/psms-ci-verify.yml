@@ -1,0 +1,141 @@
+name: PSMS CI Verification Gate
+
+on:
+  workflow_call:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: psms-ci-verify-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Verify Code, Firebase Rules, Tests & Features
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22 (with npm cache)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: package-lock.json
+
+      - name: Prepare Diagnostic Log Directory
+        run: mkdir -p ci-logs
+
+      - name: Install Dependencies (with bounded retry)
+        run: |
+          set -o pipefail
+          for attempt in 1 2 3; do
+            echo "npm install attempt ${attempt}/3..."
+            if npm install --no-audit --no-fund --legacy-peer-deps 2>&1 | tee ci-logs/npm-install.log; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              sleep $((attempt * 5))
+            fi
+          done
+          echo "::error::npm install failed after 3 attempts."
+          exit 1
+
+      - name: Validate Firebase Configuration & Security Rules
+        run: |
+          set -o pipefail
+          if [ -f "firestore.rules" ]; then
+            npx eslint firestore.rules 2>&1 | tee ci-logs/eslint-firestore-rules.log
+          else
+            echo "::error::Missing firestore.rules"
+            exit 1
+          fi
+          node -e "
+            const fs = require('fs');
+            for (const file of ['database.rules.json', 'firestore.indexes.json', 'firebase-blueprint.json', 'firebase-applet-config.json']) {
+              if (!fs.existsSync(file)) {
+                throw new Error('Missing required Firebase config file: ' + file);
+              }
+              const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+              if (file === 'firebase-applet-config.json') {
+                for (const key of ['projectId', 'appId', 'apiKey', 'firestoreDatabaseId']) {
+                  if (!parsed[key] || typeof parsed[key] !== 'string') {
+                    throw new Error('firebase-applet-config.json missing required string key: ' + key);
+                  }
+                }
+              }
+              console.log('Validated JSON:', file);
+            }
+          " 2>&1 | tee ci-logs/firebase-json-validation.log
+          if [ ! -f "storage.rules" ]; then
+            echo "::error::Missing storage.rules"
+            exit 1
+          fi
+
+      - name: Ensure Bangladesh Location Dataset (with bounded retry)
+        run: |
+          set -o pipefail
+          if [ ! -f "public/data/bd-locations/divisions.json" ] || [ ! -f "public/data/bd-locations/villages.json" ]; then
+            for attempt in 1 2 3; do
+              echo "Generating public/data/bd-locations dataset (attempt ${attempt}/3)..."
+              if npx --yes tsx scripts/bd-location-pipeline.ts 2>&1 | tee ci-logs/bd-location-pipeline.log; then
+                break
+              fi
+              if [ "$attempt" -eq 3 ]; then
+                echo "::error::Failed to generate Bangladesh location dataset after 3 attempts."
+                exit 1
+              fi
+              sleep $((attempt * 5))
+            done
+          fi
+          for req in divisions.json districts.json upazilas.json unions.json cities.json wards.json villages.json; do
+            if [ ! -s "public/data/bd-locations/${req}" ]; then
+              echo "::error::Missing or empty location dataset file: public/data/bd-locations/${req}"
+              exit 1
+            fi
+          done
+
+      - name: Verify Core Application Modules Are Preserved
+        run: |
+          for mod in \
+            src/App.tsx \
+            src/firebase.ts \
+            src/firebaseCollections.ts \
+            src/firebaseStorage.ts \
+            src/utils/offlineFirstEngine.ts \
+            src/utils/firebaseEnterpriseEngine.ts \
+            src/components/SuperAdminCloudMonitorPanel.tsx \
+            src/components/SettingsCenterView.tsx \
+            android/app/build.gradle \
+            capacitor.config.ts; do
+            if [ ! -f "$mod" ]; then
+              echo "::error::Required core module missing: $mod"
+              exit 1
+            fi
+          done
+          echo "All core PSMS modules verified present."
+
+      - name: TypeScript Lint
+        run: |
+          set -o pipefail
+          npm run lint 2>&1 | tee ci-logs/tsc-lint.log
+
+      - name: Run Unit Test Suite
+        run: |
+          set -o pipefail
+          npx --yes tsx --test src/utils/*.test.ts 2>&1 | tee ci-logs/unit-tests.log
+
+      - name: Upload Diagnostic Error Logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: psms-ci-error-logs-${{ github.run_number }}
+          path: ci-logs
+          if-no-files-found: ignore
+          retention-days: 14
