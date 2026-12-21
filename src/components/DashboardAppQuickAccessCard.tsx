@@ -175,7 +175,13 @@ export const DashboardAppQuickAccessCard: React.FC<DashboardAppQuickAccessCardPr
               className="inline-flex items-center gap-1.5 h-10 px-4 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold whitespace-nowrap transition-colors shadow-sm"
             >
               <Download className="w-4 h-4 shrink-0" />
-              <span>{b(`Download APK (v${ANDROID_APP_VERSION})`, `Download APK (v${ANDROID_APP_VERSION})`, lang)}</span>
+              <span>
+                {b(
+                  `Download APK (v${latestRelease?.version || ANDROID_APP_VERSION})`,
+                  `Download APK (v${latestRelease?.version || ANDROID_APP_VERSION})`,
+                  lang
+                )}
+              </span>
             </a>
           ) : (
             <a
