@@ -162,3 +162,71 @@ export function mergeGuardianMessagesById(
   // Chronological ascending order for chat thread readability.
   return Array.from(map.values()).sort((a, b) => a.id.localeCompare(b.id));
 }
+
+export interface GuardianMessageThread {
+  studentId: string;
+  studentNameBn: string;
+  studentNameEn: string;
+  className: string;
+  roll?: number;
+  messages: TeacherMessageItem[];
+  lastMessage: TeacherMessageItem;
+}
+
+export function filterLeavesForSchool(
+  leaves: LeaveRequestItem[],
+  schoolId: string | undefined,
+  allowedStudentIds?: ReadonlySet<string>
+): LeaveRequestItem[] {
+  return leaves
+    .filter((lv) => {
+      if (schoolId && lv.schoolId && lv.schoolId !== schoolId) return false;
+      if (allowedStudentIds && !allowedStudentIds.has(lv.studentId)) return false;
+      return true;
+    })
+    .sort((a, b) => {
+      if (a.status === 'pending' && b.status !== 'pending') return -1;
+      if (a.status !== 'pending' && b.status === 'pending') return 1;
+      return b.id.localeCompare(a.id);
+    });
+}
+
+export function countPendingLeaves(leaves: LeaveRequestItem[]): number {
+  return leaves.reduce((acc, lv) => (lv.status === 'pending' ? acc + 1 : acc), 0);
+}
+
+export function groupMessageThreadsByStudent(
+  messages: TeacherMessageItem[],
+  students: Array<{ id: string; nameBn: string; nameEn: string; className: string; roll?: number; schoolId?: string }>,
+  schoolId?: string
+): GuardianMessageThread[] {
+  const stuMap = new Map(students.map((s) => [s.id, s]));
+  const grouped = new Map<string, TeacherMessageItem[]>();
+
+  for (const msg of messages) {
+    if (!msg?.studentId) continue;
+    if (schoolId && msg.schoolId && msg.schoolId !== schoolId) continue;
+    if (!stuMap.has(msg.studentId) && schoolId && msg.schoolId !== schoolId) continue;
+    const list = grouped.get(msg.studentId) ?? [];
+    list.push(msg);
+    grouped.set(msg.studentId, list);
+  }
+
+  const threads: GuardianMessageThread[] = [];
+  for (const [studentId, list] of grouped.entries()) {
+    const sorted = [...list].sort((a, b) => a.id.localeCompare(b.id));
+    const stu = stuMap.get(studentId);
+    threads.push({
+      studentId,
+      studentNameBn: stu?.nameBn || studentId,
+      studentNameEn: stu?.nameEn || stu?.nameBn || studentId,
+      className: stu?.className || '',
+      roll: stu?.roll,
+      messages: sorted,
+      lastMessage: sorted[sorted.length - 1],
+    });
+  }
+
+  return threads.sort((a, b) => b.lastMessage.id.localeCompare(a.lastMessage.id));
+}
+

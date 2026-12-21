@@ -4,6 +4,9 @@ import {
   GUARDIAN_COMM_LIMITS,
   buildFirestoreGuardianMessagePayload,
   buildFirestoreLeaveRequestPayload,
+  countPendingLeaves,
+  filterLeavesForSchool,
+  groupMessageThreadsByStudent,
   mapFirestoreLeaveToItem,
   mapFirestoreMessageToItem,
   mergeGuardianMessagesById,
@@ -108,4 +111,82 @@ test('mapFirestore* and merge* deduplicate optimistic and cloud records cleanly'
   assert.equal(mergedMsgs.length, 2);
   assert.equal(mergedMsgs[0].id, 'msg-100');
   assert.equal(mergedMsgs[1].id, 'msg-200');
+});
+
+test('filterLeavesForSchool, countPendingLeaves, and groupMessageThreadsByStudent isolate by school and sort pending first', () => {
+  const leaves = filterLeavesForSchool(
+    [
+      {
+        id: 'lv-300',
+        schoolId: 'sch-01',
+        studentId: 'STU-1',
+        studentName: 'রাহিম',
+        reasonType: 'অসুস্থতা',
+        dateRange: '2026-12-22',
+        note: 'জ্বর',
+        status: 'approved',
+      },
+      {
+        id: 'lv-100',
+        schoolId: 'sch-01',
+        studentId: 'STU-2',
+        studentName: 'করিম',
+        reasonType: 'পারিবারিক',
+        dateRange: '2026-12-23',
+        note: 'জরুরি কাজ',
+        status: 'pending',
+      },
+      {
+        id: 'lv-999',
+        schoolId: 'sch-99',
+        studentId: 'STU-9',
+        studentName: 'অন্য স্কুল',
+        reasonType: 'ভ্রমণ',
+        dateRange: '2026-12-24',
+        note: 'অন্য',
+        status: 'pending',
+      },
+    ],
+    'sch-01'
+  );
+  assert.equal(leaves.length, 2);
+  assert.equal(leaves[0].id, 'lv-100');
+  assert.equal(countPendingLeaves(leaves), 1);
+
+  const threads = groupMessageThreadsByStudent(
+    [
+      {
+        id: 'msg-1',
+        schoolId: 'sch-01',
+        studentId: 'STU-1',
+        sender: 'guardian',
+        senderName: 'মা',
+        text: 'সালাম স্যার',
+        time: '০৯:০০',
+      },
+      {
+        id: 'msg-2',
+        schoolId: 'sch-01',
+        studentId: 'STU-1',
+        sender: 'teacher',
+        senderName: 'শিক্ষক',
+        text: 'ওয়ালাইকুম সালাম',
+        time: '০৯:০৫',
+      },
+      {
+        id: 'msg-3',
+        schoolId: 'sch-99',
+        studentId: 'STU-9',
+        sender: 'guardian',
+        senderName: 'অন্য অভিভাবক',
+        text: 'অন্য স্কুলের বার্তা',
+        time: '০৯:১০',
+      },
+    ],
+    [{ id: 'STU-1', nameBn: 'রাহিম', nameEn: 'Rahim', className: 'Class 5', roll: 1, schoolId: 'sch-01' }],
+    'sch-01'
+  );
+  assert.equal(threads.length, 1);
+  assert.equal(threads[0].messages.length, 2);
+  assert.equal(threads[0].lastMessage.id, 'msg-2');
 });

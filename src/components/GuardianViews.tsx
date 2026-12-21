@@ -53,6 +53,7 @@ import {
 } from '../utils/academicEngine';
 import { DEFAULT_NOTIFICATION_PREFERENCES } from '../utils/notificationAndNoticeEngine';
 import { pickPrimaryTermOrPublishedExam } from '../utils/examGovernanceEngine';
+import { GuardianTodaySummaryCard } from './GuardianTodaySummaryCard';
 import { resolveSchoolLiveTeachingStatus } from '../utils/schoolOperationsAndScheduleEngine';
 import {
   filterAssignmentsForStudent,
@@ -707,6 +708,17 @@ export const GuardianViews: React.FC<GuardianViewsProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Today's School Summary Card (Spark-Free, zero extra reads) */}
+        <GuardianTodaySummaryCard
+          lang={lang}
+          attendanceHistory={childAttendanceHistory}
+          assignments={childAssignments}
+          fees={childFees}
+          leaveRequests={childLeaves}
+          notices={notices}
+          onSelectTab={onSelectTab}
+        />
 
         {/* Live Class Status + Daily Study Overview */}
         <ParentLiveClassAndDailyStudyWidget

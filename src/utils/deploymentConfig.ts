@@ -405,13 +405,15 @@ export function resolveDeploymentLinksState(
 }
 
 /**
- * Returns true when running on a static-only host (such as GitHub Pages `*.github.io`)
- * without an explicit `VITE_API_BASE_URL` backend override, so client code skips
- * non-existent same-origin `/api/*` probes and reads directly from Firestore/cache.
+ * Returns true when running on a static-only web host (such as GitHub Pages `*.github.io`)
+ * where same-origin `/api/*` endpoints do not exist. Note that `resolveApiUrl` intentionally
+ * returns relative `/api/*` paths in web browsers (only prefixing `VITE_API_BASE_URL` inside
+ * Capacitor native shells), so `*.github.io` must always skip `/api/*` probes and rely on
+ * Firestore + local cache even when CI injects `VITE_API_BASE_URL`.
  */
 export function isStaticHostedWithoutBackend(
   hostnameOverride?: string,
-  configuredBaseUrl?: string
+  _configuredBaseUrl?: string
 ): boolean {
   const host = (
     hostnameOverride ??
@@ -419,12 +421,7 @@ export function isStaticHostedWithoutBackend(
   )
     .trim()
     .toLowerCase();
-  if (!host.endsWith('.github.io')) return false;
-  const apiOverride =
-    configuredBaseUrl !== undefined
-      ? configuredBaseUrl.trim()
-      : (readViteEnvDeploymentOverrides().apiBaseUrl || '').trim();
-  return !apiOverride;
+  return host.endsWith('.github.io');
 }
 
 export function resolveApiUrl(apiPath: string, configuredBaseUrl?: string): string {

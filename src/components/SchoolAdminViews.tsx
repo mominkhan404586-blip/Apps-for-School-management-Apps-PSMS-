@@ -143,6 +143,8 @@ import {
 } from './NotificationCenterView';
 import { AutoIdAttendanceScanner } from './AutoIdAttendanceScanner';
 import { QuickRollCallPanel } from './QuickRollCallPanel';
+import { StaffGuardianInboxPanel } from './StaffGuardianInboxPanel';
+import { PrintableReportCardPanel } from './PrintableReportCardPanel';
 import { NoticeCommunicationCenter } from './NoticeCommunicationCenter';
 import { ExaminationManagementPanel } from './ExaminationManagementPanel';
 import { RoutineManagementSystem } from './RoutineManagementSystem';
@@ -238,6 +240,8 @@ interface SchoolAdminViewsProps {
   onVisitParentDashboard?: (parent: ParentAccountRecord) => void;
   leaveRequests?: LeaveRequestItem[];
   messages?: TeacherMessageItem[];
+  onUpdateLeaveStatus?: (leaveId: string, status: 'approved' | 'rejected') => void;
+  onReplyGuardianMessage?: (studentId: string, text: string) => void;
   onRequestReactivation: (schoolId: string, note: string) => void;
   hasPermission?: (key: PermissionKey) => boolean;
   onVerifyStudent?: (studentId: string, note: string) => void;
@@ -520,6 +524,8 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
   onVisitParentDashboard,
   leaveRequests = [],
   messages = [],
+  onUpdateLeaveStatus,
+  onReplyGuardianMessage,
   onRequestReactivation,
   hasPermission,
   onVerifyStudent,
@@ -2879,15 +2885,24 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
         ) : null}
 
         {activeTab === 'results' && (
-          <AcademicCertificatesDocsPanel
-            lang={lang}
-            school={ownSchool}
-            students={students}
-            exams={exams}
-            classworks={classworks}
-            assignments={assignments}
-            gradingRules={gradingRules}
-          />
+          <div className="space-y-4">
+            <AcademicCertificatesDocsPanel
+              lang={lang}
+              school={ownSchool}
+              students={students}
+              exams={exams}
+              classworks={classworks}
+              assignments={assignments}
+              gradingRules={gradingRules}
+            />
+            <PrintableReportCardPanel
+              lang={lang}
+              school={ownSchool}
+              students={students}
+              exams={exams}
+              gradingRules={gradingRules}
+            />
+          </div>
         )}
       </div>
     );
@@ -3697,6 +3712,16 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
           school={ownSchool}
           students={students}
           teachers={teachers}
+        />
+
+        <StaffGuardianInboxPanel
+          lang={lang}
+          schoolId={ownSchool.id}
+          students={students}
+          leaveRequests={leaveRequests}
+          messages={messages}
+          onUpdateLeaveStatus={onUpdateLeaveStatus}
+          onReplyGuardianMessage={onReplyGuardianMessage}
         />
         {sharedModals}
       </div>

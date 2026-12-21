@@ -116,7 +116,7 @@ test('resolveApiUrl keeps relative /api paths for same-origin web and prefixes c
   assert.equal(isStaticHostedWithoutBackend('mominkhan404586-blip.github.io', ''), true);
   assert.equal(
     isStaticHostedWithoutBackend('mominkhan404586-blip.github.io', VERIFIED_PUBLISHED_WEB_APP_URL),
-    false
+    true
   );
   assert.equal(isStaticHostedWithoutBackend('localhost', ''), false);
   assert.equal(

@@ -72,6 +72,8 @@ import type {
   TeacherRecord,
   TeacherSchoolAssignment,
   TeacherSubjectAssignment,
+  LeaveRequestItem,
+  TeacherMessageItem,
   TeacherSubjectPermissionConfig,
 } from '../types';
 import {
@@ -99,6 +101,8 @@ import {
 } from './NotificationCenterView';
 import { AutoIdAttendanceScanner } from './AutoIdAttendanceScanner';
 import { QuickRollCallPanel } from './QuickRollCallPanel';
+import { StaffGuardianInboxPanel } from './StaffGuardianInboxPanel';
+import { PrintableReportCardPanel } from './PrintableReportCardPanel';
 import { NoticeCommunicationCenter } from './NoticeCommunicationCenter';
 import { ExaminationManagementPanel } from './ExaminationManagementPanel';
 import { RoutineManagementSystem } from './RoutineManagementSystem';
@@ -317,6 +321,10 @@ interface TeacherAcademicWorkspaceProps {
   onAddClassLessonPlanRecord?: (plan: LessonPlanItem) => void;
   onUpdateLessonPlanStatusRecord?: (id: string, status: LessonPlanItem['status']) => void;
   onCreateNoticeRecord?: (notice: NoticeItem) => void;
+  leaveRequests?: LeaveRequestItem[];
+  messages?: TeacherMessageItem[];
+  onUpdateLeaveStatus?: (leaveId: string, status: 'approved' | 'rejected') => void;
+  onReplyGuardianMessage?: (studentId: string, text: string) => void;
 }
 
 export const TeacherAcademicWorkspace: React.FC<TeacherAcademicWorkspaceProps> = ({
@@ -429,6 +437,10 @@ export const TeacherAcademicWorkspace: React.FC<TeacherAcademicWorkspaceProps> =
   onAddClassLessonPlanRecord,
   onUpdateLessonPlanStatusRecord,
   onCreateNoticeRecord,
+  leaveRequests = [],
+  messages = [],
+  onUpdateLeaveStatus,
+  onReplyGuardianMessage,
 }) => {
   const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), []);
   const [inspectedClassName, setInspectedClassName] = useState<string | null>(null);
@@ -709,6 +721,15 @@ export const TeacherAcademicWorkspace: React.FC<TeacherAcademicWorkspaceProps> =
         onTransitionNoticeStatus={onTransitionNoticeStatus ?? (() => {})}
         onMarkNoticeRead={onMarkNoticeRead ?? (() => {})}
       />
+        <StaffGuardianInboxPanel
+          lang={lang}
+          schoolId={scopedSchoolId}
+          students={students}
+          leaveRequests={leaveRequests}
+          messages={messages}
+          onUpdateLeaveStatus={onUpdateLeaveStatus}
+          onReplyGuardianMessage={onReplyGuardianMessage}
+        />
       </div>
     );
   }
@@ -1694,6 +1715,13 @@ export const TeacherAcademicWorkspace: React.FC<TeacherAcademicWorkspaceProps> =
             </div>
           ))}
         </div>
+        <PrintableReportCardPanel
+          lang={lang}
+          school={activeSchool}
+          students={students}
+          exams={exams}
+          gradingRules={gradingRules}
+        />
       </div>
     );
   }

@@ -15128,6 +15128,62 @@ export default function App() {
               onVisitParentDashboard={(par) => handleVisitParentDashboard(par, 'school_admin')}
               leaveRequests={leaveRequests}
               messages={messages}
+              onUpdateLeaveStatus={(leaveId, nextStatus) => {
+                const existing = leaveRequests.find((l) => l.id === leaveId);
+                if (!existing) return;
+                const updated: LeaveRequestItem = {
+                  ...existing,
+                  status: nextStatus,
+                  updatedAt: new Date().toISOString(),
+                };
+                setLeaveRequests((prev) => prev.map((l) => (l.id === leaveId ? updated : l)));
+                const scopeSchoolId = updated.schoolId ?? schoolAdminOwnSchool?.id ?? 'global';
+                void persistMutation({
+                  collection: 'leaveRequests',
+                  action: 'upsert',
+                  item: {
+                    ...(updated as unknown as Record<string, unknown>),
+                    leaveStatusOnly: true,
+                  },
+                  schoolId: scopeSchoolId,
+                  firestoreSync: () => syncStudentLeaveStatusToFirestore(leaveId, nextStatus),
+                  successToast: b(
+                    nextStatus === 'approved' ? 'ছুটির আবেদন অনুমোদিত হয়েছে।' : 'ছুটির আবেদন প্রত্যাখ্যান করা হয়েছে।',
+                    nextStatus === 'approved' ? 'Leave request approved.' : 'Leave request rejected.',
+                    lang
+                  ),
+                  onRollback: () =>
+                    setLeaveRequests((prev) => prev.map((l) => (l.id === leaveId ? existing : l))),
+                });
+              }}
+              onReplyGuardianMessage={(studentId, text) => {
+                const cleanText = text.trim();
+                if (!cleanText) return;
+                const stu = students.find((s) => s.id === studentId);
+                const scopeSchoolId = stu?.schoolId ?? schoolAdminOwnSchool?.id ?? 'global';
+                const schoolObj = schools.find((s) => s.id === scopeSchoolId);
+                const newMsg: TeacherMessageItem = {
+                  id: `msg-${Date.now()}`,
+                  schoolId: scopeSchoolId,
+                  studentId,
+                  sender: 'teacher',
+                  senderName: `${schoolObj?.headTeacher || 'School Admin'} (Admin)`,
+                  text: cleanText,
+                  time: 'এইমাত্র',
+                  createdAt: new Date().toISOString(),
+                };
+                setMessages((prev) => [...prev, newMsg]);
+                void persistMutation({
+                  collection: 'messages',
+                  action: 'upsert',
+                  item: newMsg as unknown as Record<string, unknown>,
+                  schoolId: scopeSchoolId,
+                  firestoreSync: () => syncGuardianMessageToFirestore(newMsg, scopeSchoolId),
+                  successToast: b('অভিভাবকের কাছে উত্তর পাঠানো হয়েছে।', 'Reply sent to guardian.', lang),
+                  onRollback: () =>
+                    setMessages((prev) => prev.filter((m) => m.id !== newMsg.id)),
+                });
+              }}
               onRequestReactivation={handleRequestReactivation}
               onVerifyStudent={(id, note) => handleVerifyStudent(id, note, 'verified')}
               onReissueStudentId={(id) => {
@@ -15356,6 +15412,63 @@ export default function App() {
               onEditNotice={handleEditNotice}
               onTransitionNoticeStatus={handleTransitionNoticeStatus}
               onMarkNoticeRead={handleMarkNoticeRead}
+              leaveRequests={leaveRequests}
+              messages={messages}
+              onUpdateLeaveStatus={(leaveId, nextStatus) => {
+                const existing = leaveRequests.find((l) => l.id === leaveId);
+                if (!existing) return;
+                const updated: LeaveRequestItem = {
+                  ...existing,
+                  status: nextStatus,
+                  updatedAt: new Date().toISOString(),
+                };
+                setLeaveRequests((prev) => prev.map((l) => (l.id === leaveId ? updated : l)));
+                const scopeSchoolId = updated.schoolId ?? teacherActiveSchool?.id ?? 'global';
+                void persistMutation({
+                  collection: 'leaveRequests',
+                  action: 'upsert',
+                  item: {
+                    ...(updated as unknown as Record<string, unknown>),
+                    leaveStatusOnly: true,
+                  },
+                  schoolId: scopeSchoolId,
+                  firestoreSync: () => syncStudentLeaveStatusToFirestore(leaveId, nextStatus),
+                  successToast: b(
+                    nextStatus === 'approved' ? 'ছুটির আবেদন অনুমোদিত হয়েছে।' : 'ছুটির আবেদন প্রত্যাখ্যান করা হয়েছে।',
+                    nextStatus === 'approved' ? 'Leave request approved.' : 'Leave request rejected.',
+                    lang
+                  ),
+                  onRollback: () =>
+                    setLeaveRequests((prev) => prev.map((l) => (l.id === leaveId ? existing : l))),
+                });
+              }}
+              onReplyGuardianMessage={(studentId, text) => {
+                const cleanText = text.trim();
+                if (!cleanText) return;
+                const stu = students.find((s) => s.id === studentId);
+                const scopeSchoolId = stu?.schoolId ?? teacherActiveSchool?.id ?? 'global';
+                const newMsg: TeacherMessageItem = {
+                  id: `msg-${Date.now()}`,
+                  schoolId: scopeSchoolId,
+                  studentId,
+                  sender: 'teacher',
+                  senderName: `${activeTeacherRecord?.nameBn || 'Class Teacher'} (Teacher)`,
+                  text: cleanText,
+                  time: 'এইমাত্র',
+                  createdAt: new Date().toISOString(),
+                };
+                setMessages((prev) => [...prev, newMsg]);
+                void persistMutation({
+                  collection: 'messages',
+                  action: 'upsert',
+                  item: newMsg as unknown as Record<string, unknown>,
+                  schoolId: scopeSchoolId,
+                  firestoreSync: () => syncGuardianMessageToFirestore(newMsg, scopeSchoolId),
+                  successToast: b('অভিভাবকের কাছে উত্তর পাঠানো হয়েছে।', 'Reply sent to guardian.', lang),
+                  onRollback: () =>
+                    setMessages((prev) => prev.filter((m) => m.id !== newMsg.id)),
+                });
+              }}
               onCreateLocalExam={handleCreateLocalExam}
               masterRoutines={masterRoutines}
               schools={schools}
