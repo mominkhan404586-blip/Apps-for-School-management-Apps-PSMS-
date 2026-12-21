@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Loader2, MessageSquareText, Radio, Send, Users } from 'lucide-react';
 import type { Language, Role, SchoolRecord, StudentRecord, TeacherRecord } from '../types';
 import { b } from '../i18n/translations';
-import { resolveApiUrl } from '../utils/deploymentConfig';
+import { isStaticHostedWithoutBackend, resolveApiUrl } from '../utils/deploymentConfig';
 import { authorizedApiFetch, hasVerifiedFirebaseAuthSession } from '../utils/apiAuthClient';
 import {
   buildAudienceSmsRecipients,
@@ -90,6 +90,7 @@ export const BulkSmsDispatchPanel: React.FC<BulkSmsDispatchPanelProps> = ({
   const bodyCheck = useMemo(() => sanitizeSmsBody(message), [message]);
 
   useEffect(() => {
+    if (isStaticHostedWithoutBackend()) return;
     let active = true;
     fetch(resolveApiUrl('/api/sms/config-status'))
       .then((r) => (r.ok ? r.json() : null))

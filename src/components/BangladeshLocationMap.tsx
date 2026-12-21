@@ -44,7 +44,8 @@ const geoCache: Partial<Record<'divisions' | 'districts' | 'upazilas', GeoCollec
 async function loadGeoLevel(level: 'divisions' | 'districts' | 'upazilas'): Promise<GeoCollection | null> {
   if (geoCache[level]) return geoCache[level]!;
   try {
-    const res = await fetch(`/data/bd-locations/geo/${level}.geojson`);
+    const base = import.meta.env.BASE_URL || '/';
+    const res = await fetch(`${base.endsWith('/') ? base : `${base}/`}data/bd-locations/geo/${level}.geojson`);
     if (!res.ok) return null;
     const data = (await res.json()) as GeoCollection;
     geoCache[level] = data;

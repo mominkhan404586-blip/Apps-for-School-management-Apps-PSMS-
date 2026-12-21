@@ -7,6 +7,7 @@ import {
   ANDROID_APP_VERSION,
   VERIFIED_GITHUB_APK_RELEASE_URL,
   VERIFIED_PUBLISHED_WEB_APP_URL,
+  isStaticHostedWithoutBackend,
   resolveAndroidApkDownloadUrl,
   resolveApiUrl,
   resolveLiveWebAppUrl,
@@ -32,6 +33,7 @@ export const DashboardAppQuickAccessCard: React.FC<DashboardAppQuickAccessCardPr
   const [copiedWeb, setCopiedWeb] = useState<boolean>(false);
 
   useEffect(() => {
+    if (isStaticHostedWithoutBackend()) return;
     let mounted = true;
     fetch(resolveApiUrl('/api/deployment'))
       .then((res) => (res.ok ? res.json() : null))

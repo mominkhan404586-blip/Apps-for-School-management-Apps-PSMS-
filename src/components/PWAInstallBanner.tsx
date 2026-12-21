@@ -5,6 +5,7 @@ import type { Language } from '../types';
 import { b } from '../i18n/translations';
 import {
   VERIFIED_GITHUB_APK_RELEASE_URL,
+  isStaticHostedWithoutBackend,
   resolveAndroidApkDownloadUrl,
   resolveApiUrl,
 } from '../utils/deploymentConfig';
@@ -24,6 +25,7 @@ function useDeploymentApkStatus() {
     );
 
   useEffect(() => {
+    if (isStaticHostedWithoutBackend()) return;
     let mounted = true;
     fetch(resolveApiUrl('/api/deployment'))
       .then((res) => (res.ok ? res.json() : null))

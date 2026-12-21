@@ -22,6 +22,7 @@ import {
   VERIFIED_GITHUB_APK_RELEASE_URL,
   VERIFIED_PUBLISHED_WEB_APP_URL,
   buildSocialShareUrls,
+  isStaticHostedWithoutBackend,
   resolveAndroidApkDownloadUrl,
   resolveApiUrl,
   resolveLiveWebAppUrl,
@@ -54,7 +55,7 @@ export const AppDownloadAndShareModal: React.FC<AppDownloadAndShareModalProps> =
   const [apkQrDataUrl, setApkQrDataUrl] = useState<string>('');
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || isStaticHostedWithoutBackend()) return;
     let mounted = true;
     fetch(resolveApiUrl('/api/deployment'))
       .then((res) => (res.ok ? res.json() : null))

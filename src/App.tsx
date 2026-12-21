@@ -487,6 +487,7 @@ import {
 } from './utils/devicePreviewEngine';
 import {
   detectDeploymentEnvironment,
+  isStaticHostedWithoutBackend,
   resolveAndroidApkDownloadUrl,
   resolveApiUrl,
   resolveLiveWebAppUrl,
@@ -1220,6 +1221,7 @@ export default function App() {
   ]);
 
   useEffect(() => {
+    if (isStaticHostedWithoutBackend()) return;
     let mounted = true;
     fetch(resolveApiUrl('/api/settings'))
       .then((res) => (res.ok ? res.json() : null))

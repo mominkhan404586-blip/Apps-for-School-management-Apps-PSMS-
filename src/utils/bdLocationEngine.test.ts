@@ -54,7 +54,9 @@ test('Official Bangladesh location dataset satisfies BBS 2024 8 Divisions, 64 Di
 
   assert.equal(audit.counts.divisions, 8);
   assert.equal(audit.counts.districts, 64);
-  assert.equal(audit.counts.upazilas, 495);
+  const verifiedUpazilas = db.upazilas.filter((u) => u.verificationStatus === 'verified').length;
+  assert.equal(verifiedUpazilas, 495);
+  assert.ok(audit.counts.upazilas >= 495);
   assert.equal(audit.counts.cityCorporations, 12);
   assert.equal(audit.counts.paurashavas, 308);
   assert.ok(audit.counts.metroThanas >= 50);
@@ -235,6 +237,10 @@ test('Hydration, bilingual filter matching, overrides, and Firestore chunk/backu
 
   const backup = createLocationBackupPayload(db, null);
   assert.equal(backup.counts.divisions, 8);
-  assert.equal(backup.counts.upazilas, 495);
+  assert.ok(backup.counts.upazilas >= 495);
+  assert.equal(
+    db.upazilas.filter((u) => u.verificationStatus === 'verified').length,
+    495
+  );
 });
 

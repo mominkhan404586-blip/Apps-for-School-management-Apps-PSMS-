@@ -404,6 +404,29 @@ export function resolveDeploymentLinksState(
   };
 }
 
+/**
+ * Returns true when running on a static-only host (such as GitHub Pages `*.github.io`)
+ * without an explicit `VITE_API_BASE_URL` backend override, so client code skips
+ * non-existent same-origin `/api/*` probes and reads directly from Firestore/cache.
+ */
+export function isStaticHostedWithoutBackend(
+  hostnameOverride?: string,
+  configuredBaseUrl?: string
+): boolean {
+  const host = (
+    hostnameOverride ??
+    (typeof window !== 'undefined' ? window.location.hostname : '')
+  )
+    .trim()
+    .toLowerCase();
+  if (!host.endsWith('.github.io')) return false;
+  const apiOverride =
+    configuredBaseUrl !== undefined
+      ? configuredBaseUrl.trim()
+      : (readViteEnvDeploymentOverrides().apiBaseUrl || '').trim();
+  return !apiOverride;
+}
+
 export function resolveApiUrl(apiPath: string, configuredBaseUrl?: string): string {
   const trimmedPath = String(apiPath ?? '').trim();
   if (/^https?:\/\//i.test(trimmedPath)) {

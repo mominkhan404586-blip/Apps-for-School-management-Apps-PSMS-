@@ -1,5 +1,5 @@
 import { auth, getFirebaseIdToken } from '../firebase';
-import { resolveApiUrl } from './deploymentConfig';
+import { isStaticHostedWithoutBackend, resolveApiUrl } from './deploymentConfig';
 
 export const PORTAL_API_TOKEN_STORAGE_KEY = 'psms_portal_api_token_v1';
 
@@ -66,6 +66,16 @@ export async function authorizedApiFetch(
   init: RequestInit = {}
 ): Promise<Response> {
   const resolvedUrl = resolveApiUrl(apiPath);
+  if (isStaticHostedWithoutBackend() && resolvedUrl.startsWith('/api/')) {
+    return new Response(
+      JSON.stringify({ ok: false, error: 'STATIC_HOST_NO_BACKEND' }),
+      {
+        status: 503,
+        statusText: 'Static host has no Express backend',
+        headers: { 'Content-Type': 'application/json' },
+      }
+    );
+  }
   const headers = new Headers(init.headers ?? {});
   const hasExplicitAuth = headers.has('Authorization');
   let usedPortalToken = false;

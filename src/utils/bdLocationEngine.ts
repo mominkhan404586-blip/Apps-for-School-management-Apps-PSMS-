@@ -657,7 +657,12 @@ export async function loadCompleteBangladeshLocations(options?: {
   basePath?: string;
 }): Promise<BdLocationDatasetBundle> {
   const overrides = loadSavedLocationOverrides();
-  const baseUrl = (options?.basePath || '/data/bd-locations').replace(/\/$/, '');
+  const runtimeBase =
+    (typeof import.meta !== 'undefined' &&
+      (import.meta as { env?: { BASE_URL?: string } }).env?.BASE_URL) ||
+    '/';
+  const defaultBasePath = `${runtimeBase.endsWith('/') ? runtimeBase : `${runtimeBase}/`}data/bd-locations`;
+  const baseUrl = (options?.basePath || defaultBasePath).replace(/\/$/, '');
 
   if (!options?.forceNetworkRefresh) {
     const cached = await loadLocationBundleFromIndexedDb();

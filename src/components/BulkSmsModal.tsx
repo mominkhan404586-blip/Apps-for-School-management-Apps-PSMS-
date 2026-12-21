@@ -28,7 +28,7 @@ import {
   type BulkSmsLogEntry,
   type SmsGatewayProvider,
 } from '../utils/bulkSmsEngine';
-import { resolveApiUrl } from '../utils/deploymentConfig';
+import { isStaticHostedWithoutBackend, resolveApiUrl } from '../utils/deploymentConfig';
 import { authorizedApiFetch, hasVerifiedFirebaseAuthSession } from '../utils/apiAuthClient';
 import { b } from '../i18n/translations';
 
@@ -90,7 +90,7 @@ export const BulkSmsModal: React.FC<BulkSmsModalProps> = ({
   }, [open, initialAudience, initialClassFilter, lang, school.nameBn, school.nameEn]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || isStaticHostedWithoutBackend()) return;
     let mounted = true;
     fetch(resolveApiUrl('/api/sms/config-status'))
       .then((res) => (res.ok ? res.json() : null))

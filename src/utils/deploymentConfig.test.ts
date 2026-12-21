@@ -14,6 +14,7 @@ import {
   detectRuntimeEnvironment,
   isPlaceholderOrFakeUrl,
   isRetiredDeploymentUrl,
+  isStaticHostedWithoutBackend,
   resolveAndroidApkDownloadUrl,
   resolveApiUrl,
   resolveDeploymentLinksState,
@@ -111,6 +112,16 @@ test('resolveApiUrl keeps relative /api paths for same-origin web and prefixes c
   assert.equal(
     resolveApiUrl('/api/settings', `${VERIFIED_PUBLISHED_WEB_APP_URL}/`),
     `${VERIFIED_PUBLISHED_WEB_APP_URL}/api/settings`
+  );
+  assert.equal(isStaticHostedWithoutBackend('mominkhan404586-blip.github.io', ''), true);
+  assert.equal(
+    isStaticHostedWithoutBackend('mominkhan404586-blip.github.io', VERIFIED_PUBLISHED_WEB_APP_URL),
+    false
+  );
+  assert.equal(isStaticHostedWithoutBackend('localhost', ''), false);
+  assert.equal(
+    isStaticHostedWithoutBackend('ais-pre-4w57xuvknnfzbbvhv73pty-549117009752.asia-east1.run.app', ''),
+    false
   );
 });
 

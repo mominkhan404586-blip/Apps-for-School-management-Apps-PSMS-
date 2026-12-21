@@ -70,6 +70,7 @@ import {
 } from '../utils/settingsEngine';
 import {
   createDefaultDeploymentLinksRecord,
+  isStaticHostedWithoutBackend,
   readViteEnvDeploymentOverrides,
   resolveApiUrl,
   resolveDeploymentLinksState,
@@ -422,6 +423,10 @@ export const SettingsCenterView: React.FC<SettingsCenterViewProps> = ({
   }, [visibleCategories, activeCategory]);
 
   useEffect(() => {
+    if (isStaticHostedWithoutBackend()) {
+      setBackendStatus({ ok: false });
+      return;
+    }
     let mounted = true;
     fetch(resolveApiUrl('/api/health'))
       .then((res) => (res.ok ? res.json() : null))
