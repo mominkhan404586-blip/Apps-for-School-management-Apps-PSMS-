@@ -1244,6 +1244,39 @@
       "properties": {
         "status": { "type": "string", "maxLength": 32 }
       }
+    },
+    "StudentLeaveRequest": {
+      "title": "StudentLeaveRequest",
+      "description": "Guardian-submitted student leave application synced across devices and reviewed by school staff.",
+      "type": "object",
+      "properties": {
+        "leaveId": { "type": "string", "maxLength": 64 },
+        "schoolId": { "type": "string", "maxLength": 64 },
+        "studentId": { "type": "string", "maxLength": 64 },
+        "studentName": { "type": "string", "maxLength": 120 },
+        "reasonType": { "type": "string", "maxLength": 80 },
+        "dateRange": { "type": "string", "maxLength": 80 },
+        "note": { "type": "string", "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "ownerUid": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["leaveId", "schoolId", "studentId", "studentName", "reasonType", "dateRange", "note", "status", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "GuardianMessage": {
+      "title": "GuardianMessage",
+      "description": "Immutable two-way message between a linked guardian and school staff for a student.",
+      "type": "object",
+      "properties": {
+        "messageId": { "type": "string", "maxLength": 64 },
+        "schoolId": { "type": "string", "maxLength": 64 },
+        "studentId": { "type": "string", "maxLength": 64 },
+        "sender": { "type": "string", "enum": ["guardian", "teacher"] },
+        "senderName": { "type": "string", "maxLength": 120 },
+        "text": { "type": "string", "maxLength": 1000 },
+        "time": { "type": "string", "maxLength": 64 },
+        "ownerUid": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["messageId", "schoolId", "studentId", "sender", "senderName", "text", "time", "ownerUid", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -1446,6 +1479,14 @@
     "/test/{docId}": {
       "schema": { "$ref": "#/entities/ConnectionProbe" },
       "description": "Single read-only Firestore startup connectivity probe document."
+    },
+    "/student_leave_requests/{leaveId}": {
+      "schema": { "$ref": "#/entities/StudentLeaveRequest" },
+      "description": "Guardian-submitted student leave requests readable by the linked family and school staff."
+    },
+    "/guardian_messages/{messageId}": {
+      "schema": { "$ref": "#/entities/GuardianMessage" },
+      "description": "Immutable two-way guardian-teacher messages scoped strictly by school and student."
     }
   }
 }

@@ -171,6 +171,12 @@ import {
   shouldDispatchLocalAlert,
 } from './utils/localNotificationEngine';
 import {
+  mapFirestoreLeaveToItem,
+  mapFirestoreMessageToItem,
+  mergeGuardianMessagesById,
+  mergeLeaveRequestsById,
+} from './utils/guardianCommEngine';
+import {
   createExamWithGovernance,
   getVisibleExamsForRole,
   setCentralTermExamPublished,
@@ -310,6 +316,7 @@ import {
   subscribeFirestoreExamRoutines,
   subscribeFirestoreExams,
   subscribeFirestoreFees,
+  subscribeFirestoreGuardianMessages,
   subscribeFirestoreLessons,
   subscribeFirestoreMediaAssets,
   subscribeFirestoreNotices,
@@ -319,6 +326,7 @@ import {
   subscribeFirestoreRoutines,
   subscribeFirestoreSchoolConfigs,
   subscribeFirestoreSchools,
+  subscribeFirestoreStudentLeaveRequests,
   subscribeFirestoreStudents,
   subscribeFirestoreSubjects,
   subscribeFirestoreTeacherAssignments,
@@ -334,6 +342,7 @@ import {
   syncExamRoutineToFirestore,
   syncExamToFirestore,
   syncFeeToFirestore,
+  syncGuardianMessageToFirestore,
   syncHomeworkStatusToFirestore,
   syncLessonToFirestore,
   syncNoticeToFirestore,
@@ -345,6 +354,8 @@ import {
   syncSchoolHierarchyToFirestore,
   syncSchoolSubjectHierarchyToFirestore,
   syncSchoolToFirestore,
+  syncStudentLeaveRequestToFirestore,
+  syncStudentLeaveStatusToFirestore,
   syncStudentToFirestore,
   syncStudentWithEnrollmentAtomicToFirestore,
   syncSubjectToFirestore,
@@ -1671,6 +1682,17 @@ export default function App() {
               return syncHomeworkStatusToFirestore(item.id, item.status);
             }
             return syncLessonToFirestore('homework', item as unknown as AssignmentItem, sid);
+          case 'leaveRequests':
+            if (
+              item.leaveStatusOnly === true &&
+              typeof item.id === 'string' &&
+              (item.status === 'pending' || item.status === 'approved' || item.status === 'rejected')
+            ) {
+              return syncStudentLeaveStatusToFirestore(item.id, item.status);
+            }
+            return syncStudentLeaveRequestToFirestore(item as unknown as LeaveRequestItem, sid);
+          case 'messages':
+            return syncGuardianMessageToFirestore(item as unknown as TeacherMessageItem, sid);
           case 'teacherAssignments':
             return syncTeacherAssignmentToFirestore('subject_assignment', item as unknown as TeacherSubjectAssignment, sid);
           case 'teacherSchoolAssignments':
@@ -4248,6 +4270,34 @@ export default function App() {
       fsScope
     );
 
+    const unsubLeaveRequests = subscribeFirestoreStudentLeaveRequests(
+      (rows) => {
+        if (!rows || rows.length === 0) return;
+        const mapped = rows
+          .map((r) => mapFirestoreLeaveToItem(r))
+          .filter((x): x is LeaveRequestItem => Boolean(x));
+        if (mapped.length > 0) {
+          setLeaveRequests((prev) => mergeLeaveRequestsById(prev, mapped));
+        }
+      },
+      handleFirestoreListenerError,
+      fsScope
+    );
+
+    const unsubGuardianMessages = subscribeFirestoreGuardianMessages(
+      (rows) => {
+        if (!rows || rows.length === 0) return;
+        const mapped = rows
+          .map((r) => mapFirestoreMessageToItem(r))
+          .filter((x): x is TeacherMessageItem => Boolean(x));
+        if (mapped.length > 0) {
+          setMessages((prev) => mergeGuardianMessagesById(prev, mapped));
+        }
+      },
+      handleFirestoreListenerError,
+      fsScope
+    );
+
     const unsubSchoolConfigs = subscribeFirestoreSchoolConfigs(
       (rows) => {
         if (!rows || rows.length === 0) return;
@@ -4400,6 +4450,8 @@ export default function App() {
       unsubResults();
       unsubResultSubmissions();
       unsubFees();
+      unsubLeaveRequests();
+      unsubGuardianMessages();
       unsubSchoolConfigs();
       unsubApplications();
     };
@@ -15443,26 +15495,61 @@ export default function App() {
               notices={notices}
               leaveRequests={leaveRequests}
               onSubmitLeaveRequest={(req) => {
-                setLeaveRequests((prev) => [
-                  { ...req, id: `lv-${Date.now()}`, status: 'pending' },
-                  ...prev,
-                ]);
-                showToast(b('ছুটির আবেদন শ্রেণি শিক্ষকের কাছে পাঠানো হয়েছে।', 'Leave request sent to class teacher.', lang));
+                const scopeSchoolId = activeGuardianChild?.schoolId ?? 'global';
+                const newLeave: LeaveRequestItem = {
+                  ...req,
+                  id: `lv-${Date.now()}`,
+                  schoolId: scopeSchoolId,
+                  status: 'pending',
+                  createdAt: new Date().toISOString(),
+                };
+                setLeaveRequests((prev) => [newLeave, ...prev]);
+                void persistMutation({
+                  collection: 'leaveRequests',
+                  action: 'upsert',
+                  item: newLeave as unknown as Record<string, unknown>,
+                  schoolId: scopeSchoolId,
+                  firestoreSync: () => syncStudentLeaveRequestToFirestore(newLeave, scopeSchoolId),
+                  successToast: b(
+                    'ছুটির আবেদন ক্লাউড ডাটাবেজে সংরক্ষিত ও শ্রেণি শিক্ষকের কাছে পাঠানো হয়েছে।',
+                    'Leave request saved & sent to class teacher.',
+                    lang
+                  ),
+                  onRollback: () =>
+                    setLeaveRequests((prev) => prev.filter((item) => item.id !== newLeave.id)),
+                });
               }}
               messages={messages}
               onSendMessage={(text) => {
                 if (!activeGuardianChild) return;
-                setMessages((prev) => [
-                  ...prev,
-                  {
-                    id: `msg-${Date.now()}`,
-                    studentId: activeGuardianChild.id,
-                    sender: 'guardian',
-                    senderName: `${activeParentRecord?.name || guardianProfile.displayName || 'Parent'} (Parent)`,
-                    text,
-                    time: 'এইমাত্র',
-                  },
-                ]);
+                const cleanText = text.trim();
+                if (!cleanText) return;
+                const scopeSchoolId = activeGuardianChild.schoolId ?? 'global';
+                const newMsg: TeacherMessageItem = {
+                  id: `msg-${Date.now()}`,
+                  schoolId: scopeSchoolId,
+                  studentId: activeGuardianChild.id,
+                  sender: 'guardian',
+                  senderName: `${activeParentRecord?.name || guardianProfile.displayName || 'Parent'} (Parent)`,
+                  text: cleanText,
+                  time: 'এইমাত্র',
+                  createdAt: new Date().toISOString(),
+                };
+                setMessages((prev) => [...prev, newMsg]);
+                void persistMutation({
+                  collection: 'messages',
+                  action: 'upsert',
+                  item: newMsg as unknown as Record<string, unknown>,
+                  schoolId: scopeSchoolId,
+                  firestoreSync: () => syncGuardianMessageToFirestore(newMsg, scopeSchoolId),
+                  successToast: b(
+                    'বার্তাটি ক্লাউড ডাটাবেজে সংরক্ষিত ও শিক্ষকের কাছে পাঠানো হয়েছে।',
+                    'Message saved & sent to teacher.',
+                    lang
+                  ),
+                  onRollback: () =>
+                    setMessages((prev) => prev.filter((item) => item.id !== newMsg.id)),
+                });
               }}
               onLinkChildByCode={handleLinkChildByCode}
               school={

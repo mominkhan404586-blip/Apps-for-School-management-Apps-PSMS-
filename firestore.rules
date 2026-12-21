@@ -813,6 +813,45 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidStudentLeaveRequest(data) {
+      return data.keys().hasAll([
+          'leaveId', 'schoolId', 'studentId', 'studentName', 'reasonType', 'dateRange', 'note', 'status', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'leaveId', 'schoolId', 'studentId', 'studentName', 'reasonType', 'dateRange', 'note', 'status', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.leaveId) && data.leaveId.size() <= 64
+        && isValidId(data.schoolId) && data.schoolId.size() <= 64
+        && isValidId(data.studentId) && data.studentId.size() <= 64
+        && isValidId(data.ownerUid)
+        && data.studentName is string && data.studentName.size() <= 120
+        && data.reasonType is string && data.reasonType.size() <= 80
+        && data.dateRange is string && data.dateRange.size() <= 80
+        && data.note is string && data.note.size() <= 1000
+        && data.status in ['pending', 'approved', 'rejected']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGuardianMessage(data) {
+      return data.keys().hasAll([
+          'messageId', 'schoolId', 'studentId', 'sender', 'senderName', 'text', 'time', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'messageId', 'schoolId', 'studentId', 'sender', 'senderName', 'text', 'time', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.messageId) && data.messageId.size() <= 64
+        && isValidId(data.schoolId) && data.schoolId.size() <= 64
+        && isValidId(data.studentId) && data.studentId.size() <= 64
+        && isValidId(data.ownerUid)
+        && data.sender in ['guardian', 'teacher']
+        && data.senderName is string && data.senderName.size() <= 120
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 1000
+        && data.time is string && data.time.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidExamRoutineRecord(data) {
       return data.keys().hasAll(['routineId', 'schoolId', 'ownerUid', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
@@ -2806,6 +2845,54 @@ service cloud.firestore {
 
       allow update: if false;
       allow delete: if isValidId(entryId) && (isSuperCentralAdmin() || isEffectiveSchoolAdminOf(existing().schoolId));
+    }
+
+    match /student_leave_requests/{leaveId} {
+      allow get: if isVerifiedUser() && isValidId(leaveId) && (resource == null || existing().ownerUid == request.auth.uid || isAnyAdmin() || isSchoolStaffOf(existing().schoolId) || isGuardianOfStudent(existing().studentId, existing().schoolId));
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isAnyAdmin() || isListedSchoolStaffOf(existing().schoolId) || isGuardianOfStudent(existing().studentId, existing().schoolId));
+
+      allow create: if isVerifiedUser()
+        && isValidId(leaveId)
+        && isValidStudentLeaveRequest(incoming())
+        && incoming().leaveId == leaveId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isSuperCentralAdmin() || isSchoolStaffOf(incoming().schoolId) || isGuardianOfStudent(incoming().studentId, incoming().schoolId));
+
+      allow update: if isVerifiedUser()
+        && isValidId(leaveId)
+        && isValidStudentLeaveRequest(incoming())
+        && incoming().leaveId == existing().leaveId
+        && incoming().schoolId == existing().schoolId
+        && incoming().studentId == existing().studentId
+        && incoming().ownerUid == existing().ownerUid
+        && hasImmutableCreatedAt()
+        && incoming().updatedAt == request.time
+        && (isSuperCentralAdmin() || isSchoolStaffOf(existing().schoolId));
+
+      allow delete: if isValidId(leaveId) && (isSuperCentralAdmin() || isEffectiveSchoolAdminOf(existing().schoolId));
+    }
+
+    match /guardian_messages/{messageId} {
+      allow get: if isVerifiedUser() && isValidId(messageId) && (resource == null || existing().ownerUid == request.auth.uid || isAnyAdmin() || isSchoolStaffOf(existing().schoolId) || isGuardianOfStudent(existing().studentId, existing().schoolId));
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isAnyAdmin() || isListedSchoolStaffOf(existing().schoolId) || isGuardianOfStudent(existing().studentId, existing().schoolId));
+
+      allow create: if isVerifiedUser()
+        && isValidId(messageId)
+        && isValidGuardianMessage(incoming())
+        && incoming().messageId == messageId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (incoming().sender == 'guardian' && isGuardianOfStudent(incoming().studentId, incoming().schoolId))
+          || (incoming().sender == 'teacher' && (isSuperCentralAdmin() || isSchoolStaffOf(incoming().schoolId)))
+        );
+
+      allow update: if false;
+      allow delete: if isValidId(messageId) && (isSuperCentralAdmin() || isEffectiveSchoolAdminOf(existing().schoolId));
     }
   }
 }

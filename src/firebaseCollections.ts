@@ -90,6 +90,10 @@ import {
   type ApprovalDecision,
   type SchoolConfigRecordKind,
 } from './utils/firebaseDataSync';
+import {
+  buildFirestoreGuardianMessagePayload,
+  buildFirestoreLeaveRequestPayload,
+} from './utils/guardianCommEngine';
 import type {
   AcademicCalendarEvent,
   AcademicSubjectConfig,
@@ -107,6 +111,7 @@ import type {
   ExamRoutineRecord,
   FeeRecord,
   GradingRuleItem,
+  LeaveRequestItem,
   LessonPlanItem,
   MasterRoutineRecord,
   NoticeItem,
@@ -118,6 +123,7 @@ import type {
   SchoolSubjectRecord,
   StudentAttendanceHistoryEntry,
   StudentEnrollmentRecord,
+  TeacherMessageItem,
   StudentRecord,
   SubjectResultSubmission,
   SubstitutePermissionRecord,
@@ -1115,6 +1121,149 @@ export async function syncHomeworkStatusToFirestore(
   }
 }
 
+/**
+ * Persists a guardian-submitted student leave request (`status` must start as `pending` per rules).
+ */
+export async function syncStudentLeaveRequestToFirestore(
+  item: LeaveRequestItem,
+  fallbackSchoolId = 'global'
+): Promise<CloudSyncOutcome> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    return {
+      ok: false,
+      errorCode: 'NOT_AUTHENTICATED',
+      errorMessage: 'Verified Firebase sign-in required.',
+    };
+  }
+  const payload = buildFirestoreLeaveRequestPayload(
+    { ...item, status: 'pending' },
+    user.uid,
+    fallbackSchoolId
+  );
+  const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  try {
+    await setDoc(doc(db, 'student_leave_requests', payload.leaveId), {
+      ...payload,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    recordFirestoreLatency(
+      (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt,
+      'write'
+    );
+    return { ok: true };
+  } catch (err) {
+    recordFirestoreLatency(
+      (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt,
+      'write'
+    );
+    const code = (err as { code?: string })?.code ?? 'unknown';
+    const message = err instanceof Error ? err.message : String(err);
+    recordDiagnosticEvent({
+      category: 'firestore_write',
+      severity: 'error',
+      code: code.toUpperCase(),
+      message,
+      path: `student_leave_requests/${payload.leaveId}`,
+    });
+    const errorCode: CloudSyncErrorCode =
+      code === 'permission-denied'
+        ? 'PERMISSION_DENIED'
+        : code === 'unavailable' || code === 'deadline-exceeded'
+          ? 'NETWORK_ERROR'
+          : 'WRITE_FAILED';
+    return { ok: false, errorCode, errorMessage: message };
+  }
+}
+
+/**
+ * Allows school staff/admin to approve or reject a leave request without overwriting guardian metadata.
+ */
+export async function syncStudentLeaveStatusToFirestore(
+  leaveId: string,
+  status: 'pending' | 'approved' | 'rejected'
+): Promise<CloudSyncOutcome> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    return {
+      ok: false,
+      errorCode: 'NOT_AUTHENTICATED',
+      errorMessage: 'Verified Firebase sign-in required.',
+    };
+  }
+  const safeId = sanitizeFirestoreId(leaveId, 'lv').slice(0, 64);
+  try {
+    await updateDoc(doc(db, 'student_leave_requests', safeId), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+    return { ok: true };
+  } catch (err) {
+    const code = (err as { code?: string })?.code ?? 'unknown';
+    const message = err instanceof Error ? err.message : String(err);
+    const errorCode: CloudSyncErrorCode =
+      code === 'permission-denied'
+        ? 'PERMISSION_DENIED'
+        : code === 'unavailable' || code === 'deadline-exceeded'
+          ? 'NETWORK_ERROR'
+          : 'WRITE_FAILED';
+    return { ok: false, errorCode, errorMessage: message };
+  }
+}
+
+/**
+ * Persists an immutable two-way guardian <-> teacher message document.
+ */
+export async function syncGuardianMessageToFirestore(
+  item: TeacherMessageItem,
+  fallbackSchoolId = 'global'
+): Promise<CloudSyncOutcome> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    return {
+      ok: false,
+      errorCode: 'NOT_AUTHENTICATED',
+      errorMessage: 'Verified Firebase sign-in required.',
+    };
+  }
+  const payload = buildFirestoreGuardianMessagePayload(item, user.uid, fallbackSchoolId);
+  const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  try {
+    await setDoc(doc(db, 'guardian_messages', payload.messageId), {
+      ...payload,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    recordFirestoreLatency(
+      (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt,
+      'write'
+    );
+    return { ok: true };
+  } catch (err) {
+    recordFirestoreLatency(
+      (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt,
+      'write'
+    );
+    const code = (err as { code?: string })?.code ?? 'unknown';
+    const message = err instanceof Error ? err.message : String(err);
+    recordDiagnosticEvent({
+      category: 'firestore_write',
+      severity: 'error',
+      code: code.toUpperCase(),
+      message,
+      path: `guardian_messages/${payload.messageId}`,
+    });
+    const errorCode: CloudSyncErrorCode =
+      code === 'permission-denied'
+        ? 'PERMISSION_DENIED'
+        : code === 'unavailable' || code === 'deadline-exceeded'
+          ? 'NETWORK_ERROR'
+          : 'WRITE_FAILED';
+    return { ok: false, errorCode, errorMessage: message };
+  }
+}
+
 export async function syncExamRoutineToFirestore(
   routine: ExamRoutineRecord
 ): Promise<CloudSyncOutcome> {
@@ -1925,7 +2074,13 @@ function buildScopedConstraints(
   ) {
     return null;
   }
-  if (scope?.role === 'guardian' && (collectionName === 'attendance' || collectionName === 'results')) {
+  if (
+    scope?.role === 'guardian' &&
+    (collectionName === 'attendance' ||
+      collectionName === 'results' ||
+      collectionName === 'student_leave_requests' ||
+      collectionName === 'guardian_messages')
+  ) {
     const childIds = Array.from(
       new Set(
         [scope.studentId, ...(scope.linkedStudentIds ?? [])]
@@ -1934,6 +2089,17 @@ function buildScopedConstraints(
       )
     );
     if (childIds.length === 0) return null;
+    if (
+      (collectionName === 'student_leave_requests' || collectionName === 'guardian_messages') &&
+      !cleanSchoolId
+    ) {
+      return null;
+    }
+    if (collectionName === 'student_leave_requests' || collectionName === 'guardian_messages') {
+      return childIds.length === 1
+        ? [where('schoolId', '==', cleanSchoolId), where('studentId', '==', childIds[0]), limit(maxLimit)]
+        : [where('schoolId', '==', cleanSchoolId), where('studentId', 'in', childIds.slice(0, 10)), limit(maxLimit)];
+    }
     return childIds.length === 1
       ? [where('studentId', '==', childIds[0]), limit(maxLimit)]
       : [where('studentId', 'in', childIds.slice(0, 10)), limit(maxLimit)];
@@ -2211,6 +2377,22 @@ export function subscribeFirestoreSchoolConfigs(
   scope?: FirestoreQueryScope
 ): () => void {
   return subscribeCollectionGeneric('school_configs', 500, onData, onError, scope);
+}
+
+export function subscribeFirestoreStudentLeaveRequests(
+  onData: (records: Array<Record<string, unknown>>) => void,
+  onError?: (err: string) => void,
+  scope?: FirestoreQueryScope
+): () => void {
+  return subscribeCollectionGeneric('student_leave_requests', 80, onData, onError, scope);
+}
+
+export function subscribeFirestoreGuardianMessages(
+  onData: (records: Array<Record<string, unknown>>) => void,
+  onError?: (err: string) => void,
+  scope?: FirestoreQueryScope
+): () => void {
+  return subscribeCollectionGeneric('guardian_messages', 100, onData, onError, scope);
 }
 
 export interface FirestoreMediaAssetSummary {

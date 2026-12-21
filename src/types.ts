@@ -1122,21 +1122,26 @@ export interface AssignmentItem {
 
 export interface LeaveRequestItem {
   id: string;
+  schoolId?: string;
   studentId: string;
   studentName: string;
   reasonType: string;
   dateRange: string;
   note: string;
   status: 'pending' | 'approved' | 'rejected';
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface TeacherMessageItem {
   id: string;
+  schoolId?: string;
   studentId: string;
   sender: 'guardian' | 'teacher';
   senderName: string;
   text: string;
   time: string;
+  createdAt?: string;
 }
 
 // === Comprehensive Academic Management Types ===
