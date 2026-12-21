@@ -1,0 +1,342 @@
+import type {
+  ExamRecord,
+  FeeRecord,
+  Language,
+  LeaveRequestItem,
+  NoticeItem,
+  SchoolRecord,
+  StudentAttendanceHistoryEntry,
+  StudentRecord,
+  TeacherMessageItem,
+  TeacherRecord,
+} from '../types';
+
+export type DailyAttendanceCode = 'P' | 'A' | 'L' | '';
+
+export interface MonthlyAttendanceStudentRow {
+  studentId: string;
+  roll: number;
+  nameBn: string;
+  nameEn: string;
+  className: string;
+  section: string;
+  days: Record<number, DailyAttendanceCode>;
+  presentCount: number;
+  absentCount: number;
+  lateCount: number;
+  markedDays: number;
+  attendanceRatePct: number;
+}
+
+export interface MonthlyAttendanceMatrix {
+  schoolId: string;
+  year: number;
+  month: number; // 1..12
+  daysInMonth: number;
+  dayNumbers: number[];
+  rows: MonthlyAttendanceStudentRow[];
+  totalPresent: number;
+  totalAbsent: number;
+  totalLate: number;
+  overallRatePct: number;
+}
+
+export function getDaysInMonth(year: number, month: number): number {
+  const safeYear = Number.isFinite(year) && year >= 2000 && year <= 2100 ? Math.trunc(year) : new Date().getFullYear();
+  const safeMonth = Number.isFinite(month) && month >= 1 && month <= 12 ? Math.trunc(month) : new Date().getMonth() + 1;
+  return new Date(Date.UTC(safeYear, safeMonth, 0)).getUTCDate();
+}
+
+export function buildMonthlyAttendanceMatrix(input: {
+  students: StudentRecord[];
+  attendanceHistory: StudentAttendanceHistoryEntry[];
+  schoolId: string;
+  year: number;
+  month: number; // 1..12
+  classFilter?: string;
+}): MonthlyAttendanceMatrix {
+  const safeYear = Math.trunc(input.year);
+  const safeMonth = Math.max(1, Math.min(12, Math.trunc(input.month)));
+  const daysInMonth = getDaysInMonth(safeYear, safeMonth);
+  const dayNumbers = Array.from({ length: daysInMonth }, (_, i) => i + 1);
+  const monthPrefix = `${String(safeYear).padStart(4, '0')}-${String(safeMonth).padStart(2, '0')}-`;
+
+  const cleanClassFilter = (input.classFilter ?? '').trim();
+  const scopedStudents = input.students
+    .filter((s) => s.schoolId === input.schoolId)
+    .filter((s) => !cleanClassFilter || cleanClassFilter === 'all' || s.className === cleanClassFilter)
+    .sort((a, b) => {
+      if (a.className !== b.className) return a.className.localeCompare(b.className);
+      if (a.section !== b.section) return (a.section || '').localeCompare(b.section || '');
+      return (a.roll || 0) - (b.roll || 0);
+    });
+
+  // Index attendance entries for O(1) lookup by studentId -> dayNumber
+  const entryMap = new Map<string, Map<number, DailyAttendanceCode>>();
+  for (const entry of input.attendanceHistory) {
+    if (entry.schoolId !== input.schoolId) continue;
+    const dateIso = String(entry.dateIso || '').slice(0, 10);
+    if (!dateIso.startsWith(monthPrefix)) continue;
+    const dayNum = Number(dateIso.slice(8, 10));
+    if (!Number.isInteger(dayNum) || dayNum < 1 || dayNum > daysInMonth) continue;
+    const code: DailyAttendanceCode =
+      entry.status === 'present' ? 'P' : entry.status === 'absent' ? 'A' : entry.status === 'late' ? 'L' : '';
+    if (!code) continue;
+    let studentDays = entryMap.get(entry.studentId);
+    if (!studentDays) {
+      studentDays = new Map<number, DailyAttendanceCode>();
+      entryMap.set(entry.studentId, studentDays);
+    }
+    studentDays.set(dayNum, code);
+  }
+
+  let totalPresent = 0;
+  let totalAbsent = 0;
+  let totalLate = 0;
+
+  const rows: MonthlyAttendanceStudentRow[] = scopedStudents.map((stu) => {
+    const stuDays = entryMap.get(stu.id);
+    const days: Record<number, DailyAttendanceCode> = {};
+    let presentCount = 0;
+    let absentCount = 0;
+    let lateCount = 0;
+
+    for (const d of dayNumbers) {
+      const code = stuDays?.get(d) ?? '';
+      days[d] = code;
+      if (code === 'P') presentCount += 1;
+      else if (code === 'A') absentCount += 1;
+      else if (code === 'L') lateCount += 1;
+    }
+
+    const markedDays = presentCount + absentCount + lateCount;
+    const attendanceRatePct =
+      markedDays > 0 ? Math.round(((presentCount + lateCount) / markedDays) * 100) : 0;
+
+    totalPresent += presentCount;
+    totalAbsent += absentCount;
+    totalLate += lateCount;
+
+    return {
+      studentId: stu.id,
+      roll: stu.roll || 0,
+      nameBn: stu.nameBn,
+      nameEn: stu.nameEn,
+      className: stu.className,
+      section: stu.section || '',
+      days,
+      presentCount,
+      absentCount,
+      lateCount,
+      markedDays,
+      attendanceRatePct,
+    };
+  });
+
+  const totalMarked = totalPresent + totalAbsent + totalLate;
+  const overallRatePct =
+    totalMarked > 0 ? Math.round(((totalPresent + totalLate) / totalMarked) * 100) : 0;
+
+  return {
+    schoolId: input.schoolId,
+    year: safeYear,
+    month: safeMonth,
+    daysInMonth,
+    dayNumbers,
+    rows,
+    totalPresent,
+    totalAbsent,
+    totalLate,
+    overallRatePct,
+  };
+}
+
+function escapeCsvCell(value: unknown): string {
+  const raw = String(value ?? '');
+  if (/[",\r\n]/.test(raw)) {
+    return `"${raw.replace(/"/g, '""')}"`;
+  }
+  return raw;
+}
+
+/**
+ * Generates Excel-compatible UTF-8 BOM CSV for the Monthly Attendance Register.
+ */
+export function monthlyAttendanceMatrixToCsv(
+  matrix: MonthlyAttendanceMatrix,
+  lang: Language
+): string {
+  const headers = [
+    lang === 'bn' ? 'রোল' : 'Roll',
+    lang === 'bn' ? 'শিক্ষার্থীর নাম' : 'Student Name',
+    lang === 'bn' ? 'শ্রেণি' : 'Class',
+    lang === 'bn' ? 'শাখা' : 'Section',
+    ...matrix.dayNumbers.map((d) => String(d)),
+    lang === 'bn' ? 'উপস্থিত (P)' : 'Present (P)',
+    lang === 'bn' ? 'অনুপস্থিত (A)' : 'Absent (A)',
+    lang === 'bn' ? 'বিলম্ব (L)' : 'Late (L)',
+    lang === 'bn' ? 'হার (%)' : 'Rate (%)',
+  ];
+
+  const bodyLines = matrix.rows.map((row) =>
+    [
+      row.roll,
+      lang === 'bn' ? row.nameBn || row.nameEn : row.nameEn || row.nameBn,
+      row.className,
+      row.section,
+      ...matrix.dayNumbers.map((d) => row.days[d] || ''),
+      row.presentCount,
+      row.absentCount,
+      row.lateCount,
+      row.markedDays > 0 ? `${row.attendanceRatePct}%` : '',
+    ]
+      .map(escapeCsvCell)
+      .join(',')
+  );
+
+  return `\uFEFF${[headers.map(escapeCsvCell).join(','), ...bodyLines].join('\r\n')}`;
+}
+
+export interface SchoolOfflineBackupEnvelope {
+  schemaVersion: 1;
+  app: 'psms-bangladesh';
+  exportedAtIso: string;
+  schoolId: string;
+  schoolCode: string;
+  schoolNameBn: string;
+  counts: {
+    students: number;
+    teachers: number;
+    attendance: number;
+    fees: number;
+    notices: number;
+    exams: number;
+    leaveRequests: number;
+    messages: number;
+  };
+  checksum: string;
+  data: {
+    school: SchoolRecord;
+    students: StudentRecord[];
+    teachers: TeacherRecord[];
+    attendance: StudentAttendanceHistoryEntry[];
+    fees: FeeRecord[];
+    notices: NoticeItem[];
+    exams: ExamRecord[];
+    leaveRequests: LeaveRequestItem[];
+    messages: TeacherMessageItem[];
+  };
+}
+
+function fnv1aHex(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+/**
+ * Creates a strictly single-school offline JSON backup envelope with integrity checksum.
+ * Zero Firestore reads — operates purely on already-synced client state.
+ */
+export function buildSchoolOfflineBackupEnvelope(input: {
+  school: SchoolRecord;
+  students: StudentRecord[];
+  teachers: TeacherRecord[];
+  attendanceHistory: StudentAttendanceHistoryEntry[];
+  fees: FeeRecord[];
+  notices: NoticeItem[];
+  exams: ExamRecord[];
+  leaveRequests?: LeaveRequestItem[];
+  messages?: TeacherMessageItem[];
+  exportedAtIso?: string;
+}): SchoolOfflineBackupEnvelope {
+  const sid = input.school.id;
+  const students = input.students.filter((s) => s.schoolId === sid);
+  const studentIdSet = new Set(students.map((s) => s.id));
+  const teachers = input.teachers.filter((t) => t.schoolId === sid);
+  const attendance = input.attendanceHistory.filter((a) => a.schoolId === sid);
+  const fees = input.fees.filter((f) => f.schoolId === sid || studentIdSet.has(f.studentId));
+  const notices = input.notices.filter((n) => n.schoolId === sid || n.audience === 'all');
+  const exams = input.exams.filter((e) => e.schoolId === sid);
+  const leaveRequests = (input.leaveRequests ?? []).filter(
+    (l) => l.schoolId === sid || studentIdSet.has(l.studentId)
+  );
+  const messages = (input.messages ?? []).filter(
+    (m) => m.schoolId === sid || studentIdSet.has(m.studentId)
+  );
+
+  const data = {
+    school: input.school,
+    students,
+    teachers,
+    attendance,
+    fees,
+    notices,
+    exams,
+    leaveRequests,
+    messages,
+  };
+
+  const checksum = fnv1aHex(JSON.stringify(data));
+
+  return {
+    schemaVersion: 1,
+    app: 'psms-bangladesh',
+    exportedAtIso: input.exportedAtIso ?? new Date().toISOString(),
+    schoolId: sid,
+    schoolCode: input.school.code || sid,
+    schoolNameBn: input.school.nameBn,
+    counts: {
+      students: students.length,
+      teachers: teachers.length,
+      attendance: attendance.length,
+      fees: fees.length,
+      notices: notices.length,
+      exams: exams.length,
+      leaveRequests: leaveRequests.length,
+      messages: messages.length,
+    },
+    checksum,
+    data,
+  };
+}
+
+const BACKUP_META_KEY_PREFIX = 'psms_school_last_backup_v1:';
+
+export interface LastSchoolBackupMeta {
+  exportedAtIso: string;
+  checksum: string;
+  totalRecords: number;
+}
+
+export function readLastSchoolBackupMeta(schoolId: string): LastSchoolBackupMeta | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(`${BACKUP_META_KEY_PREFIX}${schoolId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<LastSchoolBackupMeta>;
+    if (!parsed.exportedAtIso || typeof parsed.checksum !== 'string') return null;
+    return {
+      exportedAtIso: parsed.exportedAtIso,
+      checksum: parsed.checksum,
+      totalRecords: Number(parsed.totalRecords || 0),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function recordLastSchoolBackupMeta(
+  schoolId: string,
+  meta: LastSchoolBackupMeta
+): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(`${BACKUP_META_KEY_PREFIX}${schoolId}`, JSON.stringify(meta));
+  } catch {
+    // Ignore storage quota errors silently
+  }
+}

@@ -2280,7 +2280,7 @@ export function subscribeFirestoreClasses(
   onError?: (err: string) => void,
   scope?: FirestoreQueryScope
 ): () => void {
-  return subscribeCollectionGeneric('classes', 500, onData, onError, scope);
+  return subscribeCollectionGeneric('classes', 150, onData, onError, scope);
 }
 
 export function subscribeFirestoreSubjects(
@@ -2288,7 +2288,7 @@ export function subscribeFirestoreSubjects(
   onError?: (err: string) => void,
   scope?: FirestoreQueryScope
 ): () => void {
-  return subscribeCollectionGeneric('subjects', 500, onData, onError, scope);
+  return subscribeCollectionGeneric('subjects', 200, onData, onError, scope);
 }
 
 export function subscribeFirestoreAcademicYears(
@@ -2376,7 +2376,7 @@ export function subscribeFirestoreSchoolConfigs(
   onError?: (err: string) => void,
   scope?: FirestoreQueryScope
 ): () => void {
-  return subscribeCollectionGeneric('school_configs', 500, onData, onError, scope);
+  return subscribeCollectionGeneric('school_configs', 200, onData, onError, scope);
 }
 
 export function subscribeFirestoreStudentLeaveRequests(

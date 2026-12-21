@@ -12,6 +12,12 @@ import {
   resolveApiUrl,
   resolveLiveWebAppUrl,
 } from '../utils/deploymentConfig';
+import {
+  checkLatestGithubApkRelease,
+  type GithubApkReleaseInfo,
+} from '../utils/apkUpdateChecker';
+
+const GITHUB_REPO_SLUG = 'mominkhan404586-blip/Apps-for-School-management-Apps-PSMS-';
 
 export interface DashboardAppQuickAccessCardProps {
   lang: Language;
@@ -31,6 +37,21 @@ export const DashboardAppQuickAccessCard: React.FC<DashboardAppQuickAccessCardPr
   const [apkReleaseReady, setApkReleaseReady] = useState<boolean>(true);
   const [apkActionsUrl, setApkActionsUrl] = useState<string>('');
   const [copiedWeb, setCopiedWeb] = useState<boolean>(false);
+  const [latestRelease, setLatestRelease] = useState<GithubApkReleaseInfo | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void checkLatestGithubApkRelease(GITHUB_REPO_SLUG, ANDROID_APP_VERSION).then((info) => {
+      if (!active || !info) return;
+      setLatestRelease(info);
+      if (info.hasUpdate && info.apkUrl) {
+        setApkUrl(info.apkUrl);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (isStaticHostedWithoutBackend()) return;
@@ -90,8 +111,16 @@ export const DashboardAppQuickAccessCard: React.FC<DashboardAppQuickAccessCardPr
                 data-testid="dashboard-apk-version-badge"
                 className="inline-flex items-center px-2 py-0.5 rounded-md bg-blue-500/20 border border-blue-400/30 text-[11px] font-mono font-bold text-blue-200"
               >
-                APK v{ANDROID_APP_VERSION} · {ANDROID_APP_PACKAGE_ID}
+                APK v{latestRelease?.version || ANDROID_APP_VERSION} · {ANDROID_APP_PACKAGE_ID}
               </span>
+              {latestRelease?.hasUpdate && (
+                <span
+                  data-testid="dashboard-apk-update-available"
+                  className="inline-flex items-center px-2 py-0.5 rounded-md bg-amber-500/25 border border-amber-400/50 text-[11px] font-bold text-amber-200"
+                >
+                  {b(`নতুন আপডেট v${latestRelease.version}!`, `Update v${latestRelease.version}!`, lang)}
+                </span>
+              )}
             </div>
             <h2 className="text-sm sm:text-base font-extrabold text-white">
               {b(

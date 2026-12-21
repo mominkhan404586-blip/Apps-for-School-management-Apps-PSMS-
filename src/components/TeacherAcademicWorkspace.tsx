@@ -103,6 +103,7 @@ import { AutoIdAttendanceScanner } from './AutoIdAttendanceScanner';
 import { QuickRollCallPanel } from './QuickRollCallPanel';
 import { StaffGuardianInboxPanel } from './StaffGuardianInboxPanel';
 import { PrintableReportCardPanel } from './PrintableReportCardPanel';
+import { MonthlyAttendanceRegisterPanel } from './MonthlyAttendanceRegisterPanel';
 import { NoticeCommunicationCenter } from './NoticeCommunicationCenter';
 import { ExaminationManagementPanel } from './ExaminationManagementPanel';
 import { RoutineManagementSystem } from './RoutineManagementSystem';
@@ -753,6 +754,14 @@ export const TeacherAcademicWorkspace: React.FC<TeacherAcademicWorkspaceProps> =
           }
           onManualAttendanceMark={onManualAttendanceMark ?? (() => {})}
         />
+        {activeSchool && (
+          <MonthlyAttendanceRegisterPanel
+            lang={lang}
+            school={activeSchool}
+            students={students}
+            attendanceHistory={attendanceHistory}
+          />
+        )}
         <AutoIdAttendanceScanner
         lang={lang}
         school={activeSchool}

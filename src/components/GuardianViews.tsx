@@ -54,6 +54,7 @@ import {
 import { DEFAULT_NOTIFICATION_PREFERENCES } from '../utils/notificationAndNoticeEngine';
 import { pickPrimaryTermOrPublishedExam } from '../utils/examGovernanceEngine';
 import { GuardianTodaySummaryCard } from './GuardianTodaySummaryCard';
+import { FeeReceiptPrintModal } from './FeeReceiptPrintModal';
 import { resolveSchoolLiveTeachingStatus } from '../utils/schoolOperationsAndScheduleEngine';
 import {
   filterAssignmentsForStudent,
@@ -205,6 +206,7 @@ export const GuardianViews: React.FC<GuardianViewsProps> = ({
   const [linkStudentCode, setLinkStudentCode] = useState('');
   const [linkFeedback, setLinkFeedback] = useState('');
   const [marksheetOpen, setMarksheetOpen] = useState(false);
+  const [receiptFee, setReceiptFee] = useState<FeeRecord | null>(null);
   const [, setRtdbRefreshNonce] = useState(0);
 
   const parentDisplayName = guardianName?.trim() || b('অভিভাবক', 'Parent', lang);
@@ -1535,7 +1537,8 @@ export const GuardianViews: React.FC<GuardianViewsProps> = ({
                   <th className="py-3 px-4 font-semibold">Receipt</th>
                   <th className="py-3 px-3 font-semibold">{b('বিবরণ', 'Description', lang)}</th>
                   <th className="py-3 px-3 font-semibold text-right">{b('টাকা', 'Amount', lang)}</th>
-                  <th className="py-3 px-4 font-semibold">{b('মাধ্যম ও তারিখ', 'Method & Date', lang)}</th>
+                  <th className="py-3 px-3 font-semibold">{b('মাধ্যম ও তারিখ', 'Method & Date', lang)}</th>
+                  <th className="py-3 px-4 font-semibold text-right">{b('রসিদ', 'Voucher', lang)}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -1544,13 +1547,31 @@ export const GuardianViews: React.FC<GuardianViewsProps> = ({
                     <td className="py-3 px-4 font-mono font-semibold">{f.receiptNo}</td>
                     <td className="py-3 px-3">{b(f.categoryBn, f.categoryEn, lang)} · {f.month}</td>
                     <td className="py-3 px-3 text-right tabular-nums font-bold">৳ {f.paidAmount} / ৳ {f.totalAmount}</td>
-                    <td className="py-3 px-4">{f.method} · {f.paidDate}</td>
+                    <td className="py-3 px-3">{f.method} · {f.paidDate}</td>
+                    <td className="py-3 px-4 text-right">
+                      <button
+                        type="button"
+                        onClick={() => setReceiptFee(f)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-[11px] font-semibold cursor-pointer"
+                      >
+                        <Printer className="w-3 h-3" />
+                        <span>{b('প্রিন্ট', 'Print', lang)}</span>
+                      </button>
+                    </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           )}
         </div>
+        <FeeReceiptPrintModal
+          open={Boolean(receiptFee)}
+          onClose={() => setReceiptFee(null)}
+          lang={lang}
+          fee={receiptFee}
+          school={school ?? null}
+          student={child}
+        />
       </div>
     );
   }

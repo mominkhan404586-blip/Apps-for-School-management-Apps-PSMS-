@@ -145,6 +145,9 @@ import { AutoIdAttendanceScanner } from './AutoIdAttendanceScanner';
 import { QuickRollCallPanel } from './QuickRollCallPanel';
 import { StaffGuardianInboxPanel } from './StaffGuardianInboxPanel';
 import { PrintableReportCardPanel } from './PrintableReportCardPanel';
+import { MonthlyAttendanceRegisterPanel } from './MonthlyAttendanceRegisterPanel';
+import { SchoolOfflineBackupCard } from './SchoolOfflineBackupCard';
+import { FeeReceiptPrintModal } from './FeeReceiptPrintModal';
 import { NoticeCommunicationCenter } from './NoticeCommunicationCenter';
 import { ExaminationManagementPanel } from './ExaminationManagementPanel';
 import { RoutineManagementSystem } from './RoutineManagementSystem';
@@ -665,6 +668,7 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
 }) => {
   const [classFilter, setClassFilter] = useState('all');
   const [payMethod, setPayMethod] = useState<FeeRecord['method']>('bKash');
+  const [receiptFee, setReceiptFee] = useState<FeeRecord | null>(null);
   const [showAddFeeForm, setShowAddFeeForm] = useState(false);
   const [feeStudentId, setFeeStudentId] = useState('');
   const [feeCategoryBn, setFeeCategoryBn] = useState('মাসিক বেতন');
@@ -2610,6 +2614,12 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
           attendanceHistory={attendanceHistory}
           onManualAttendanceMark={onManualAttendanceMark ?? (() => {})}
         />
+        <MonthlyAttendanceRegisterPanel
+          lang={lang}
+          school={ownSchool}
+          students={students}
+          attendanceHistory={attendanceHistory}
+        />
         <AutoIdAttendanceScanner
           lang={lang}
           school={ownSchool}
@@ -3152,17 +3162,27 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
                       </td>
                       <td className="py-3 px-3 font-semibold">{f.method}</td>
                       <td className="py-3 px-4 text-right">
-                        {due > 0 ? (
+                        <div className="inline-flex items-center justify-end gap-2">
                           <button
                             type="button"
-                            onClick={() => onCollectFee(f.id, payMethod, `TXN-${Date.now().toString().slice(-6)}`)}
-                            className="px-3 py-1.5 rounded-lg bg-blue-700 text-white font-semibold cursor-pointer"
+                            onClick={() => setReceiptFee(f)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-semibold cursor-pointer"
                           >
-                            {b(`৳${due} আদায় করুন`, `Collect ৳${due}`, lang)}
+                            <Printer className="w-3 h-3" />
+                            <span>{b('রসিদ', 'Receipt', lang)}</span>
                           </button>
-                        ) : (
-                          <span className="text-emerald-700 dark:text-emerald-400 font-semibold">{b('পরিশোধিত', 'Paid', lang)}</span>
-                        )}
+                          {due > 0 ? (
+                            <button
+                              type="button"
+                              onClick={() => onCollectFee(f.id, payMethod, `TXN-${Date.now().toString().slice(-6)}`)}
+                              className="px-3 py-1.5 rounded-lg bg-blue-700 text-white font-semibold cursor-pointer"
+                            >
+                              {b(`৳${due} আদায় করুন`, `Collect ৳${due}`, lang)}
+                            </button>
+                          ) : (
+                            <span className="text-emerald-700 dark:text-emerald-400 font-semibold">{b('পরিশোধিত', 'Paid', lang)}</span>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -3171,6 +3191,14 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
             </table>
           </div>
         </div>
+        <FeeReceiptPrintModal
+          open={Boolean(receiptFee)}
+          onClose={() => setReceiptFee(null)}
+          lang={lang}
+          fee={receiptFee}
+          school={ownSchool}
+          student={receiptFee ? students.find((s) => s.id === receiptFee.studentId) ?? null : null}
+        />
         {sharedModals}
       </div>
     );
@@ -3871,16 +3899,18 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
             canGenerate={true}
           />
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-2">
-              <div className="flex items-center gap-2 font-bold text-sm text-slate-900 dark:text-white">
-                <Database className="w-4 h-4 text-blue-700" />
-                {b('ডাটাবেস ব্যাকআপ ও পুনরুদ্ধার পরিকল্পনা', 'Database Backup & Restore Plan', lang)}
-              </div>
-              <p className="text-slate-600 dark:text-slate-300">
-                {b('সর্বশেষ স্বয়ংক্রিয় ব্যাকআপ: আজ সকাল ০২:০০ AM · এনক্রিপ্টেড আর্কাইভ প্রস্তুত।', 'Last automated backup: Today 02:00 AM · Encrypted snapshot verified.', lang)}
-              </p>
-              <ProgressMeter label={b('ক্লাউড সিঙ্ক স্থিতি', 'Cloud Sync Integrity', lang)} value={100} detailText="Synced" />
-            </div>
+            <SchoolOfflineBackupCard
+              lang={lang}
+              school={ownSchool}
+              students={students}
+              teachers={teachers}
+              attendanceHistory={attendanceHistory}
+              fees={fees}
+              notices={notices}
+              exams={exams}
+              leaveRequests={leaveRequests}
+              messages={messages}
+            />
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-2">
               <div className="flex items-center gap-2 font-bold text-sm text-slate-900 dark:text-white">
                 <Lock className="w-4 h-4 text-emerald-600" />

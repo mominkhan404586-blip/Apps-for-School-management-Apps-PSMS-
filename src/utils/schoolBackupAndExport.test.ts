@@ -1,0 +1,104 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildMonthlyAttendanceMatrix,
+  buildSchoolOfflineBackupEnvelope,
+  getDaysInMonth,
+  monthlyAttendanceMatrixToCsv,
+} from './schoolBackupAndExport';
+import type {
+  ExamRecord,
+  FeeRecord,
+  NoticeItem,
+  SchoolRecord,
+  StudentAttendanceHistoryEntry,
+  StudentRecord,
+  TeacherRecord,
+} from '../types';
+
+const sampleSchool: SchoolRecord = {
+  id: 'sch-1',
+  code: 'SCH-001',
+  nameBn: 'আদর্শ প্রাথমিক বিদ্যালয়',
+  nameEn: 'Adarsha Primary School',
+} as SchoolRecord;
+
+const students: StudentRecord[] = [
+  { id: 'stu-1', schoolId: 'sch-1', roll: 2, nameBn: 'রাফি', nameEn: 'Rafi', className: 'Class 5', section: 'A' } as StudentRecord,
+  { id: 'stu-2', schoolId: 'sch-1', roll: 1, nameBn: 'সাদিয়া', nameEn: 'Sadia', className: 'Class 5', section: 'A' } as StudentRecord,
+  { id: 'stu-other', schoolId: 'sch-2', roll: 1, nameBn: 'অন্য স্কুল', nameEn: 'Other School', className: 'Class 5', section: 'A' } as StudentRecord,
+];
+
+const attendanceHistory: StudentAttendanceHistoryEntry[] = [
+  { id: 'a1', studentId: 'stu-2', schoolId: 'sch-1', dateIso: '2026-02-01', status: 'present', source: 'manual_teacher' },
+  { id: 'a2', studentId: 'stu-2', schoolId: 'sch-1', dateIso: '2026-02-02', status: 'late', source: 'manual_teacher' },
+  { id: 'a3', studentId: 'stu-1', schoolId: 'sch-1', dateIso: '2026-02-01', status: 'absent', source: 'manual_teacher' },
+  { id: 'a4', studentId: 'stu-other', schoolId: 'sch-2', dateIso: '2026-02-01', status: 'present', source: 'manual_teacher' },
+];
+
+test('getDaysInMonth handles leap years accurately', () => {
+  assert.equal(getDaysInMonth(2024, 2), 29);
+  assert.equal(getDaysInMonth(2026, 2), 28);
+  assert.equal(getDaysInMonth(2026, 12), 31);
+});
+
+test('buildMonthlyAttendanceMatrix isolates schoolId, sorts by roll, and computes P/A/L totals', () => {
+  const matrix = buildMonthlyAttendanceMatrix({
+    students,
+    attendanceHistory,
+    schoolId: 'sch-1',
+    year: 2026,
+    month: 2,
+    classFilter: 'Class 5',
+  });
+
+  assert.equal(matrix.daysInMonth, 28);
+  assert.equal(matrix.rows.length, 2);
+  assert.equal(matrix.rows[0].studentId, 'stu-2'); // roll 1 first
+  assert.equal(matrix.rows[0].presentCount, 1);
+  assert.equal(matrix.rows[0].lateCount, 1);
+  assert.equal(matrix.rows[0].attendanceRatePct, 100);
+  assert.equal(matrix.rows[1].studentId, 'stu-1'); // roll 2 second
+  assert.equal(matrix.rows[1].absentCount, 1);
+  assert.equal(matrix.rows[1].attendanceRatePct, 0);
+  assert.equal(matrix.totalPresent, 1);
+  assert.equal(matrix.totalAbsent, 1);
+  assert.equal(matrix.totalLate, 1);
+  assert.equal(matrix.overallRatePct, 67);
+});
+
+test('monthlyAttendanceMatrixToCsv includes UTF-8 BOM for Bengali Excel compatibility', () => {
+  const matrix = buildMonthlyAttendanceMatrix({
+    students,
+    attendanceHistory,
+    schoolId: 'sch-1',
+    year: 2026,
+    month: 2,
+  });
+  const csv = monthlyAttendanceMatrixToCsv(matrix, 'bn');
+  assert.equal(csv.startsWith('\uFEFF'), true);
+  assert.match(csv, /সাদিয়া/);
+  assert.match(csv, /উপস্থিত \(P\)/);
+  assert.doesNotMatch(csv, /অন্য স্কুল/);
+});
+
+test('buildSchoolOfflineBackupEnvelope strictly scopes records to one school with deterministic checksum', () => {
+  const envelope = buildSchoolOfflineBackupEnvelope({
+    school: sampleSchool,
+    students,
+    teachers: [{ id: 't1', schoolId: 'sch-1' } as TeacherRecord, { id: 't2', schoolId: 'sch-2' } as TeacherRecord],
+    attendanceHistory,
+    fees: [{ id: 'f1', schoolId: 'sch-1', studentId: 'stu-1' } as FeeRecord, { id: 'f2', schoolId: 'sch-2', studentId: 'stu-other' } as FeeRecord],
+    notices: [{ id: 'n1', schoolId: 'sch-1' } as NoticeItem, { id: 'n2', audience: 'all' } as NoticeItem, { id: 'n3', schoolId: 'sch-2', audience: 'teachers' } as NoticeItem],
+    exams: [{ id: 'e1', schoolId: 'sch-1' } as ExamRecord],
+    exportedAtIso: '2026-12-21T00:00:00.000Z',
+  });
+
+  assert.equal(envelope.counts.students, 2);
+  assert.equal(envelope.counts.teachers, 1);
+  assert.equal(envelope.counts.attendance, 3);
+  assert.equal(envelope.counts.fees, 1);
+  assert.equal(envelope.counts.notices, 2);
+  assert.equal(envelope.counts.exams, 1);
+  assert.match(envelope.checksum, /^[0-9a-f]{8}$/);
+});
