@@ -1,6 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { FileText, Printer } from 'lucide-react';
+import { FileText, Layers, Printer } from 'lucide-react';
 import type {
   ExamRecord,
   GradingRuleItem,
@@ -28,12 +28,12 @@ export const PrintableReportCardPanel: React.FC<PrintableReportCardPanelProps> =
 }) => {
   const [selectedExamId, setSelectedExamId] = useState<string>(() => exams[0]?.id ?? '');
   const [selectedStudentId, setSelectedStudentId] = useState<string>(() => students[0]?.id ?? '');
-  const [isPrinting, setIsPrinting] = useState(false);
+  const [printMode, setPrintMode] = useState<'none' | 'single' | 'batch'>('none');
 
   useEffect(() => {
     const handleAfterPrint = () => {
       document.body.classList.remove('printing-report-card');
-      setIsPrinting(false);
+      setPrintMode('none');
     };
     window.addEventListener('afterprint', handleAfterPrint);
     return () => {
@@ -60,146 +60,148 @@ export const PrintableReportCardPanel: React.FC<PrintableReportCardPanelProps> =
     [studentsWithEntries, selectedStudentId]
   );
 
-  const reportRows = useMemo(() => {
-    if (!activeExam || !activeStudent) return [];
-    return activeExam.entries
-      .filter((en) => en.studentId === activeStudent.id)
-      .map((en) => {
-        const obtained =
-          (Number(en.written) || 0) +
-          (Number(en.mcq) || 0) +
-          (Number(en.oral) || 0) +
-          (Number(en.continuous) || 0);
-        const full = Number(en.fullMarks) || 100;
-        const pass = Number(en.passMarks) || 33;
-        const grade = evaluateGradeWithRules(obtained, full, pass, gradingRules);
-        return {
-          subjectBn: en.subjectBn,
-          subjectEn: en.subjectEn,
-          obtained,
-          full,
-          pass,
-          letterGrade: grade.letterGrade,
-          gpa: grade.gpa,
-          passed: grade.passed,
-        };
-      });
-  }, [activeExam, activeStudent, gradingRules]);
+  const buildSheetForStudent = useCallback(
+    (stu: StudentRecord) => {
+      if (!activeExam) return null;
+      const rows = activeExam.entries
+        .filter((en) => en.studentId === stu.id)
+        .map((en) => {
+          const obtained =
+            (Number(en.written) || 0) +
+            (Number(en.mcq) || 0) +
+            (Number(en.oral) || 0) +
+            (Number(en.continuous) || 0);
+          const full = Number(en.fullMarks) || 100;
+          const pass = Number(en.passMarks) || 33;
+          const grade = evaluateGradeWithRules(obtained, full, pass, gradingRules);
+          return {
+            subjectBn: en.subjectBn,
+            subjectEn: en.subjectEn,
+            obtained,
+            full,
+            pass,
+            letterGrade: grade.letterGrade,
+            gpa: grade.gpa,
+            passed: grade.passed,
+          };
+        });
+      const totalObtained = rows.reduce((s, r) => s + r.obtained, 0);
+      const totalFull = rows.reduce((s, r) => s + r.full, 0);
+      const allPassed = rows.length > 0 && rows.every((r) => r.passed);
+      const avgGpa = allPassed
+        ? Number((rows.reduce((s, r) => s + r.gpa, 0) / rows.length).toFixed(2))
+        : 0;
 
-  const totals = useMemo(() => {
-    if (reportRows.length === 0) {
-      return { totalObtained: 0, totalFull: 0, avgGpa: 0, allPassed: false };
-    }
-    const totalObtained = reportRows.reduce((s, r) => s + r.obtained, 0);
-    const totalFull = reportRows.reduce((s, r) => s + r.full, 0);
-    const allPassed = reportRows.every((r) => r.passed);
-    const avgGpa = allPassed
-      ? Number((reportRows.reduce((s, r) => s + r.gpa, 0) / reportRows.length).toFixed(2))
-      : 0;
-    return { totalObtained, totalFull, avgGpa, allPassed };
-  }, [reportRows]);
+      return (
+        <div
+          key={stu.id}
+          className="border-2 border-slate-300 dark:border-slate-700 rounded-xl p-5 sm:p-6 space-y-4 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-xs break-after-page last:break-after-auto"
+        >
+          <div className="text-center border-b border-slate-200 dark:border-slate-800 pb-3 space-y-1">
+            <div className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white">
+              {b(school?.nameBn || 'বিদ্যালয়ের নাম', school?.nameEn || 'School Name', lang)}
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+              {b(activeExam.titleBn, activeExam.titleEn, lang)} · {activeExam.academicYear || new Date().getFullYear()}
+            </div>
+            <div className="text-xs font-bold uppercase tracking-wider text-indigo-700 dark:text-indigo-300">
+              {b('একাডেমিক অগ্রগতি প্রতিবেদন (রিপোর্ট কার্ড)', 'ACADEMIC PROGRESS REPORT CARD', lang)}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] bg-slate-50 dark:bg-slate-900 p-3 rounded-lg border border-slate-200 dark:border-slate-800">
+            <div>
+              <span className="text-slate-500">{b('নাম', 'Name', lang)}: </span>
+              <strong className="text-slate-900 dark:text-white">{b(stu.nameBn, stu.nameEn, lang)}</strong>
+            </div>
+            <div>
+              <span className="text-slate-500">{b('রোল', 'Roll', lang)}: </span>
+              <strong className="tabular-nums">{stu.roll}</strong>
+            </div>
+            <div>
+              <span className="text-slate-500">{b('শ্রেণি', 'Class', lang)}: </span>
+              <strong>{stu.className}</strong>
+            </div>
+            <div>
+              <span className="text-slate-500">{b('সেকশন', 'Section', lang)}: </span>
+              <strong>{stu.section}</strong>
+            </div>
+          </div>
+
+          {rows.length === 0 ? (
+            <div className="py-6 text-center text-slate-500 border border-dashed border-slate-300 dark:border-slate-700 rounded-lg">
+              {b(
+                'এই পরীক্ষায় এই শিক্ষার্থীর কোনো নম্বর এখনো এন্ট্রি করা হয়নি।',
+                'No marks entered for this student in the selected exam yet.',
+                lang
+              )}
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left text-xs">
+                <thead>
+                  <tr className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
+                    <th className="border border-slate-300 dark:border-slate-700 px-3 py-2">{b('বিষয়', 'Subject', lang)}</th>
+                    <th className="border border-slate-300 dark:border-slate-700 px-3 py-2 text-right">{b('পূর্ণমান', 'Full', lang)}</th>
+                    <th className="border border-slate-300 dark:border-slate-700 px-3 py-2 text-right">{b('প্রাপ্ত নম্বর', 'Obtained', lang)}</th>
+                    <th className="border border-slate-300 dark:border-slate-700 px-3 py-2 text-center">{b('গ্রেড', 'Grade', lang)}</th>
+                    <th className="border border-slate-300 dark:border-slate-700 px-3 py-2 text-center">{b('GPA', 'GPA', lang)}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((row, idx) => (
+                    <tr key={`${row.subjectEn}-${idx}`} className="tabular-nums">
+                      <td className="border border-slate-300 dark:border-slate-700 px-3 py-2 font-semibold">
+                        {b(row.subjectBn, row.subjectEn, lang)}
+                      </td>
+                      <td className="border border-slate-300 dark:border-slate-700 px-3 py-2 text-right">{row.full}</td>
+                      <td className="border border-slate-300 dark:border-slate-700 px-3 py-2 text-right font-bold">{row.obtained}</td>
+                      <td className={`border border-slate-300 dark:border-slate-700 px-3 py-2 text-center font-bold ${row.passed ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-700 dark:text-red-400'}`}>
+                        {row.letterGrade}
+                      </td>
+                      <td className="border border-slate-300 dark:border-slate-700 px-3 py-2 text-center">{row.gpa.toFixed(2)}</td>
+                    </tr>
+                  ))}
+                  <tr className="bg-slate-50 dark:bg-slate-900 font-extrabold tabular-nums">
+                    <td className="border border-slate-300 dark:border-slate-700 px-3 py-2">{b('মোট / গড় ফলাফল', 'Total / Final Result', lang)}</td>
+                    <td className="border border-slate-300 dark:border-slate-700 px-3 py-2 text-right">{totalFull}</td>
+                    <td className="border border-slate-300 dark:border-slate-700 px-3 py-2 text-right">{totalObtained}</td>
+                    <td className={`border border-slate-300 dark:border-slate-700 px-3 py-2 text-center ${allPassed ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-700 dark:text-red-400'}`}>
+                      {allPassed ? b('উত্তীর্ণ', 'PASS', lang) : b('অনুত্তীর্ণ', 'FAIL', lang)}
+                    </td>
+                    <td className="border border-slate-300 dark:border-slate-700 px-3 py-2 text-center">{avgGpa.toFixed(2)}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          <div className="grid grid-cols-3 gap-4 pt-10 text-center text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+            <div className="border-t border-slate-400 pt-1">{b('শ্রেণি শিক্ষক', 'Class Teacher', lang)}</div>
+            <div className="border-t border-slate-400 pt-1">{b('অভিভাবকের স্বাক্ষর', 'Guardian Signature', lang)}</div>
+            <div className="border-t border-slate-400 pt-1">{b('প্রধান শিক্ষক', 'Head Teacher', lang)}</div>
+          </div>
+        </div>
+      );
+    },
+    [activeExam, gradingRules, lang, school]
+  );
 
   if (exams.length === 0 || students.length === 0) {
     return null;
   }
 
-  const handlePrint = () => {
-    setIsPrinting(true);
+  const startPrint = (mode: 'single' | 'batch') => {
+    setPrintMode(mode);
     document.body.classList.add('printing-report-card');
     window.setTimeout(() => {
       window.print();
     }, 60);
   };
 
-  const sheetContent =
-    activeExam && activeStudent ? (
-      <div className="border-2 border-slate-300 dark:border-slate-700 rounded-xl p-5 sm:p-6 space-y-4 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-xs">
-        <div className="text-center border-b border-slate-200 dark:border-slate-800 pb-3 space-y-1">
-          <div className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white">
-            {b(school?.nameBn || 'বিদ্যালয়ের নাম', school?.nameEn || 'School Name', lang)}
-          </div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400">
-            {b(activeExam.titleBn, activeExam.titleEn, lang)} · {activeExam.academicYear || new Date().getFullYear()}
-          </div>
-          <div className="text-xs font-bold uppercase tracking-wider text-indigo-700 dark:text-indigo-300">
-            {b('একাডেমিক অগ্রগতি প্রতিবেদন (রিপোর্ট কার্ড)', 'ACADEMIC PROGRESS REPORT CARD', lang)}
-          </div>
-        </div>
-
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] bg-slate-50 dark:bg-slate-900 p-3 rounded-lg border border-slate-200 dark:border-slate-800">
-          <div>
-            <span className="text-slate-500">{b('নাম', 'Name', lang)}: </span>
-            <strong className="text-slate-900 dark:text-white">{b(activeStudent.nameBn, activeStudent.nameEn, lang)}</strong>
-          </div>
-          <div>
-            <span className="text-slate-500">{b('রোল', 'Roll', lang)}: </span>
-            <strong className="tabular-nums">{activeStudent.roll}</strong>
-          </div>
-          <div>
-            <span className="text-slate-500">{b('শ্রেণি', 'Class', lang)}: </span>
-            <strong>{activeStudent.className}</strong>
-          </div>
-          <div>
-            <span className="text-slate-500">{b('সেকশন', 'Section', lang)}: </span>
-            <strong>{activeStudent.section}</strong>
-          </div>
-        </div>
-
-        {reportRows.length === 0 ? (
-          <div className="py-6 text-center text-slate-500 border border-dashed border-slate-300 dark:border-slate-700 rounded-lg">
-            {b(
-              'এই পরীক্ষায় এই শিক্ষার্থীর কোনো নম্বর এখনো এন্ট্রি করা হয়নি।',
-              'No marks entered for this student in the selected exam yet.',
-              lang
-            )}
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left text-xs">
-              <thead>
-                <tr className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
-                  <th className="border border-slate-300 dark:border-slate-700 px-3 py-2">{b('বিষয়', 'Subject', lang)}</th>
-                  <th className="border border-slate-300 dark:border-slate-700 px-3 py-2 text-right">{b('পূর্ণমান', 'Full', lang)}</th>
-                  <th className="border border-slate-300 dark:border-slate-700 px-3 py-2 text-right">{b('প্রাপ্ত নম্বর', 'Obtained', lang)}</th>
-                  <th className="border border-slate-300 dark:border-slate-700 px-3 py-2 text-center">{b('গ্রেড', 'Grade', lang)}</th>
-                  <th className="border border-slate-300 dark:border-slate-700 px-3 py-2 text-center">{b('GPA', 'GPA', lang)}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {reportRows.map((row, idx) => (
-                  <tr key={`${row.subjectEn}-${idx}`} className="tabular-nums">
-                    <td className="border border-slate-300 dark:border-slate-700 px-3 py-2 font-semibold">
-                      {b(row.subjectBn, row.subjectEn, lang)}
-                    </td>
-                    <td className="border border-slate-300 dark:border-slate-700 px-3 py-2 text-right">{row.full}</td>
-                    <td className="border border-slate-300 dark:border-slate-700 px-3 py-2 text-right font-bold">{row.obtained}</td>
-                    <td className={`border border-slate-300 dark:border-slate-700 px-3 py-2 text-center font-bold ${row.passed ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-700 dark:text-red-400'}`}>
-                      {row.letterGrade}
-                    </td>
-                    <td className="border border-slate-300 dark:border-slate-700 px-3 py-2 text-center">{row.gpa.toFixed(2)}</td>
-                  </tr>
-                ))}
-                <tr className="bg-slate-50 dark:bg-slate-900 font-extrabold tabular-nums">
-                  <td className="border border-slate-300 dark:border-slate-700 px-3 py-2">{b('মোট / গড় ফলাফল', 'Total / Final Result', lang)}</td>
-                  <td className="border border-slate-300 dark:border-slate-700 px-3 py-2 text-right">{totals.totalFull}</td>
-                  <td className="border border-slate-300 dark:border-slate-700 px-3 py-2 text-right">{totals.totalObtained}</td>
-                  <td className={`border border-slate-300 dark:border-slate-700 px-3 py-2 text-center ${totals.allPassed ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-700 dark:text-red-400'}`}>
-                    {totals.allPassed ? b('উত্তীর্ণ', 'PASS', lang) : b('অনুত্তীর্ণ', 'FAIL', lang)}
-                  </td>
-                  <td className="border border-slate-300 dark:border-slate-700 px-3 py-2 text-center">{totals.avgGpa.toFixed(2)}</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        )}
-
-        <div className="grid grid-cols-3 gap-4 pt-10 text-center text-[11px] font-semibold text-slate-600 dark:text-slate-400">
-          <div className="border-t border-slate-400 pt-1">{b('শ্রেণি শিক্ষক', 'Class Teacher', lang)}</div>
-          <div className="border-t border-slate-400 pt-1">{b('অভিভাবকের স্বাক্ষর', 'Guardian Signature', lang)}</div>
-          <div className="border-t border-slate-400 pt-1">{b('প্রধান শিক্ষক', 'Head Teacher', lang)}</div>
-        </div>
-      </div>
-    ) : null;
+  const singleSheet = activeStudent ? buildSheetForStudent(activeStudent) : null;
+  const batchSheets =
+    printMode === 'batch' ? studentsWithEntries.map((s) => buildSheetForStudent(s)) : null;
 
   return (
     <>
@@ -242,23 +244,40 @@ export const PrintableReportCardPanel: React.FC<PrintableReportCardPanelProps> =
 
             <button
               type="button"
-              onClick={handlePrint}
-              className="h-9 px-3.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              onClick={() => startPrint('single')}
+              className="h-9 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5" />
               <span>{b('প্রিন্ট / PDF', 'Print / PDF', lang)}</span>
             </button>
+
+            <button
+              type="button"
+              onClick={() => startPrint('batch')}
+              data-testid="batch-report-card-print-btn"
+              className="h-9 px-3 rounded-lg border border-indigo-300 dark:border-indigo-700 bg-indigo-50 dark:bg-indigo-950/40 hover:bg-indigo-100 text-indigo-800 dark:text-indigo-200 font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Layers className="w-3.5 h-3.5" />
+              <span>
+                {b(
+                  `সবগুলো প্রিন্ট (${studentsWithEntries.length})`,
+                  `Batch Print (${studentsWithEntries.length})`,
+                  lang
+                )}
+              </span>
+            </button>
           </div>
         </div>
 
-        {sheetContent}
+        {singleSheet}
       </section>
 
-      {isPrinting &&
-        sheetContent &&
+      {printMode !== 'none' &&
         typeof document !== 'undefined' &&
         createPortal(
-          <div className="report-card-print-portal hidden">{sheetContent}</div>,
+          <div className="report-card-print-portal hidden space-y-6">
+            {printMode === 'batch' ? batchSheets : singleSheet}
+          </div>,
           document.body
         )}
     </>

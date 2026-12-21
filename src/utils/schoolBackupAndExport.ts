@@ -340,3 +340,162 @@ export function recordLastSchoolBackupMeta(
     // Ignore storage quota errors silently
   }
 }
+
+export type VerifySchoolBackupResult =
+  | { ok: true; envelope: SchoolOfflineBackupEnvelope; totalRecords: number }
+  | { ok: false; code: 'INVALID_JSON' | 'INVALID_SCHEMA' | 'SCHOOL_MISMATCH' | 'CHECKSUM_MISMATCH'; reasonEn: string; reasonBn: string };
+
+/**
+ * Validates a downloaded school JSON backup envelope before restoring/importing.
+ * Enforces schemaVersion, app identifier, exact schoolId match, and FNV-1a checksum integrity.
+ */
+export function verifySchoolOfflineBackupEnvelope(
+  rawJson: string,
+  expectedSchoolId: string
+): VerifySchoolBackupResult {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return {
+      ok: false,
+      code: 'INVALID_JSON',
+      reasonEn: 'Invalid JSON file.',
+      reasonBn: 'ফাইলটি সঠিক JSON ফরম্যাটে নেই।',
+    };
+  }
+  if (!parsed || typeof parsed !== 'object') {
+    return {
+      ok: false,
+      code: 'INVALID_SCHEMA',
+      reasonEn: 'Backup format is invalid.',
+      reasonBn: 'ব্যাকআপ ফরম্যাট সঠিক নয়।',
+    };
+  }
+  const env = parsed as Partial<SchoolOfflineBackupEnvelope>;
+  if (env.app !== 'psms-bangladesh' || env.schemaVersion !== 1 || !env.data || typeof env.checksum !== 'string') {
+    return {
+      ok: false,
+      code: 'INVALID_SCHEMA',
+      reasonEn: 'Unsupported or corrupted PSMS backup file.',
+      reasonBn: 'অসমর্থিত বা ক্ষতিগ্রস্ত PSMS ব্যাকআপ ফাইল।',
+    };
+  }
+  if (!env.schoolId || env.schoolId !== expectedSchoolId) {
+    return {
+      ok: false,
+      code: 'SCHOOL_MISMATCH',
+      reasonEn: 'Backup belongs to a different school.',
+      reasonBn: 'এই ব্যাকআপ ফাইলটি অন্য বিদ্যালয়ের।',
+    };
+  }
+  const computed = fnv1aHex(JSON.stringify(env.data));
+  if (computed !== env.checksum) {
+    return {
+      ok: false,
+      code: 'CHECKSUM_MISMATCH',
+      reasonEn: 'Integrity checksum mismatch — file may be modified.',
+      reasonBn: 'চেকসাম মেলেনি — ফাইলটি পরিবর্তিত বা ক্ষতিগ্রস্ত হতে পারে।',
+    };
+  }
+  const fullEnv = env as SchoolOfflineBackupEnvelope;
+  const totalRecords =
+    (fullEnv.data.students?.length ?? 0) +
+    (fullEnv.data.teachers?.length ?? 0) +
+    (fullEnv.data.attendance?.length ?? 0) +
+    (fullEnv.data.fees?.length ?? 0) +
+    (fullEnv.data.notices?.length ?? 0) +
+    (fullEnv.data.exams?.length ?? 0) +
+    (fullEnv.data.leaveRequests?.length ?? 0) +
+    (fullEnv.data.messages?.length ?? 0);
+  return { ok: true, envelope: fullEnv, totalRecords };
+}
+
+/**
+ * Generates a single Excel-ready UTF-8 BOM CSV combining a guardian's child attendance & fee summary.
+ */
+export function buildGuardianSummaryCsv(input: {
+  child: StudentRecord;
+  attendanceHistory: StudentAttendanceHistoryEntry[];
+  fees: FeeRecord[];
+  lang: Language;
+}): string {
+  const { child, attendanceHistory, fees, lang } = input;
+  const stuAttendance = attendanceHistory
+    .filter((a) => a.studentId === child.id)
+    .sort((a, b) => (b.dateIso || '').localeCompare(a.dateIso || ''));
+  const stuFees = fees.filter((f) => f.studentId === child.id);
+
+  const lines: string[] = [];
+  lines.push(
+    [
+      lang === 'bn' ? 'শিক্ষার্থীর নাম' : 'Student Name',
+      lang === 'bn' ? 'শ্রেণি' : 'Class',
+      lang === 'bn' ? 'রোল' : 'Roll',
+    ]
+      .map(escapeCsvCell)
+      .join(',')
+  );
+  lines.push(
+    [
+      lang === 'bn' ? child.nameBn || child.nameEn : child.nameEn || child.nameBn,
+      child.className,
+      child.roll,
+    ]
+      .map(escapeCsvCell)
+      .join(',')
+  );
+  lines.push('');
+  lines.push(
+    [
+      lang === 'bn' ? 'হাজিরা তারিখ' : 'Attendance Date',
+      lang === 'bn' ? 'অবস্থা' : 'Status',
+      lang === 'bn' ? 'সময়' : 'Scan Time',
+    ]
+      .map(escapeCsvCell)
+      .join(',')
+  );
+  for (const a of stuAttendance) {
+    const statusLabel =
+      lang === 'bn'
+        ? a.status === 'present'
+          ? 'উপস্থিত'
+          : a.status === 'late'
+            ? 'বিলম্ব'
+            : 'অনুপস্থিত'
+        : a.status;
+    lines.push([a.dateIso, statusLabel, a.scanTime || ''].map(escapeCsvCell).join(','));
+  }
+  lines.push('');
+  lines.push(
+    [
+      lang === 'bn' ? 'রসিদ নং' : 'Receipt No',
+      lang === 'bn' ? 'বিবরণ' : 'Category',
+      lang === 'bn' ? 'মাস' : 'Month',
+      lang === 'bn' ? 'মোট (৳)' : 'Total (BDT)',
+      lang === 'bn' ? 'পরিশোধিত (৳)' : 'Paid (BDT)',
+      lang === 'bn' ? 'বকেয়া (৳)' : 'Due (BDT)',
+      lang === 'bn' ? 'মাধ্যম' : 'Method',
+    ]
+      .map(escapeCsvCell)
+      .join(',')
+  );
+  for (const f of stuFees) {
+    const due = Math.max(0, (f.totalAmount || 0) - (f.paidAmount || 0));
+    lines.push(
+      [
+        f.receiptNo,
+        lang === 'bn' ? f.categoryBn : f.categoryEn,
+        f.month,
+        f.totalAmount,
+        f.paidAmount,
+        due,
+        f.method,
+      ]
+        .map(escapeCsvCell)
+        .join(',')
+    );
+  }
+  return `\uFEFF${lines.join('\r\n')}`;
+}
+

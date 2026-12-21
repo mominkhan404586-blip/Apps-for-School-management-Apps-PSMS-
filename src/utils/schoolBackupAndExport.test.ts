@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildGuardianSummaryCsv,
   buildMonthlyAttendanceMatrix,
   buildSchoolOfflineBackupEnvelope,
   getDaysInMonth,
   monthlyAttendanceMatrixToCsv,
+  verifySchoolOfflineBackupEnvelope,
 } from './schoolBackupAndExport';
 import type {
   ExamRecord,
@@ -101,4 +103,45 @@ test('buildSchoolOfflineBackupEnvelope strictly scopes records to one school wit
   assert.equal(envelope.counts.notices, 2);
   assert.equal(envelope.counts.exams, 1);
   assert.match(envelope.checksum, /^[0-9a-f]{8}$/);
+});
+
+test('verifySchoolOfflineBackupEnvelope accepts valid backup and rejects school mismatch or tampering', () => {
+  const envelope = buildSchoolOfflineBackupEnvelope({
+    school: sampleSchool,
+    students,
+    teachers: [],
+    attendanceHistory,
+    fees: [],
+    notices: [],
+    exams: [],
+    exportedAtIso: '2026-12-21T00:00:00.000Z',
+  });
+
+  const valid = verifySchoolOfflineBackupEnvelope(JSON.stringify(envelope), 'sch-1');
+  assert.equal(valid.ok, true);
+
+  const wrongSchool = verifySchoolOfflineBackupEnvelope(JSON.stringify(envelope), 'sch-2');
+  assert.equal(wrongSchool.ok, false);
+  if (!wrongSchool.ok) assert.equal(wrongSchool.code, 'SCHOOL_MISMATCH');
+
+  const tampered = { ...envelope, data: { ...envelope.data, students: [] } };
+  const badChecksum = verifySchoolOfflineBackupEnvelope(JSON.stringify(tampered), 'sch-1');
+  assert.equal(badChecksum.ok, false);
+  if (!badChecksum.ok) assert.equal(badChecksum.code, 'CHECKSUM_MISMATCH');
+});
+
+test('buildGuardianSummaryCsv emits UTF-8 BOM CSV with only the selected child rows', () => {
+  const csv = buildGuardianSummaryCsv({
+    child: students[1],
+    attendanceHistory,
+    fees: [
+      { id: 'f1', studentId: 'stu-2', receiptNo: 'RCP-1', categoryBn: 'বেতন', categoryEn: 'Tuition', month: '2026-02', totalAmount: 500, paidAmount: 300, method: 'bKash' } as FeeRecord,
+      { id: 'f2', studentId: 'stu-1', receiptNo: 'RCP-OTHER', categoryBn: 'বেতন', categoryEn: 'Tuition', month: '2026-02', totalAmount: 500, paidAmount: 500, method: 'Cash' } as FeeRecord,
+    ],
+    lang: 'bn',
+  });
+  assert.equal(csv.startsWith('\uFEFF'), true);
+  assert.match(csv, /সাদিয়া/);
+  assert.match(csv, /RCP-1/);
+  assert.doesNotMatch(csv, /RCP-OTHER/);
 });

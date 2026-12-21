@@ -55,6 +55,7 @@ import { DEFAULT_NOTIFICATION_PREFERENCES } from '../utils/notificationAndNotice
 import { pickPrimaryTermOrPublishedExam } from '../utils/examGovernanceEngine';
 import { GuardianTodaySummaryCard } from './GuardianTodaySummaryCard';
 import { FeeReceiptPrintModal } from './FeeReceiptPrintModal';
+import { buildGuardianSummaryCsv } from '../utils/schoolBackupAndExport';
 import { resolveSchoolLiveTeachingStatus } from '../utils/schoolOperationsAndScheduleEngine';
 import {
   filterAssignmentsForStudent,
@@ -1519,11 +1520,38 @@ export const GuardianViews: React.FC<GuardianViewsProps> = ({
   if (activeTab === 'fees') {
     return (
       <div className="space-y-5">
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <h1 className="text-xl font-bold text-slate-900 dark:text-white">
             {b('সন্তানের ফি ও পেমেন্ট ইতিহাস', 'Child Fees & Payment History', lang)}
           </h1>
-          <ContextualHelpButton topicId="fees_notices" lang={lang} />
+          <div className="flex items-center gap-2 no-print">
+            <button
+              type="button"
+              data-testid="guardian-summary-csv-btn"
+              onClick={() => {
+                if (!child) return;
+                const csv = buildGuardianSummaryCsv({
+                  child,
+                  attendanceHistory: childAttendanceHistory,
+                  fees: childFees,
+                  lang,
+                });
+                const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `student-summary-${child.roll || child.id}-${new Date().toISOString().slice(0, 10)}.csv`;
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                URL.revokeObjectURL(url);
+              }}
+              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 cursor-pointer"
+            >
+              <span>{b('হাজিরা ও ফি CSV', 'Export Summary CSV', lang)}</span>
+            </button>
+            <ContextualHelpButton topicId="fees_notices" lang={lang} />
+          </div>
         </div>
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
           {childFees.length === 0 ? (
