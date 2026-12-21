@@ -110,8 +110,10 @@ jobs:
             src/firebaseStorage.ts \
             src/utils/offlineFirstEngine.ts \
             src/utils/firebaseEnterpriseEngine.ts \
+            src/utils/studentScopeFilter.ts \
             src/components/SuperAdminCloudMonitorPanel.tsx \
             src/components/SettingsCenterView.tsx \
+            src/components/GuardianViews.tsx \
             android/app/build.gradle \
             capacitor.config.ts; do
             if [ ! -f "$mod" ]; then
@@ -119,7 +121,15 @@ jobs:
               exit 1
             fi
           done
-          echo "All core PSMS modules verified present."
+          if ! grep -q "resolvePsmsVersionCode()" android/app/build.gradle; then
+            echo "::error::android/app/build.gradle must use dynamic resolvePsmsVersionCode() (not hardcoded versionCode 1)."
+            exit 1
+          fi
+          if ! grep -q "filterClassworksForStudent" src/components/GuardianViews.tsx; then
+            echo "::error::GuardianViews.tsx must use filterClassworksForStudent for school/class/section isolation."
+            exit 1
+          fi
+          echo "All core PSMS modules and regression guards verified present."
 
       - name: TypeScript Lint
         run: |

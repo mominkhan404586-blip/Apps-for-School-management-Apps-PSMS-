@@ -54,6 +54,12 @@ import {
 import { DEFAULT_NOTIFICATION_PREFERENCES } from '../utils/notificationAndNoticeEngine';
 import { pickPrimaryTermOrPublishedExam } from '../utils/examGovernanceEngine';
 import { resolveSchoolLiveTeachingStatus } from '../utils/schoolOperationsAndScheduleEngine';
+import {
+  filterAssignmentsForStudent,
+  filterClassworksForStudent,
+  filterRoutineSlotsForStudent,
+  filterTeacherAssignmentsForStudent,
+} from '../utils/studentScopeFilter';
 import { b } from '../i18n/translations';
 import { AttendanceDonutChart, ProgressMeter, TrendLineChart } from './Charts';
 import { AchievementTrophyIllustration, StudentBooksIllustration } from './PortalIllustrations';
@@ -214,8 +220,20 @@ export const GuardianViews: React.FC<GuardianViewsProps> = ({
   });
 
   const childAssignments = useMemo(
-    () => (child ? assignments.filter((a) => a.studentId === child.id) : []),
+    () => filterAssignmentsForStudent(assignments, child),
     [assignments, child]
+  );
+  const childClassworks = useMemo(
+    () => filterClassworksForStudent(classworks, child, teachers),
+    [classworks, child, teachers]
+  );
+  const childRoutineSlots = useMemo(
+    () => filterRoutineSlotsForStudent(routineSlots, child, teachers),
+    [routineSlots, child, teachers]
+  );
+  const childTeacherAssignments = useMemo(
+    () => filterTeacherAssignmentsForStudent(teacherAssignments, child, teachers),
+    [teacherAssignments, child, teachers]
   );
   const pendingCount = childAssignments.filter((a) => a.status === 'pending').length;
   const publishedExam = pickPrimaryTermOrPublishedExam(exams);
@@ -1162,9 +1180,7 @@ export const GuardianViews: React.FC<GuardianViewsProps> = ({
 
         {/* Read-Only Child Class & Teacher Overview */}
         {(() => {
-          const childAssigns = teacherAssignments.filter(
-            (ta) => ta.className === child.className && (!ta.section || ta.section === child.section)
-          );
+          const childAssigns = childTeacherAssignments;
           const childClassTeacherAssign = childAssigns[0];
           const childClassTeacher =
             classTeacher ??
@@ -1180,7 +1196,7 @@ export const GuardianViews: React.FC<GuardianViewsProps> = ({
                 .filter((as) => !as.className || as.className === child.className)
                 .map((as) => b(as.nameBn, as.nameEn, lang)),
               ...childAssigns.map((ca) => b(ca.subjectBn, ca.subjectEn, lang)),
-              ...routineSlots.filter((sl) => sl.className === child.className).map((sl) => b(sl.subjectBn, sl.subjectEn, lang)),
+              ...childRoutineSlots.map((sl) => b(sl.subjectBn, sl.subjectEn, lang)),
             ].filter(Boolean))
           );
           return (
@@ -1219,7 +1235,7 @@ export const GuardianViews: React.FC<GuardianViewsProps> = ({
                 <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60">
                   <div className="text-slate-500">{b('দৈনিক রুটিন স্লট', 'Class Routine Slots', lang)}</div>
                   <div className="font-semibold text-slate-900 dark:text-white mt-0.5 tabular-nums">
-                    {routineSlots.filter((sl) => sl.className === child.className).length}
+                    {childRoutineSlots.length}
                   </div>
                 </div>
               </div>
@@ -1734,13 +1750,11 @@ export const GuardianViews: React.FC<GuardianViewsProps> = ({
             <h2 className="text-sm font-bold text-slate-900 dark:text-white">
               {b('ক্লাসওয়ার্ক ও দৈনিক শ্রেণি কার্যক্রম (Classwork)', 'In-Class Daily Classwork', lang)}
             </h2>
-            {classworks.filter((cw) => cw.className === child.className).length === 0 ? (
+            {childClassworks.length === 0 ? (
               <p className="text-slate-500">{b('আজকের কোনো ক্লাসওয়ার্ক নেই।', 'No classwork recorded for this class.', lang)}</p>
             ) : (
               <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                {classworks
-                  .filter((cw) => cw.className === child.className)
-                  .map((cw) => {
+                {childClassworks.map((cw) => {
                     const rec = cw.studentStatuses.find((st) => st.studentId === child.id);
                     return (
                       <div key={cw.id} className="py-3 flex flex-wrap items-center justify-between gap-2">
@@ -1845,10 +1859,10 @@ export const GuardianViews: React.FC<GuardianViewsProps> = ({
             <div className="font-bold text-sm text-slate-900 dark:text-white">
               {child.nameBn} ({child.className}) — {b('আজকের শ্রেণি ও বাড়ির কাজ', "Today's Classwork & Homework", lang)}
             </div>
-            {routineSlots.length === 0 ? (
+            {childRoutineSlots.length === 0 ? (
               <p className="text-slate-500">{b('আজকের কোনো রুটিন স্লট পাওয়া যায়নি।', 'No routine slots available.', lang)}</p>
             ) : (
-              routineSlots.map((slot) => (
+              childRoutineSlots.map((slot) => (
                 <div key={slot.id} className="py-2.5 border-b last:border-b-0 border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
                   <div>
                     <div className="font-semibold text-slate-900 dark:text-white">{slot.timeRange} · {b(slot.subjectBn, slot.subjectEn, lang)}</div>

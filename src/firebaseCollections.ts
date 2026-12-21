@@ -1059,6 +1059,62 @@ export async function syncLessonToFirestore(
   return upsertFirestoreDocStrict('lessons', payload.lessonId, payload);
 }
 
+/**
+ * Lightweight text-only homework completion update (zero photo uploads, minimal Spark Free write).
+ * Updates only `status` and `updatedAt` so linked guardians never overwrite teacher-owned fields.
+ */
+export async function syncHomeworkStatusToFirestore(
+  assignmentId: string,
+  status: 'pending' | 'submitted'
+): Promise<CloudSyncOutcome> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    return {
+      ok: false,
+      errorCode: 'NOT_AUTHENTICATED',
+      errorMessage: 'Verified Firebase sign-in required.',
+    };
+  }
+  const safeId = sanitizeFirestoreId(assignmentId, 'LSN').slice(0, 64);
+  const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  try {
+    await updateDoc(doc(db, 'lessons', safeId), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+    recordFirestoreLatency(
+      (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt,
+      'write'
+    );
+    return { ok: true };
+  } catch (err) {
+    recordFirestoreLatency(
+      (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt,
+      'write'
+    );
+    const code = (err as { code?: string })?.code ?? 'unknown';
+    const message = err instanceof Error ? err.message : String(err);
+    recordDiagnosticEvent({
+      category: 'firestore_write',
+      severity: code === 'not-found' ? 'warning' : 'error',
+      code: code.toUpperCase(),
+      message,
+      path: `lessons/${safeId}`,
+    });
+    const errorCode: CloudSyncErrorCode =
+      code === 'permission-denied'
+        ? 'PERMISSION_DENIED'
+        : code === 'unavailable' || code === 'deadline-exceeded'
+          ? 'NETWORK_ERROR'
+          : 'WRITE_FAILED';
+    return {
+      ok: false,
+      errorCode,
+      errorMessage: message,
+    };
+  }
+}
+
 export async function syncExamRoutineToFirestore(
   routine: ExamRoutineRecord
 ): Promise<CloudSyncOutcome> {

@@ -98,6 +98,7 @@ import {
   NotificationCenterPanel,
 } from './NotificationCenterView';
 import { AutoIdAttendanceScanner } from './AutoIdAttendanceScanner';
+import { QuickRollCallPanel } from './QuickRollCallPanel';
 import { NoticeCommunicationCenter } from './NoticeCommunicationCenter';
 import { ExaminationManagementPanel } from './ExaminationManagementPanel';
 import { RoutineManagementSystem } from './RoutineManagementSystem';
@@ -715,10 +716,22 @@ export const TeacherAcademicWorkspace: React.FC<TeacherAcademicWorkspaceProps> =
   // Tab: Daily Auto ID Card Attendance Scanner
   if (activeTab === 'attendance') {
     return (
-      <div className="space-y-2">
+      <div className="space-y-4">
         <div className="flex justify-end no-print">
           <ContextualHelpButton topicId="attendance" lang={lang} />
         </div>
+        <QuickRollCallPanel
+          lang={lang}
+          students={students}
+          attendanceHistory={attendanceHistory}
+          canTakeAttendance={canTakeAttendance}
+          allowedClasses={
+            activeAssignment?.assignedClasses.length
+              ? activeAssignment.assignedClasses
+              : teacher.assignedClasses
+          }
+          onManualAttendanceMark={onManualAttendanceMark ?? (() => {})}
+        />
         <AutoIdAttendanceScanner
         lang={lang}
         school={activeSchool}

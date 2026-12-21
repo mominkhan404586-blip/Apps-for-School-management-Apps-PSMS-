@@ -164,6 +164,13 @@ import {
 } from './utils/adminAndTeacherIdentityEngine';
 import { processAutoIdCardScan } from './utils/attendanceScannerEngine';
 import {
+  buildLocalAlertPayload,
+  dispatchLocalBrowserNotification,
+  getLocalNotificationPermission,
+  loadLocalAlertsEnabled,
+  shouldDispatchLocalAlert,
+} from './utils/localNotificationEngine';
+import {
   createExamWithGovernance,
   getVisibleExamsForRole,
   setCentralTermExamPublished,
@@ -327,6 +334,7 @@ import {
   syncExamRoutineToFirestore,
   syncExamToFirestore,
   syncFeeToFirestore,
+  syncHomeworkStatusToFirestore,
   syncLessonToFirestore,
   syncNoticeToFirestore,
   syncParentToFirestore,
@@ -800,9 +808,28 @@ export default function App() {
     () => initialPersistedDomain?.guardianProfile ?? createDefaultGuardianProfile('', '')
   );
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const seenLocalAlertIdsRef = useRef<Set<string> | null>(null);
   const [notificationPreferences, setNotificationPreferences] = useState<NotificationPreferences>(
     DEFAULT_NOTIFICATION_PREFERENCES
   );
+  useEffect(() => {
+    if (seenLocalAlertIdsRef.current === null) {
+      // Seed existing notifications on initial load so startup never spams old popups.
+      seenLocalAlertIdsRef.current = new Set(notifications.map((n) => n.id));
+      return;
+    }
+    const seen = seenLocalAlertIdsRef.current;
+    const permission = getLocalNotificationPermission();
+    const enabled = loadLocalAlertsEnabled();
+    for (const item of notifications) {
+      if (shouldDispatchLocalAlert({ notification: item, seenIds: seen, permission, enabled })) {
+        dispatchLocalBrowserNotification(buildLocalAlertPayload(item, lang));
+      }
+      if (item.id) {
+        seen.add(item.id);
+      }
+    }
+  }, [notifications, lang]);
   const [lastLoginIso, setLastLoginIso] = useState<string>('');
   const [assignments, setAssignments] = useState<AssignmentItem[]>(
     () => initialPersistedDomain?.assignments ?? []
@@ -1634,6 +1661,13 @@ export default function App() {
           case 'classworks':
             return syncLessonToFirestore('classwork', item as unknown as ClassworkItem, sid);
           case 'assignments':
+            if (
+              item.homeworkStatusOnly === true &&
+              typeof item.id === 'string' &&
+              (item.status === 'pending' || item.status === 'submitted')
+            ) {
+              return syncHomeworkStatusToFirestore(item.id, item.status);
+            }
             return syncLessonToFirestore('homework', item as unknown as AssignmentItem, sid);
           case 'teacherAssignments':
             return syncTeacherAssignmentToFirestore('subject_assignment', item as unknown as TeacherSubjectAssignment, sid);
@@ -11168,14 +11202,19 @@ export default function App() {
   };
 
   const handleCreateClasswork = (cw: Omit<ClassworkItem, 'id'>) => {
-    const newCw: ClassworkItem = { ...cw, id: `cw-${Date.now().toString().slice(-4)}` };
-    const prevCws = classworks;
-    setClassworks((prev) => [newCw, ...prev]);
     const scopeSchoolId =
-      teachers.find((t) => t.id === newCw.teacherId)?.schoolId ??
+      cw.schoolId ??
+      teachers.find((t) => t.id === cw.teacherId)?.schoolId ??
       activeTeacherRecord?.schoolId ??
       schoolAdminOwnSchool?.id ??
       'global';
+    const newCw: ClassworkItem = {
+      ...cw,
+      id: `cw-${Date.now().toString().slice(-4)}`,
+      ...(scopeSchoolId !== 'global' ? { schoolId: scopeSchoolId } : {}),
+    };
+    const prevCws = classworks;
+    setClassworks((prev) => [newCw, ...prev]);
     void persistMutation({
       collection: 'classworks',
       action: 'upsert',
@@ -15366,15 +15405,36 @@ export default function App() {
               guardianUsername={activeParentRecord?.username}
               guardianUniqueId={activeParentRecord?.uniqueIdCode}
               assignments={assignments}
-              onToggleAssignmentSubmit={(asgId) =>
-                setAssignments((prev) =>
-                  prev.map((a) =>
-                    a.id === asgId
-                      ? { ...a, status: a.status === 'submitted' ? 'pending' : 'submitted' }
-                      : a
-                  )
-                )
-              }
+              onToggleAssignmentSubmit={(asgId) => {
+                const existing = assignments.find((a) => a.id === asgId);
+                if (!existing) return;
+                const nextStatus: 'pending' | 'submitted' =
+                  existing.status === 'submitted' ? 'pending' : 'submitted';
+                const updated: AssignmentItem = { ...existing, status: nextStatus };
+                setAssignments((prev) => prev.map((a) => (a.id === asgId ? updated : a)));
+                const scopeSchoolId = updated.schoolId ?? activeGuardianChild?.schoolId ?? 'global';
+                void persistMutation({
+                  collection: 'assignments',
+                  action: 'upsert',
+                  item: {
+                    ...(updated as unknown as Record<string, unknown>),
+                    homeworkStatusOnly: true,
+                  },
+                  schoolId: scopeSchoolId,
+                  firestoreSync: () => syncHomeworkStatusToFirestore(updated.id, nextStatus),
+                  successToast: b(
+                    nextStatus === 'submitted'
+                      ? 'বাড়ির কাজ সম্পন্ন হিসেবে সংরক্ষিত হয়েছে।'
+                      : 'বাড়ির কাজ পুনরায় অপেক্ষমাণ রাখা হয়েছে।',
+                    nextStatus === 'submitted'
+                      ? 'Homework marked done & saved.'
+                      : 'Homework marked pending.',
+                    lang
+                  ),
+                  onRollback: () =>
+                    setAssignments((prev) => prev.map((a) => (a.id === asgId ? existing : a))),
+                });
+              }}
               routineSlots={guardianRoutineSlots}
               exams={guardianExams}
               fees={fees}

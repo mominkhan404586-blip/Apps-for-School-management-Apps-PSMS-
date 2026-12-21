@@ -1,5 +1,27 @@
 apply plugin: 'com.android.application'
 
+def resolvePsmsVersionCode = {
+    def raw = System.getenv("PSMS_VERSION_CODE")?.trim()
+    if (!raw) raw = System.getenv("GITHUB_RUN_NUMBER")?.trim()
+    if (raw && raw.isInteger()) {
+        def parsed = raw.toInteger()
+        if (parsed >= 1 && parsed <= 2100000000) {
+            return parsed
+        }
+    }
+    return 1
+}
+
+def resolvePsmsVersionName = {
+    def raw = System.getenv("PSMS_VERSION_NAME")?.trim()
+    if (raw) return raw
+    def runNum = System.getenv("GITHUB_RUN_NUMBER")?.trim()
+    if (runNum && runNum.isInteger() && runNum.toInteger() >= 1) {
+        return "2026.1.${runNum}"
+    }
+    return "2026.1.0"
+}
+
 android {
     namespace "bd.gov.dpe.psms"
     compileSdkVersion 36
@@ -8,8 +30,8 @@ android {
         applicationId "bd.gov.dpe.psms"
         minSdkVersion 24
         targetSdkVersion 36
-        versionCode 1
-        versionName "2026.1.0"
+        versionCode resolvePsmsVersionCode()
+        versionName resolvePsmsVersionName()
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
             ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'

@@ -1106,6 +1106,7 @@ export interface NotificationItem {
 export interface AssignmentItem {
   id: string;
   studentId: string;
+  schoolId?: string;
   titleBn: string;
   titleEn: string;
   subjectBn: string;
@@ -1262,6 +1263,7 @@ export interface AcademicSubjectConfig {
 
 export interface TeacherSubjectAssignment {
   id: string;
+  schoolId?: string;
   academicYear: string;
   teacherId: string;
   teacherName: string;
@@ -1297,6 +1299,7 @@ export interface ClassworkStudentStatus {
 
 export interface ClassworkItem {
   id: string;
+  schoolId?: string;
   date: string;
   className: string;
   section: string;

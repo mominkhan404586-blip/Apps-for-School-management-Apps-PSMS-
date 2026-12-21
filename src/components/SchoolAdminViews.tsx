@@ -142,6 +142,7 @@ import {
   NotificationCenterPanel,
 } from './NotificationCenterView';
 import { AutoIdAttendanceScanner } from './AutoIdAttendanceScanner';
+import { QuickRollCallPanel } from './QuickRollCallPanel';
 import { NoticeCommunicationCenter } from './NoticeCommunicationCenter';
 import { ExaminationManagementPanel } from './ExaminationManagementPanel';
 import { RoutineManagementSystem } from './RoutineManagementSystem';
@@ -2596,6 +2597,12 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
           attendanceHistory={attendanceHistory}
           kioskScans={kioskScans}
           totalActiveStudents={students.filter((s) => s.status === 'active').length}
+        />
+        <QuickRollCallPanel
+          lang={lang}
+          students={students}
+          attendanceHistory={attendanceHistory}
+          onManualAttendanceMark={onManualAttendanceMark ?? (() => {})}
         />
         <AutoIdAttendanceScanner
           lang={lang}

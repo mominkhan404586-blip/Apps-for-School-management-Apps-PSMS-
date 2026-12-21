@@ -1931,10 +1931,18 @@ service cloud.firestore {
         && isValidLessonRecord(incoming())
         && incoming().lessonId == existing().lessonId
         && incoming().schoolId == existing().schoolId
-        && canTransferPendingOwner(existing())
         && hasImmutableCreatedAt()
         && incoming().updatedAt == request.time
-        && (isSuperCentralAdmin() || isSchoolStaffOf(existing().schoolId));
+        && (
+          ((isSuperCentralAdmin() || isSchoolStaffOf(existing().schoolId)) && canTransferPendingOwner(existing()))
+          || (existing().recordKind == 'homework'
+              && 'extra' in existing()
+              && 'studentId' in existing().extra
+              && existing().extra.studentId is string
+              && isGuardianOfStudent(existing().extra.studentId, existing().schoolId)
+              && incoming().status in ['pending', 'submitted']
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
 
       allow delete: if isValidId(lessonId) && (isSuperCentralAdmin() || isEffectiveSchoolAdminOf(existing().schoolId));
     }

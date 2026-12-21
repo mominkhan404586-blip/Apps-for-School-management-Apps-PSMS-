@@ -30,6 +30,13 @@ import {
   inferNotificationCategory,
   inferNotificationPriority,
 } from '../utils/notificationAndNoticeEngine';
+import {
+  getLocalNotificationPermission,
+  loadLocalAlertsEnabled,
+  requestLocalNotificationPermission,
+  saveLocalAlertsEnabled,
+  type LocalNotificationPermissionState,
+} from '../utils/localNotificationEngine';
 
 interface NotificationCenterPanelProps {
   lang: Language;
@@ -255,9 +262,12 @@ export const NotificationCenterPanel: React.FC<NotificationCenterPanelProps> = (
             <Clock className="w-4 h-4 text-blue-700 dark:text-blue-400" />
             {b('শেষ ভিজিটের পরের সারসংক্ষেপ (Since Last Visit)', 'Activity Summary Since Last Visit', lang)}
           </h2>
-          <span className="font-mono text-slate-500">
-            {b('বেসলাইন:', 'Since:', lang)} {lastLoginIso.replace('T', ' ')}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <FreeLocalAlertToggle lang={lang} />
+            <span className="font-mono text-slate-500">
+              {b('বেসলাইন:', 'Since:', lang)} {lastLoginIso.replace('T', ' ')}
+            </span>
+          </div>
         </div>
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
           <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70">
@@ -497,6 +507,53 @@ export const NotificationCenterPanel: React.FC<NotificationCenterPanelProps> = (
         )}
       </div>
     </div>
+  );
+};
+
+const FreeLocalAlertToggle: React.FC<{ lang: Language }> = ({ lang }) => {
+  const [permission, setPermission] = useState<LocalNotificationPermissionState>(() =>
+    getLocalNotificationPermission()
+  );
+  const [enabled, setEnabled] = useState<boolean>(() => loadLocalAlertsEnabled());
+
+  if (permission === 'unsupported') return null;
+
+  const isActive = permission === 'granted' && enabled;
+
+  const handleToggle = async () => {
+    if (permission === 'denied') return;
+    if (permission !== 'granted') {
+      const nextPerm = await requestLocalNotificationPermission();
+      setPermission(nextPerm);
+      setEnabled(nextPerm === 'granted');
+      return;
+    }
+    const nextEnabled = !enabled;
+    saveLocalAlertsEnabled(nextEnabled);
+    setEnabled(nextEnabled);
+  };
+
+  return (
+    <button
+      type="button"
+      data-testid="free-local-alert-toggle-btn"
+      disabled={permission === 'denied'}
+      onClick={() => void handleToggle()}
+      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
+        isActive
+          ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-200'
+          : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+      }`}
+    >
+      <Bell className="w-3 h-3" />
+      <span>
+        {permission === 'denied'
+          ? b('ব্রাউজার অ্যালার্ট ব্লক করা', 'Browser Alerts Blocked', lang)
+          : isActive
+            ? b('ফ্রি লাইভ অ্যালার্ট চালু ✓', 'Free Live Alerts On ✓', lang)
+            : b('ফ্রি লাইভ অ্যালার্ট চালু করুন', 'Enable Free Live Alerts', lang)}
+      </span>
+    </button>
   );
 };
 
