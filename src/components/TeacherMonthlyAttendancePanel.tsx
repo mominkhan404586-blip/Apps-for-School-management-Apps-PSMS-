@@ -3,6 +3,8 @@ import { createPortal } from 'react-dom';
 import { CalendarCheck2, Download, Printer } from 'lucide-react';
 import type { Language, SchoolRecord, TeacherAttendanceLog, TeacherRecord } from '../types';
 import { b } from '../i18n/translations';
+import { isStaticHostedWithoutBackend } from '../utils/deploymentConfig';
+import { authorizedApiFetch, hasActiveApiAuthSession } from '../utils/apiAuthClient';
 import {
   buildTeacherMonthlyAttendanceMatrix,
   teacherAttendanceMatrixToCsv,
@@ -40,6 +42,27 @@ export const TeacherMonthlyAttendancePanel: React.FC<TeacherMonthlyAttendancePan
   const [isPrinting, setIsPrinting] = useState(false);
 
   useEffect(() => {
+    let active = true;
+    if (!isStaticHostedWithoutBackend()) {
+      void hasActiveApiAuthSession().then((hasAuth) => {
+        if (!hasAuth || !active) return;
+        authorizedApiFetch(`/api/operations/ledger?schoolId=${encodeURIComponent(school.id)}`)
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data) => {
+            if (!active || !data?.ok || !data.teacherAttendanceOverrides) return;
+            const serverMap = data.teacherAttendanceOverrides as Record<string, TeacherDailyCode>;
+            if (Object.keys(serverMap).length > 0) {
+              setOverrides(serverMap);
+              try {
+                window.localStorage.setItem(storageKey, JSON.stringify(serverMap));
+              } catch {
+                // ignore
+              }
+            }
+          })
+          .catch(() => {});
+      });
+    }
     const handleAfterPrint = () => {
       document.body.classList.remove('printing-teacher-attendance');
       setIsPrinting(false);
@@ -49,7 +72,8 @@ export const TeacherMonthlyAttendancePanel: React.FC<TeacherMonthlyAttendancePan
       if (!detail?.schoolId || detail.schoolId === school.id) {
         try {
           const raw = window.localStorage.getItem(storageKey);
-          setOverrides(raw ? (JSON.parse(raw) as Record<string, TeacherDailyCode>) : {});
+          const restored = raw ? (JSON.parse(raw) as Record<string, TeacherDailyCode>) : {};
+          setOverrides(restored);
         } catch {
           // ignore
         }
@@ -58,6 +82,7 @@ export const TeacherMonthlyAttendancePanel: React.FC<TeacherMonthlyAttendancePan
     window.addEventListener('afterprint', handleAfterPrint);
     window.addEventListener('psms:operations-restored', onRestored);
     return () => {
+      active = false;
       window.removeEventListener('afterprint', handleAfterPrint);
       window.removeEventListener('psms:operations-restored', onRestored);
       document.body.classList.remove('printing-teacher-attendance');
@@ -89,6 +114,16 @@ export const TeacherMonthlyAttendancePanel: React.FC<TeacherMonthlyAttendancePan
       window.localStorage.setItem(storageKey, JSON.stringify(next));
     } catch {
       // ignore quota error
+    }
+    if (!isStaticHostedWithoutBackend()) {
+      void hasActiveApiAuthSession().then((hasAuth) => {
+        if (!hasAuth) return;
+        authorizedApiFetch('/api/operations/ledger', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ schoolId: school.id, teacherAttendanceOverrides: next }),
+        }).catch(() => {});
+      });
     }
   };
 

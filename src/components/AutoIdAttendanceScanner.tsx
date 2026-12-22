@@ -125,7 +125,7 @@ export const AutoIdAttendanceScanner: React.FC<AutoIdAttendanceScannerProps> = (
   onManualAttendanceMark,
   onNotifyAllAbsentGuardians,
 }) => {
-  const todayIso = '2026-11-19';
+  const todayIso = new Date().toISOString().slice(0, 10);
   const [scannerState, setScannerState] = useState<ScannerRunState>('stopped');
   const [cameraStreamActive, setCameraStreamActive] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);

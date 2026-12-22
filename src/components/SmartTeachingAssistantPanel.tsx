@@ -2,8 +2,8 @@ import React, { useState } from 'react';
 import { Copy, Sparkles } from 'lucide-react';
 import type { Language } from '../types';
 import { b } from '../i18n/translations';
-import { isStaticHostedWithoutBackend, resolveApiUrl } from '../utils/deploymentConfig';
-import { getFirebaseIdToken } from '../firebase';
+import { isStaticHostedWithoutBackend } from '../utils/deploymentConfig';
+import { authorizedApiFetch } from '../utils/apiAuthClient';
 
 export interface SmartTeachingAssistantPanelProps {
   lang: Language;
@@ -59,13 +59,9 @@ export const SmartTeachingAssistantPanel: React.FC<SmartTeachingAssistantPanelPr
     const canCallServer = !isStaticHostedWithoutBackend();
     if (canCallServer) {
       try {
-        const token = await getFirebaseIdToken().catch(() => null);
-        const resp = await fetch(resolveApiUrl('/api/ai/teaching-assistant'), {
+        const resp = await authorizedApiFetch('/api/ai/teaching-assistant', {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          },
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             mode,
             className: className.trim(),

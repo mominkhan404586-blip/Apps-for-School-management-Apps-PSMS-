@@ -103,7 +103,7 @@ export function enumerateDateRangeIso(
       ? [startDateIso]
       : isoPattern.test(endDateIso)
         ? [endDateIso]
-        : ['2026-11-19'];
+        : [new Date().toISOString().slice(0, 10)];
   }
   const [sy, sm, sd] = startDateIso.split('-').map(Number);
   const [ey, em, ed] = endDateIso.split('-').map(Number);

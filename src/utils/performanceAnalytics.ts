@@ -91,7 +91,7 @@ export function buildAttendanceTrendSeries(params: {
     kioskScans,
     classFilter = 'all',
     days = 7,
-    anchorDateIso = '2026-11-19',
+    anchorDateIso = new Date().toISOString().slice(0, 10),
   } = params;
 
   const scopedStudents = students.filter(
@@ -192,7 +192,14 @@ export function buildClassAttendanceSummary(params: {
   exams: ExamRecord[];
   dateIso?: string;
 }): ClassAttendanceMetric[] {
-  const { schoolId, students, attendanceHistory, kioskScans, exams, dateIso = '2026-11-19' } = params;
+  const {
+    schoolId,
+    students,
+    attendanceHistory,
+    kioskScans,
+    exams,
+    dateIso = new Date().toISOString().slice(0, 10),
+  } = params;
   const scoped = students.filter((s) => s.schoolId === schoolId && s.status !== 'deactivated');
   const classNames = Array.from(new Set(scoped.map((s) => s.className)));
 

@@ -126,6 +126,7 @@ import {
   buildTeacherClassOverviews,
   normalizeAcademicYearKey,
 } from '../utils/classManagementEngine';
+import { buildAtRiskStudentAlerts } from '../utils/performanceAnalytics';
 
 interface TeacherAcademicWorkspaceProps {
   activeTab: string;
@@ -2531,6 +2532,69 @@ export const TeacherAcademicWorkspace: React.FC<TeacherAcademicWorkspaceProps> =
           })}
         </div>
       </div>
+
+      {/* Student Weakness & Early Warning Analytics (Real Data) */}
+      {(() => {
+        const atRisk = buildAtRiskStudentAlerts({
+          schoolId: scopedSchoolId || teacher.schoolId,
+          students,
+          exams,
+        });
+        if (atRisk.length === 0) return null;
+        return (
+          <section
+            data-testid="teacher-at-risk-students-card"
+            className="bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/70 rounded-xl p-4 space-y-2.5 text-xs"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-bold text-amber-900 dark:text-amber-200 flex items-center gap-1.5">
+                <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                {b(
+                  `বিশেষ মনোযোগ প্রয়োজন (${atRisk.length} জন শিক্ষার্থী)`,
+                  `Early Warning: Students Needing Support (${atRisk.length})`,
+                  lang
+                )}
+              </h2>
+              <button
+                type="button"
+                onClick={() => onSelectTab('classwork')}
+                className="text-[11px] font-semibold text-amber-800 dark:text-amber-300 hover:underline cursor-pointer"
+              >
+                {b('টিচিং অ্যাসিস্ট্যান্টে নোট লিখুন →', 'Draft Parent Note →', lang)}
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+              {atRisk.slice(0, 6).map((item) => (
+                <div
+                  key={item.studentId}
+                  className="bg-white dark:bg-slate-900 border border-amber-200/80 dark:border-amber-900/60 rounded-lg px-3 py-2 flex items-center justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <div className="font-semibold text-slate-900 dark:text-white truncate">
+                      {b(item.nameBn, item.nameEn, lang)}
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      {item.className} · Roll {item.roll}
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0 tabular-nums text-[11px]">
+                    {item.riskReasons.includes('low_attendance') && (
+                      <div className="font-semibold text-rose-600 dark:text-rose-400">
+                        {b(`হাজিরা ${item.attendancePct}%`, `Att ${item.attendancePct}%`, lang)}
+                      </div>
+                    )}
+                    {item.riskReasons.includes('low_exam_score') && item.averageScorePct !== null && (
+                      <div className="font-semibold text-amber-700 dark:text-amber-400">
+                        {b(`গড় ${item.averageScorePct}%`, `Avg ${item.averageScorePct}%`, lang)}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        );
+      })()}
 
       {/* Role-Scoped Notification Preview & Approval History */}
       <DashboardNotificationPreview

@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Download, Plus, Printer, Trash2, Wallet } from 'lucide-react';
+import { Check, Download, Pencil, Plus, Printer, Trash2, Wallet, X } from 'lucide-react';
 import type { FeeRecord, Language, SchoolRecord, StudentRecord } from '../types';
 import { b } from '../i18n/translations';
+import { isStaticHostedWithoutBackend } from '../utils/deploymentConfig';
+import { authorizedApiFetch, hasActiveApiAuthSession } from '../utils/apiAuthClient';
 import {
   buildIncomeVsExpenseSummary,
   EXPENSE_CATEGORY_LABELS,
@@ -63,10 +65,42 @@ export const SchoolExpensesAndWaiversPanel: React.FC<SchoolExpensesAndWaiversPan
   const [waiverMonth, setWaiverMonth] = useState(() => new Date().toISOString().slice(0, 7));
   const [waiverAmount, setWaiverAmount] = useState('');
   const [waiverReason, setWaiverReason] = useState('');
+  const [editingExpId, setEditingExpId] = useState<string | null>(null);
+  const [editExpTitle, setEditExpTitle] = useState('');
+  const [editExpAmount, setEditExpAmount] = useState('');
+  const [editExpCategory, setEditExpCategory] = useState<SchoolExpenseCategory>('stationery');
 
   useEffect(() => {
     setExpenses(readJsonList<SchoolExpenseRecord>(expensesKey));
     setWaivers(readJsonList<FeeWaiverRecord>(waiversKey));
+    let active = true;
+    if (!isStaticHostedWithoutBackend()) {
+      void hasActiveApiAuthSession().then((hasAuth) => {
+        if (!hasAuth || !active) return;
+        authorizedApiFetch(`/api/operations/ledger?schoolId=${encodeURIComponent(school.id)}`)
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data) => {
+            if (!active || !data?.ok) return;
+            if (Array.isArray(data.expenses) && data.expenses.length > 0) {
+              setExpenses(data.expenses as SchoolExpenseRecord[]);
+              try {
+                window.localStorage.setItem(expensesKey, JSON.stringify(data.expenses));
+              } catch {
+                // ignore
+              }
+            }
+            if (Array.isArray(data.feeWaivers) && data.feeWaivers.length > 0) {
+              setWaivers(data.feeWaivers as FeeWaiverRecord[]);
+              try {
+                window.localStorage.setItem(waiversKey, JSON.stringify(data.feeWaivers));
+              } catch {
+                // ignore
+              }
+            }
+          })
+          .catch(() => {});
+      });
+    }
     const onRestored = (ev: Event) => {
       const detail = (ev as CustomEvent<{ schoolId?: string }>).detail;
       if (!detail?.schoolId || detail.schoolId === school.id) {
@@ -75,7 +109,10 @@ export const SchoolExpensesAndWaiversPanel: React.FC<SchoolExpensesAndWaiversPan
       }
     };
     window.addEventListener('psms:operations-restored', onRestored);
-    return () => window.removeEventListener('psms:operations-restored', onRestored);
+    return () => {
+      active = false;
+      window.removeEventListener('psms:operations-restored', onRestored);
+    };
   }, [expensesKey, waiversKey, school.id]);
 
   useEffect(() => {
@@ -90,6 +127,21 @@ export const SchoolExpensesAndWaiversPanel: React.FC<SchoolExpensesAndWaiversPan
     };
   }, []);
 
+  const syncLedgerToServer = (payload: {
+    expenses?: SchoolExpenseRecord[];
+    feeWaivers?: FeeWaiverRecord[];
+  }) => {
+    if (isStaticHostedWithoutBackend()) return;
+    void hasActiveApiAuthSession().then((hasAuth) => {
+      if (!hasAuth) return;
+      authorizedApiFetch('/api/operations/ledger', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ schoolId: school.id, ...payload }),
+      }).catch(() => {});
+    });
+  };
+
   const persistExpenses = (next: SchoolExpenseRecord[]) => {
     setExpenses(next);
     try {
@@ -97,6 +149,7 @@ export const SchoolExpensesAndWaiversPanel: React.FC<SchoolExpensesAndWaiversPan
     } catch {
       // gracefully ignore quota limits
     }
+    syncLedgerToServer({ expenses: next });
   };
 
   const persistWaivers = (next: FeeWaiverRecord[]) => {
@@ -106,6 +159,7 @@ export const SchoolExpensesAndWaiversPanel: React.FC<SchoolExpensesAndWaiversPan
     } catch {
       // gracefully ignore quota limits
     }
+    syncLedgerToServer({ feeWaivers: next });
   };
 
   const monthOptions = useMemo(() => {
@@ -487,27 +541,119 @@ export const SchoolExpensesAndWaiversPanel: React.FC<SchoolExpensesAndWaiversPan
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {visibleExpenses.map((exp) => (
-                      <tr key={exp.id}>
-                        <td className="px-2 py-2 tabular-nums whitespace-nowrap">{exp.date}</td>
-                        <td className="px-2 py-2 font-mono">{exp.voucherNo}</td>
-                        <td className="px-2 py-2">{EXPENSE_CATEGORY_LABELS[exp.category]?.[lang]}</td>
-                        <td className="px-2 py-2 font-semibold">{exp.title}</td>
-                        <td className="px-2 py-2 text-right tabular-nums font-bold text-rose-600 dark:text-rose-400">
-                          ৳{exp.amount.toLocaleString()}
-                        </td>
-                        <td className="px-2 py-2 text-right">
-                          <button
-                            type="button"
-                            onClick={() => persistExpenses(expenses.filter((x) => x.id !== exp.id))}
-                            aria-label={b('মুছুন', 'Delete', lang)}
-                            className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
+                    {visibleExpenses.map((exp) => {
+                      const isEditing = editingExpId === exp.id;
+                      return (
+                        <tr key={exp.id}>
+                          <td className="px-2 py-2 tabular-nums whitespace-nowrap">{exp.date}</td>
+                          <td className="px-2 py-2 font-mono">{exp.voucherNo}</td>
+                          <td className="px-2 py-2">
+                            {isEditing ? (
+                              <select
+                                value={editExpCategory}
+                                onChange={(e) => setEditExpCategory(e.target.value as SchoolExpenseCategory)}
+                                className="h-7 px-1.5 rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-[11px]"
+                              >
+                                {Object.entries(EXPENSE_CATEGORY_LABELS).map(([k, labels]) => (
+                                  <option key={k} value={k}>
+                                    {labels[lang]}
+                                  </option>
+                                ))}
+                              </select>
+                            ) : (
+                              EXPENSE_CATEGORY_LABELS[exp.category]?.[lang]
+                            )}
+                          </td>
+                          <td className="px-2 py-2 font-semibold">
+                            {isEditing ? (
+                              <input
+                                type="text"
+                                value={editExpTitle}
+                                onChange={(e) => setEditExpTitle(e.target.value)}
+                                className="h-7 px-2 rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-[11px] w-full min-w-[120px]"
+                              />
+                            ) : (
+                              exp.title
+                            )}
+                          </td>
+                          <td className="px-2 py-2 text-right tabular-nums font-bold text-rose-600 dark:text-rose-400">
+                            {isEditing ? (
+                              <input
+                                type="number"
+                                min={1}
+                                value={editExpAmount}
+                                onChange={(e) => setEditExpAmount(e.target.value)}
+                                className="h-7 px-2 rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-[11px] w-24 text-right"
+                              />
+                            ) : (
+                              `৳${exp.amount.toLocaleString()}`
+                            )}
+                          </td>
+                          <td className="px-2 py-2 text-right whitespace-nowrap">
+                            {isEditing ? (
+                              <span className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  aria-label={b('সংরক্ষণ', 'Save', lang)}
+                                  onClick={() => {
+                                    const amt = Number(editExpAmount);
+                                    if (!editExpTitle.trim() || !Number.isFinite(amt) || amt <= 0) return;
+                                    persistExpenses(
+                                      expenses.map((x) =>
+                                        x.id === exp.id
+                                          ? {
+                                              ...x,
+                                              category: editExpCategory,
+                                              title: editExpTitle.trim(),
+                                              amount: Math.round(amt),
+                                            }
+                                          : x
+                                      )
+                                    );
+                                    setEditingExpId(null);
+                                  }}
+                                  className="p-1 text-emerald-600 hover:text-emerald-700 cursor-pointer"
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={b('বাতিল', 'Cancel', lang)}
+                                  onClick={() => setEditingExpId(null)}
+                                  className="p-1 text-slate-400 hover:text-slate-600 cursor-pointer"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingExpId(exp.id);
+                                    setEditExpCategory(exp.category);
+                                    setEditExpTitle(exp.title);
+                                    setEditExpAmount(String(exp.amount));
+                                  }}
+                                  aria-label={b('সম্পাদনা', 'Edit', lang)}
+                                  className="p-1 text-slate-400 hover:text-blue-600 cursor-pointer"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => persistExpenses(expenses.filter((x) => x.id !== exp.id))}
+                                  aria-label={b('মুছুন', 'Delete', lang)}
+                                  className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

@@ -217,6 +217,9 @@ interface SharedDatabaseSchema {
   sessionEpochs?: Record<string, number>;
   lastLogoutAllMs?: Record<string, number>;
   personalProfiles?: Record<string, Record<string, unknown>>;
+  schoolExpenses?: Record<string, Array<Record<string, unknown>>>;
+  feeWaivers?: Record<string, Array<Record<string, unknown>>>;
+  teacherAttendanceOverrides?: Record<string, Record<string, string>>;
 }
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -3495,6 +3498,90 @@ async function startServer() {
       configured: apiKey.length >= 10,
       model: 'gemini-helium',
     });
+  });
+
+  app.get('/api/operations/ledger', async (req, res) => {
+    const caller = await authenticateCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const requestedSchoolId = String(req.query.schoolId ?? '').trim().slice(0, 64);
+    if (!requestedSchoolId) {
+      res.status(400).json({ error: 'schoolId is required.' });
+      return;
+    }
+    if (
+      !caller.isCentralAdmin &&
+      (caller.schoolId !== requestedSchoolId ||
+        (caller.role !== 'school_admin' && caller.role !== 'teacher'))
+    ) {
+      res.status(403).json({ error: 'Forbidden: school isolation violation.' });
+      return;
+    }
+    const db = ensureDbFile();
+    res.json({
+      ok: true,
+      schoolId: requestedSchoolId,
+      expenses: db.schoolExpenses?.[requestedSchoolId] ?? [],
+      feeWaivers: db.feeWaivers?.[requestedSchoolId] ?? [],
+      teacherAttendanceOverrides: db.teacherAttendanceOverrides?.[requestedSchoolId] ?? {},
+    });
+  });
+
+  app.put('/api/operations/ledger', async (req, res) => {
+    const caller = await authenticateCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const body = (req.body ?? {}) as {
+      schoolId?: string;
+      expenses?: Array<Record<string, unknown>>;
+      feeWaivers?: Array<Record<string, unknown>>;
+      teacherAttendanceOverrides?: Record<string, string>;
+    };
+    const schoolId = String(body.schoolId ?? '').trim().slice(0, 64);
+    if (!schoolId) {
+      res.status(400).json({ error: 'schoolId is required.' });
+      return;
+    }
+    if (
+      !caller.isCentralAdmin &&
+      (caller.role !== 'school_admin' || caller.schoolId !== schoolId)
+    ) {
+      res.status(403).json({ error: 'Only Central Admin or this school admin can update ledger.' });
+      return;
+    }
+    const db = ensureDbFile();
+    if (Array.isArray(body.expenses)) {
+      db.schoolExpenses = db.schoolExpenses ?? {};
+      db.schoolExpenses[schoolId] = body.expenses
+        .filter((item) => item && typeof item === 'object')
+        .slice(0, 1000)
+        .map((item) => ({ ...item, schoolId }));
+    }
+    if (Array.isArray(body.feeWaivers)) {
+      db.feeWaivers = db.feeWaivers ?? {};
+      db.feeWaivers[schoolId] = body.feeWaivers
+        .filter((item) => item && typeof item === 'object')
+        .slice(0, 1000)
+        .map((item) => ({ ...item, schoolId }));
+    }
+    if (body.teacherAttendanceOverrides && typeof body.teacherAttendanceOverrides === 'object') {
+      const sanitized: Record<string, string> = {};
+      const validCodes = new Set(['P', 'L', 'LV', 'A']);
+      for (const [k, v] of Object.entries(body.teacherAttendanceOverrides).slice(0, 5000)) {
+        if (k.length <= 120 && typeof v === 'string' && validCodes.has(v)) {
+          sanitized[k] = v;
+        }
+      }
+      db.teacherAttendanceOverrides = db.teacherAttendanceOverrides ?? {};
+      db.teacherAttendanceOverrides[schoolId] = sanitized;
+    }
+    db.lastSyncedAt = new Date().toISOString();
+    saveDbFile(db);
+    res.json({ ok: true, schoolId, lastSyncedAt: db.lastSyncedAt });
   });
 
   app.post('/api/ai/teaching-assistant', async (req, res) => {
