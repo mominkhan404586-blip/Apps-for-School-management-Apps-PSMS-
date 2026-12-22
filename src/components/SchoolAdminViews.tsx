@@ -2802,7 +2802,7 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
                       title: exam.status === 'published' ? b('ফলাফল স্থগিত করুন', 'Hold Result Publication', lang) : b('ফলাফল প্রকাশ করুন', 'Publish Result', lang),
                       message:
                         exam.status === 'published'
-                          ? b('প্রধান শিক্ষক হিসেবে এই পরীক্ষার ফলাফল সাময়িকভাবে স্থগিত করতে চান?', 'Hold this exam result from guardian/student portals?', lang)
+                          ? b('প্রধান শিক্ষক হিসেবে এই পরীক্ষার ফলাফল সাময়িকভাবে স্থগিত করতে চান?', 'Hold this exam result from the guardian portal?', lang)
                           : b('সকল নম্বর যাচাই শেষে ফলাফল প্রকাশ করতে চান?', 'Publish final marksheets, GPA, and merit positions?', lang),
                       confirmLabel: tr('confirm', lang),
                       danger: exam.status === 'published',

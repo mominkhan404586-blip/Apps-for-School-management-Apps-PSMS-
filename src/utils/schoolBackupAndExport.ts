@@ -10,6 +10,11 @@ import type {
   TeacherMessageItem,
   TeacherRecord,
 } from '../types';
+import type {
+  FeeWaiverRecord,
+  SchoolExpenseRecord,
+  TeacherDailyCode,
+} from './schoolOperationsPackEngine';
 
 export type DailyAttendanceCode = 'P' | 'A' | 'L' | '';
 
@@ -213,6 +218,9 @@ export interface SchoolOfflineBackupEnvelope {
     exams: number;
     leaveRequests: number;
     messages: number;
+    expenses?: number;
+    feeWaivers?: number;
+    teacherAttendanceOverrides?: number;
   };
   checksum: string;
   data: {
@@ -225,6 +233,9 @@ export interface SchoolOfflineBackupEnvelope {
     exams: ExamRecord[];
     leaveRequests: LeaveRequestItem[];
     messages: TeacherMessageItem[];
+    expenses?: SchoolExpenseRecord[];
+    feeWaivers?: FeeWaiverRecord[];
+    teacherAttendanceOverrides?: Record<string, TeacherDailyCode>;
   };
 }
 
@@ -251,12 +262,16 @@ export function buildSchoolOfflineBackupEnvelope(input: {
   exams: ExamRecord[];
   leaveRequests?: LeaveRequestItem[];
   messages?: TeacherMessageItem[];
+  expenses?: SchoolExpenseRecord[];
+  feeWaivers?: FeeWaiverRecord[];
+  teacherAttendanceOverrides?: Record<string, TeacherDailyCode>;
   exportedAtIso?: string;
 }): SchoolOfflineBackupEnvelope {
   const sid = input.school.id;
   const students = input.students.filter((s) => s.schoolId === sid);
   const studentIdSet = new Set(students.map((s) => s.id));
   const teachers = input.teachers.filter((t) => t.schoolId === sid);
+  const teacherIdSet = new Set(teachers.map((t) => t.id));
   const attendance = input.attendanceHistory.filter((a) => a.schoolId === sid);
   const fees = input.fees.filter((f) => f.schoolId === sid || studentIdSet.has(f.studentId));
   const notices = input.notices.filter((n) => n.schoolId === sid || n.audience === 'all');
@@ -267,6 +282,19 @@ export function buildSchoolOfflineBackupEnvelope(input: {
   const messages = (input.messages ?? []).filter(
     (m) => m.schoolId === sid || studentIdSet.has(m.studentId)
   );
+  const expenses = (input.expenses ?? []).filter((e) => e.schoolId === sid);
+  const feeWaivers = (input.feeWaivers ?? []).filter(
+    (w) => w.schoolId === sid || studentIdSet.has(w.studentId)
+  );
+  const teacherAttendanceOverrides: Record<string, TeacherDailyCode> = {};
+  if (input.teacherAttendanceOverrides) {
+    Object.entries(input.teacherAttendanceOverrides).forEach(([k, v]) => {
+      const tId = k.split(':')[0];
+      if (teacherIdSet.has(tId) || teachers.length === 0) {
+        teacherAttendanceOverrides[k] = v;
+      }
+    });
+  }
 
   const data = {
     school: input.school,
@@ -278,6 +306,11 @@ export function buildSchoolOfflineBackupEnvelope(input: {
     exams,
     leaveRequests,
     messages,
+    ...(expenses.length > 0 ? { expenses } : {}),
+    ...(feeWaivers.length > 0 ? { feeWaivers } : {}),
+    ...(Object.keys(teacherAttendanceOverrides).length > 0
+      ? { teacherAttendanceOverrides }
+      : {}),
   };
 
   const checksum = fnv1aHex(JSON.stringify(data));
@@ -298,6 +331,11 @@ export function buildSchoolOfflineBackupEnvelope(input: {
       exams: exams.length,
       leaveRequests: leaveRequests.length,
       messages: messages.length,
+      ...(expenses.length > 0 ? { expenses: expenses.length } : {}),
+      ...(feeWaivers.length > 0 ? { feeWaivers: feeWaivers.length } : {}),
+      ...(Object.keys(teacherAttendanceOverrides).length > 0
+        ? { teacherAttendanceOverrides: Object.keys(teacherAttendanceOverrides).length }
+        : {}),
     },
     checksum,
     data,
@@ -407,7 +445,10 @@ export function verifySchoolOfflineBackupEnvelope(
     (fullEnv.data.notices?.length ?? 0) +
     (fullEnv.data.exams?.length ?? 0) +
     (fullEnv.data.leaveRequests?.length ?? 0) +
-    (fullEnv.data.messages?.length ?? 0);
+    (fullEnv.data.messages?.length ?? 0) +
+    (fullEnv.data.expenses?.length ?? 0) +
+    (fullEnv.data.feeWaivers?.length ?? 0) +
+    Object.keys(fullEnv.data.teacherAttendanceOverrides ?? {}).length;
   return { ok: true, envelope: fullEnv, totalRecords };
 }
 

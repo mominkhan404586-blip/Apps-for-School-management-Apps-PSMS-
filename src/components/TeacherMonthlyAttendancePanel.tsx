@@ -44,12 +44,25 @@ export const TeacherMonthlyAttendancePanel: React.FC<TeacherMonthlyAttendancePan
       document.body.classList.remove('printing-teacher-attendance');
       setIsPrinting(false);
     };
+    const onRestored = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ schoolId?: string }>).detail;
+      if (!detail?.schoolId || detail.schoolId === school.id) {
+        try {
+          const raw = window.localStorage.getItem(storageKey);
+          setOverrides(raw ? (JSON.parse(raw) as Record<string, TeacherDailyCode>) : {});
+        } catch {
+          // ignore
+        }
+      }
+    };
     window.addEventListener('afterprint', handleAfterPrint);
+    window.addEventListener('psms:operations-restored', onRestored);
     return () => {
       window.removeEventListener('afterprint', handleAfterPrint);
+      window.removeEventListener('psms:operations-restored', onRestored);
       document.body.classList.remove('printing-teacher-attendance');
     };
-  }, []);
+  }, [storageKey, school.id]);
 
   const matrix = useMemo(
     () =>

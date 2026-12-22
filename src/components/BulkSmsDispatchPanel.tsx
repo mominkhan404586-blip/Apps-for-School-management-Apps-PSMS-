@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Loader2, MessageSquareText, Radio, Send, Users } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Download, Loader2, MessageSquareText, Radio, Send, Users } from 'lucide-react';
 import type { Language, Role, SchoolRecord, StudentRecord, TeacherRecord } from '../types';
 import { b } from '../i18n/translations';
 import { isStaticHostedWithoutBackend, resolveApiUrl } from '../utils/deploymentConfig';
@@ -58,9 +58,90 @@ export const BulkSmsDispatchPanel: React.FC<BulkSmsDispatchPanelProps> = ({
     bdGatewayConfigured: false,
     fromLabel: 'PSMS-BD',
   });
-  const [smsLogs, setSmsLogs] = useState<BulkSmsLogEntry[]>([]);
+  const smsLogStorageKey = `psms_sms_logs_v1_${school.id}`;
+  const [smsLogs, setSmsLogs] = useState<BulkSmsLogEntry[]>(() => {
+    if (typeof window === 'undefined') return [];
+    try {
+      const raw = window.localStorage.getItem(smsLogStorageKey);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? (parsed as BulkSmsLogEntry[]) : [];
+    } catch {
+      return [];
+    }
+  });
   const [dispatchError, setDispatchError] = useState<string | null>(null);
   const [dispatchSuccess, setDispatchSuccess] = useState<string | null>(null);
+
+  const persistLocalSmsLogs = (next: BulkSmsLogEntry[]) => {
+    setSmsLogs(next);
+    try {
+      window.localStorage.setItem(smsLogStorageKey, JSON.stringify(next.slice(0, 100)));
+    } catch {
+      // ignore storage quota errors
+    }
+  };
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(smsLogStorageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          setSmsLogs(parsed as BulkSmsLogEntry[]);
+          return;
+        }
+      }
+      setSmsLogs([]);
+    } catch {
+      setSmsLogs([]);
+    }
+  }, [smsLogStorageKey]);
+
+  const handleExportSmsLogsCsv = () => {
+    if (smsLogs.length === 0) return;
+    const esc = (v: string | number) => {
+      let s = String(v ?? '');
+      if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+      return `"${s.replace(/"/g, '""')}"`;
+    };
+    const header = [
+      'ID',
+      'Date',
+      'Category',
+      'Provider',
+      'Targets',
+      'Recipients',
+      'Delivered',
+      'Failed',
+      'Sent By',
+      'Message',
+    ].map(esc).join(',');
+    const rows = smsLogs.map((l) =>
+      [
+        l.id,
+        l.createdAtIso.replace('T', ' ').slice(0, 19),
+        l.category,
+        l.provider,
+        l.targetsSummary,
+        l.recipientCount,
+        l.deliveredCount,
+        l.failedCount,
+        l.sentByName,
+        l.message,
+      ].map(esc).join(',')
+    );
+    const csv = `\uFEFF${[header, ...rows].join('\r\n')}`;
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `psms-sms-logs-${school.code || school.id}-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
 
   const classOptions = useMemo(
     () =>
@@ -109,8 +190,22 @@ export const BulkSmsDispatchPanel: React.FC<BulkSmsDispatchPanelProps> = ({
       )
       .then((r) => (r && r.ok ? r.json() : null))
       .then((data) => {
-        if (active && Array.isArray(data?.logs)) {
-          setSmsLogs(data.logs);
+        if (active && Array.isArray(data?.logs) && data.logs.length > 0) {
+          setSmsLogs((prev) => {
+            const byId = new Map<string, BulkSmsLogEntry>();
+            [...data.logs, ...prev].forEach((entry: BulkSmsLogEntry) => {
+              if (entry?.id && !byId.has(entry.id)) byId.set(entry.id, entry);
+            });
+            const merged = Array.from(byId.values()).sort((a, b2) =>
+              b2.createdAtIso.localeCompare(a.createdAtIso)
+            );
+            try {
+              window.localStorage.setItem(smsLogStorageKey, JSON.stringify(merged.slice(0, 100)));
+            } catch {
+              // ignore
+            }
+            return merged;
+          });
         }
       })
       .catch(() => {});
@@ -173,7 +268,7 @@ export const BulkSmsDispatchPanel: React.FC<BulkSmsDispatchPanelProps> = ({
             sidOrRef: `SBX-${Date.now().toString().slice(-6)}-${idx + 1}`,
           })),
         };
-        setSmsLogs((prev) => [previewLog, ...prev]);
+        persistLocalSmsLogs([previewLog, ...smsLogs]);
         onSmsDispatched?.(previewLog);
         setDispatchSuccess(
           b(
@@ -204,7 +299,7 @@ export const BulkSmsDispatchPanel: React.FC<BulkSmsDispatchPanelProps> = ({
       }
 
       if (data.log) {
-        setSmsLogs((prev) => [data.log, ...prev]);
+        persistLocalSmsLogs([data.log, ...smsLogs]);
         onSmsDispatched?.(data.log);
       }
       setDispatchSuccess(
@@ -363,6 +458,38 @@ export const BulkSmsDispatchPanel: React.FC<BulkSmsDispatchPanelProps> = ({
             >
               {b('অনুপস্থিতি বার্তা', 'Absence Alert', lang)}
             </button>
+            <button
+              type="button"
+              onClick={() => {
+                setCategory('general_notice');
+                setMessage(
+                  b(
+                    `[${school.nameBn}] ফি স্মরণিকা: অনুগ্রহ করে চলতি মাসের বকেয়া বিদ্যালয় ফি নির্ধারিত তারিখের মধ্যে পরিশোধ করুন।`,
+                    `[${school.nameEn}] Fee Reminder: Please clear pending school tuition fees before the due date.`,
+                    lang
+                  )
+                );
+              }}
+              className="px-2.5 py-1 rounded-lg border border-blue-200 dark:border-blue-900 bg-blue-50/70 dark:bg-blue-950/30 text-blue-800 dark:text-blue-300 font-semibold cursor-pointer"
+            >
+              {b('বকেয়া ফি তাগাদা', 'Fee Reminder', lang)}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setCategory('general_notice');
+                setMessage(
+                  b(
+                    `[${school.nameBn}] পরীক্ষা বিজ্ঞপ্তি: আসন্ন পরীক্ষার রুটিন ও প্রবেশপত্র বিদ্যালয় পোর্টালে প্রকাশিত হয়েছে।`,
+                    `[${school.nameEn}] Exam Notice: Upcoming exam routine and admit cards are ready in the portal.`,
+                    lang
+                  )
+                );
+              }}
+              className="px-2.5 py-1 rounded-lg border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300 font-semibold cursor-pointer"
+            >
+              {b('পরীক্ষার বিজ্ঞপ্তি', 'Exam Notice', lang)}
+            </button>
           </div>
 
           <div>
@@ -422,13 +549,25 @@ export const BulkSmsDispatchPanel: React.FC<BulkSmsDispatchPanelProps> = ({
 
       {/* Persistent SMS Delivery Log */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-bold text-slate-900 dark:text-white">
             {b('লাইভ SMS ও নোটিফিকেশন ডেলিভারি হিস্ট্রি', 'Live Bulk SMS Delivery History', lang)}
           </h3>
-          <span className="font-mono text-[11px] text-slate-500 tabular-nums">
-            {smsLogs.length} {b('টি লগ', 'dispatches', lang)}
-          </span>
+          <div className="flex items-center gap-2">
+            <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+              {smsLogs.length} {b('টি লগ', 'dispatches', lang)}
+            </span>
+            {smsLogs.length > 0 && (
+              <button
+                type="button"
+                onClick={handleExportSmsLogsCsv}
+                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-semibold cursor-pointer"
+              >
+                <Download className="w-3 h-3" />
+                <span>CSV</span>
+              </button>
+            )}
+          </div>
         </div>
 
         {smsLogs.length === 0 ? (

@@ -67,7 +67,16 @@ export const SchoolExpensesAndWaiversPanel: React.FC<SchoolExpensesAndWaiversPan
   useEffect(() => {
     setExpenses(readJsonList<SchoolExpenseRecord>(expensesKey));
     setWaivers(readJsonList<FeeWaiverRecord>(waiversKey));
-  }, [expensesKey, waiversKey]);
+    const onRestored = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ schoolId?: string }>).detail;
+      if (!detail?.schoolId || detail.schoolId === school.id) {
+        setExpenses(readJsonList<SchoolExpenseRecord>(expensesKey));
+        setWaivers(readJsonList<FeeWaiverRecord>(waiversKey));
+      }
+    };
+    window.addEventListener('psms:operations-restored', onRestored);
+    return () => window.removeEventListener('psms:operations-restored', onRestored);
+  }, [expensesKey, waiversKey, school.id]);
 
   useEffect(() => {
     const handleAfterPrint = () => {

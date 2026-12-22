@@ -57,6 +57,7 @@ interface TopHeaderProps {
   onToggleTheme: () => void;
   searchQuery: string;
   onSearchChange: (q: string) => void;
+  onOpenQuickSearch?: () => void;
   notifications: NotificationItem[];
   onMarkAllNotificationsRead: () => void;
   onOpenMobileSidebar: () => void;
@@ -108,6 +109,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   onToggleTheme,
   searchQuery,
   onSearchChange,
+  onOpenQuickSearch,
   notifications,
   onMarkAllNotificationsRead,
   onOpenMobileSidebar,
@@ -351,6 +353,19 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
 
       {/* Right Zone: Role Switcher, Online Reg, Guardian Child Switcher, Status, Bell, Lang, Theme, Profile */}
       <div className="flex items-center gap-1 shrink-0">
+        {onOpenQuickSearch && (
+          <button
+            type="button"
+            data-testid="header-quick-search-btn"
+            onClick={onOpenQuickSearch}
+            title={b('দ্রুত খুঁজুন (Ctrl+K)', 'Quick Search (Ctrl+K)', lang)}
+            aria-label={b('দ্রুত খুঁজুন', 'Quick Search', lang)}
+            className="inline-flex items-center justify-center gap-1 h-9 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 text-[11px] font-semibold cursor-pointer shrink-0"
+          >
+            <Search className="w-3.5 h-3.5" />
+            <span className="hidden xl:inline font-mono text-[10px] text-slate-400">Ctrl+K</span>
+          </button>
+        )}
         {/* Active Role Badge or Dev Switcher */}
         {roleSwitchLocked ? (
           <div

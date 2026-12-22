@@ -14652,6 +14652,7 @@ export default function App() {
                 onToggleTheme={handleToggleThemePersistent}
                 searchQuery={searchQuery}
                 onSearchChange={setSearchQuery}
+                onOpenQuickSearch={() => setQuickSearchOpen(true)}
                 notifications={notifications}
                 onMarkAllNotificationsRead={() =>
                   setNotifications((prev) => prev.map((n) => ({ ...n, read: true })))

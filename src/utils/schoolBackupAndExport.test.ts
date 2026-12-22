@@ -180,3 +180,39 @@ test('encryptBackupJsonWithPassphrase and decryptBackupJsonWithPassphrase round-
   const badRes = await decryptBackupJsonWithPassphrase(JSON.stringify(env), 'WrongPass');
   assert.equal(badRes.ok, false);
 });
+
+test('buildSchoolOfflineBackupEnvelope includes expenses, feeWaivers, and teacherAttendanceOverrides scoped to schoolId', () => {
+  const envelope = buildSchoolOfflineBackupEnvelope({
+    school: sampleSchool,
+    students,
+    teachers: [{ id: 't-1', schoolId: 'sch-1' } as TeacherRecord, { id: 't-2', schoolId: 'sch-2' } as TeacherRecord],
+    attendanceHistory,
+    fees: [],
+    notices: [],
+    exams: [],
+    expenses: [
+      { id: 'ex-1', schoolId: 'sch-1', date: '2026-02-05', month: '2026-02', category: 'stationery', title: 'Chalk', amount: 300, voucherNo: 'V-001', createdAtIso: '2026-02-05T00:00:00.000Z' },
+      { id: 'ex-2', schoolId: 'sch-2', date: '2026-02-05', month: '2026-02', category: 'stationery', title: 'Other', amount: 900, voucherNo: 'V-002', createdAtIso: '2026-02-05T00:00:00.000Z' },
+    ],
+    feeWaivers: [
+      { id: 'w-1', schoolId: 'sch-1', studentId: 'stu-1', studentName: 'রাফি', className: 'Class 5', month: '2026-02', amount: 200, reason: 'Scholarship', approvedBy: 'Head Teacher', createdAtIso: '2026-02-05T00:00:00.000Z' },
+      { id: 'w-2', schoolId: 'sch-2', studentId: 'stu-other', studentName: 'অন্য', className: 'Class 5', month: '2026-02', amount: 500, reason: 'Other', approvedBy: 'Head Teacher', createdAtIso: '2026-02-05T00:00:00.000Z' },
+    ],
+    teacherAttendanceOverrides: {
+      't-1:2026-02-01': 'P',
+      't-2:2026-02-01': 'A',
+    },
+    exportedAtIso: '2026-12-22T00:00:00.000Z',
+  });
+
+  assert.equal(envelope.counts.expenses, 1);
+  assert.equal(envelope.counts.feeWaivers, 1);
+  assert.equal(envelope.counts.teacherAttendanceOverrides, 1);
+  assert.equal(envelope.data.expenses?.[0].id, 'ex-1');
+  assert.equal(envelope.data.feeWaivers?.[0].id, 'w-1');
+  assert.deepEqual(envelope.data.teacherAttendanceOverrides, { 't-1:2026-02-01': 'P' });
+
+  const verified = verifySchoolOfflineBackupEnvelope(JSON.stringify(envelope), 'sch-1');
+  assert.equal(verified.ok, true);
+});
+

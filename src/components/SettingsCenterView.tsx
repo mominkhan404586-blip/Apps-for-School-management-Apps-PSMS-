@@ -1512,8 +1512,8 @@ export const SettingsCenterView: React.FC<SettingsCenterViewProps> = ({
                 </h4>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   {b(
-                    'শিক্ষক ও শিক্ষার্থীর অ্যাকাউন্ট সক্রিয়/সাময়িক ব্লক (Suspend) করুন বা বিস্তারিত পারমিশন প্যানেলে যান।',
-                    'Activate or temporarily suspend teacher/student accounts without deleting their academic records.',
+                    'শিক্ষক ও অভিভাবকের অ্যাকাউন্ট সক্রিয়/সাময়িক ব্লক (Suspend) করুন বা বিস্তারিত পারমিশন প্যানেলে যান।',
+                    'Activate or temporarily suspend teacher & guardian accounts without deleting their academic records.',
                     lang
                   )}
                 </p>
