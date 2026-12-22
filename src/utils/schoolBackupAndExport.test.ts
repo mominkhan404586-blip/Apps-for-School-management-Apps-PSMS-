@@ -4,6 +4,8 @@ import {
   buildGuardianSummaryCsv,
   buildMonthlyAttendanceMatrix,
   buildSchoolOfflineBackupEnvelope,
+  decryptBackupJsonWithPassphrase,
+  encryptBackupJsonWithPassphrase,
   getDaysInMonth,
   getSchoolBackupReminderStatus,
   monthlyAttendanceMatrixToCsv,
@@ -161,4 +163,20 @@ test('getSchoolBackupReminderStatus flags never backed up and >= 7 days overdue 
   assert.equal(overdue.isDue, true);
   assert.equal(overdue.reason, 'overdue');
   assert.equal(overdue.daysSinceBackup, 8);
+});
+
+test('encryptBackupJsonWithPassphrase and decryptBackupJsonWithPassphrase round-trip cleanly and reject wrong passphrase', async () => {
+  const sample = JSON.stringify({ schoolId: 'sch-1', count: 42 });
+  const env = await encryptBackupJsonWithPassphrase(sample, 'Secret#2026', 'sch-1');
+  assert.equal(env.format, 'psms-school-backup-encrypted-v1');
+
+  const okRes = await decryptBackupJsonWithPassphrase(JSON.stringify(env), 'Secret#2026');
+  assert.equal(okRes.ok, true);
+  if (okRes.ok) {
+    assert.equal(okRes.plainJson, sample);
+    assert.equal(okRes.schoolId, 'sch-1');
+  }
+
+  const badRes = await decryptBackupJsonWithPassphrase(JSON.stringify(env), 'WrongPass');
+  assert.equal(badRes.ok, false);
 });

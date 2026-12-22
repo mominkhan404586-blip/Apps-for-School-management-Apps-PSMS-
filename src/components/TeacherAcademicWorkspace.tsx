@@ -106,6 +106,7 @@ import { StaffGuardianInboxPanel } from './StaffGuardianInboxPanel';
 import { PrintableReportCardPanel } from './PrintableReportCardPanel';
 import { MonthlyAttendanceRegisterPanel } from './MonthlyAttendanceRegisterPanel';
 import { ExamAdmitCardPrintModal } from './ExamAdmitCardPrintModal';
+import { SmartTeachingAssistantPanel } from './SmartTeachingAssistantPanel';
 import { NoticeCommunicationCenter } from './NoticeCommunicationCenter';
 import { ExaminationManagementPanel } from './ExaminationManagementPanel';
 import { RoutineManagementSystem } from './RoutineManagementSystem';
@@ -1641,6 +1642,12 @@ export const TeacherAcademicWorkspace: React.FC<TeacherAcademicWorkspaceProps> =
             </button>
           </div>
         </div>
+
+        <SmartTeachingAssistantPanel
+          lang={lang}
+          defaultClass={teacher.assignedClasses?.[0] ?? 'Class 5'}
+          defaultSubject={teacher.subjects?.[0] ?? 'বাংলা'}
+        />
 
         {classworks.map((cw) => (
           <div key={cw.id} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">

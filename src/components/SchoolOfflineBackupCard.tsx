@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Database, Download, ShieldCheck, Upload } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Database, Download, Lock, ShieldCheck, Upload } from 'lucide-react';
 import type {
   ExamRecord,
   FeeRecord,
@@ -15,6 +15,8 @@ import type {
 import { b } from '../i18n/translations';
 import {
   buildSchoolOfflineBackupEnvelope,
+  decryptBackupJsonWithPassphrase,
+  encryptBackupJsonWithPassphrase,
   readLastSchoolBackupMeta,
   recordLastSchoolBackupMeta,
   verifySchoolOfflineBackupEnvelope,
@@ -50,6 +52,7 @@ export const SchoolOfflineBackupCard: React.FC<SchoolOfflineBackupCardProps> = (
   const [lastBackup, setLastBackup] = useState<LastSchoolBackupMeta | null>(() =>
     readLastSchoolBackupMeta(school.id)
   );
+  const [passphrase, setPassphrase] = useState('');
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   const localCounts = useMemo(() => {
@@ -61,7 +64,7 @@ export const SchoolOfflineBackupCard: React.FC<SchoolOfflineBackupCardProps> = (
     return stuCount + tCount + attCount + feeCount;
   }, [school.id, students, teachers, attendanceHistory, fees]);
 
-  const handleDownloadBackup = () => {
+  const handleDownloadBackup = async () => {
     const envelope = buildSchoolOfflineBackupEnvelope({
       school,
       students,
@@ -74,12 +77,33 @@ export const SchoolOfflineBackupCard: React.FC<SchoolOfflineBackupCardProps> = (
       messages,
     });
     const totalRecords = Object.values(envelope.counts).reduce((sum, v) => sum + v, 0);
-    const json = JSON.stringify(envelope, null, 2);
-    const blob = new Blob([json], { type: 'application/json;charset=utf-8;' });
+    const plainJson = JSON.stringify(envelope, null, 2);
+
+    let outputJson = plainJson;
+    let encrypted = false;
+    const cleanPass = passphrase.trim();
+    if (cleanPass.length > 0) {
+      if (cleanPass.length < 6) {
+        setFeedback({
+          ok: false,
+          text: b(
+            'এনক্রিপ্ট করতে কমপক্ষে ৬ অক্ষরের পাসফ্রেজ দিন।',
+            'Enter at least a 6-character passphrase to encrypt.',
+            lang
+          ),
+        });
+        return;
+      }
+      const encEnv = await encryptBackupJsonWithPassphrase(plainJson, cleanPass, school.id);
+      outputJson = JSON.stringify(encEnv, null, 2);
+      encrypted = true;
+    }
+
+    const blob = new Blob([outputJson], { type: 'application/json;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `psms-school-backup-${school.code || school.id}-${envelope.exportedAtIso.slice(0, 10)}.json`;
+    a.download = `psms-school-backup-${school.code || school.id}-${envelope.exportedAtIso.slice(0, 10)}${encrypted ? '.enc' : ''}.json`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -95,8 +119,8 @@ export const SchoolOfflineBackupCard: React.FC<SchoolOfflineBackupCardProps> = (
     setFeedback({
       ok: true,
       text: b(
-        `সফলভাবে ব্যাকআপ ডাউনলোড হয়েছে (${totalRecords} রেকর্ড · চেকসাম ${envelope.checksum})।`,
-        `Backup downloaded (${totalRecords} records · checksum ${envelope.checksum}).`,
+        `${encrypted ? 'AES-GCM এনক্রিপ্টেড ' : ''}ব্যাকআপ ডাউনলোড হয়েছে (${totalRecords} রেকর্ড · চেকসাম ${envelope.checksum})।`,
+        `${encrypted ? 'AES-GCM encrypted ' : ''}backup downloaded (${totalRecords} records · checksum ${envelope.checksum}).`,
         lang
       ),
     });
@@ -107,7 +131,36 @@ export const SchoolOfflineBackupCard: React.FC<SchoolOfflineBackupCardProps> = (
     e.target.value = '';
     if (!file) return;
     try {
-      const raw = await file.text();
+      let raw = await file.text();
+      let wasEncrypted = false;
+      if (raw.includes('"psms-school-backup-encrypted-v1"')) {
+        if (!passphrase.trim()) {
+          setFeedback({
+            ok: false,
+            text: b(
+              'এটি এনক্রিপ্টেড ব্যাকআপ — যাচাই করতে উপরে পাসফ্রেজটি লিখুন।',
+              'Encrypted backup detected — enter the passphrase above to verify.',
+              lang
+            ),
+          });
+          return;
+        }
+        const dec = await decryptBackupJsonWithPassphrase(raw, passphrase);
+        if (!dec.ok) {
+          setFeedback({
+            ok: false,
+            text: b(
+              'ভুল পাসফ্রেজ অথবা ফাইলটি ক্ষতিগ্রস্ত হয়েছে।',
+              dec.error,
+              lang
+            ),
+          });
+          return;
+        }
+        raw = dec.plainJson;
+        wasEncrypted = true;
+      }
+
       const result = verifySchoolOfflineBackupEnvelope(raw, school.id);
       if (!result.ok) {
         setFeedback({
@@ -120,8 +173,8 @@ export const SchoolOfflineBackupCard: React.FC<SchoolOfflineBackupCardProps> = (
       setFeedback({
         ok: true,
         text: b(
-          `ব্যাকআপ ফাইল যাচাইকৃত ✓ (চেকসাম ${result.envelope.checksum} · শিক্ষার্থী ${c.students}, শিক্ষক ${c.teachers}, হাজিরা ${c.attendance}, ফি ${c.fees})।`,
-          `Backup verified ✓ (checksum ${result.envelope.checksum} · ${c.students} students, ${c.teachers} teachers, ${c.attendance} attendance, ${c.fees} fees).`,
+          `${wasEncrypted ? 'এনক্রিপ্টেড ' : ''}ব্যাকআপ ফাইল যাচাইকৃত ✓ (চেকসাম ${result.envelope.checksum} · শিক্ষার্থী ${c.students}, শিক্ষক ${c.teachers}, হাজিরা ${c.attendance}, ফি ${c.fees})।`,
+          `${wasEncrypted ? 'Encrypted ' : ''}backup verified ✓ (checksum ${result.envelope.checksum} · ${c.students} students, ${c.teachers} teachers, ${c.attendance} attendance, ${c.fees} fees).`,
           lang
         ),
       });
@@ -142,7 +195,7 @@ export const SchoolOfflineBackupCard: React.FC<SchoolOfflineBackupCardProps> = (
         <div className="space-y-1">
           <div className="flex items-center gap-2 font-bold text-sm text-slate-900 dark:text-white">
             <Database className="w-4 h-4 text-blue-700 dark:text-blue-400" />
-            {b('বিদ্যালয়ের অফলাইন ব্যাকআপ (১০০% ফ্রি JSON)', 'School Offline Backup (100% Free JSON)', lang)}
+            {b('বিদ্যালয়ের অফলাইন ব্যাকআপ (১০০% ফ্রি JSON / AES-GCM)', 'School Offline Backup (100% Free JSON / AES-GCM)', lang)}
           </div>
           <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
             {lastBackup
@@ -179,7 +232,7 @@ export const SchoolOfflineBackupCard: React.FC<SchoolOfflineBackupCardProps> = (
 
           <button
             type="button"
-            onClick={handleDownloadBackup}
+            onClick={() => void handleDownloadBackup()}
             data-testid="school-offline-backup-btn"
             className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-semibold cursor-pointer"
           >
@@ -187,6 +240,20 @@ export const SchoolOfflineBackupCard: React.FC<SchoolOfflineBackupCardProps> = (
             <span>{b('ব্যাকআপ ডাউনলোড', 'Download Backup', lang)}</span>
           </button>
         </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+          <Lock className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+          <span>{b('পাসওয়ার্ড এনক্রিপশন (ঐচ্ছিক):', 'Passphrase (optional):', lang)}</span>
+        </label>
+        <input
+          type="password"
+          value={passphrase}
+          onChange={(e) => setPassphrase(e.target.value)}
+          placeholder={b('কমপক্ষে ৬ অক্ষর (AES-256-GCM)', 'Min 6 chars (AES-256-GCM)', lang)}
+          className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs w-60"
+        />
       </div>
 
       <div className="flex items-center gap-1.5 text-[11px] text-emerald-700 dark:text-emerald-400 font-medium">

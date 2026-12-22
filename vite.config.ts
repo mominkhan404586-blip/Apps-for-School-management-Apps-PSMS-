@@ -31,7 +31,7 @@ export default defineConfig(() => {
           id: basePath,
           name: 'School Management System (PSMS Bangladesh)',
           short_name: 'PSMS BD',
-          description: 'Unified School Management System (Android App + Web Browser) with Central Admin, School Admin, Teacher, Student & Guardian portals.',
+          description: 'Unified School Management System (Android App + Web Browser) with Central Admin, School Admin, Teacher & Guardian portals.',
           theme_color: '#0284c7',
           background_color: '#FFFFFF',
           display: 'standalone',

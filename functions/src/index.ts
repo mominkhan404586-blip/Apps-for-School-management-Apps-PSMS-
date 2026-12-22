@@ -71,7 +71,7 @@ export const approveOrUpdateUserApplication = onCall({ region: 'asia-southeast1'
     targetUid?: string;
     applicationId?: string;
     decision?: 'approve' | 'reject' | 'suspend' | 'deactivate' | 'reactivate';
-    role?: 'central_admin' | 'school_admin' | 'teacher' | 'guardian' | 'student' | 'pending';
+    role?: 'central_admin' | 'school_admin' | 'teacher' | 'guardian' | 'pending';
     schoolId?: string;
     note?: string;
   };
@@ -90,7 +90,7 @@ export const approveOrUpdateUserApplication = onCall({ region: 'asia-southeast1'
     request.auth?.token?.email,
     request.auth?.token?.email_verified,
     schoolId,
-    requestedRole === 'teacher' || requestedRole === 'student' || requestedRole === 'guardian'
+    requestedRole === 'teacher' || requestedRole === 'guardian'
   );
 
   const isApprove = decision === 'approve' || decision === 'reactivate';

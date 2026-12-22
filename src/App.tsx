@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
 import { GraduationCap } from 'lucide-react';
 import type {
@@ -236,10 +236,22 @@ import {
 import { b } from './i18n/translations';
 import { TopHeader } from './components/TopHeader';
 import { Sidebar } from './components/Sidebar';
-import { CentralAdminViews } from './components/CentralAdminViews';
-import { SchoolAdminViews } from './components/SchoolAdminViews';
-import { GuardianViews } from './components/GuardianViews';
-import { TeacherAcademicWorkspace } from './components/TeacherAcademicWorkspace';
+import { GlobalQuickSearchModal } from './components/GlobalQuickSearchModal';
+
+const CentralAdminViews = lazy(() =>
+  import('./components/CentralAdminViews').then((m) => ({ default: m.CentralAdminViews }))
+);
+const SchoolAdminViews = lazy(() =>
+  import('./components/SchoolAdminViews').then((m) => ({ default: m.SchoolAdminViews }))
+);
+const GuardianViews = lazy(() =>
+  import('./components/GuardianViews').then((m) => ({ default: m.GuardianViews }))
+);
+const TeacherAcademicWorkspace = lazy(() =>
+  import('./components/TeacherAcademicWorkspace').then((m) => ({
+    default: m.TeacherAcademicWorkspace,
+  }))
+);
 import {
   SchoolRegistrationModal,
   type PortalRegistrationOutcome,
@@ -253,7 +265,9 @@ import { ContactAdminModal } from './components/ContactAdminModal';
 import { TeacherStudentAdmissionModal } from './components/TeacherStudentAdmissionModal';
 import { ImageCropModal } from './components/ImageCropModal';
 import { CoverGalleryModal } from './components/CoverGalleryModal';
-import { SettingsCenterView } from './components/SettingsCenterView';
+const SettingsCenterView = lazy(() =>
+  import('./components/SettingsCenterView').then((m) => ({ default: m.SettingsCenterView }))
+);
 import { HelpCenterPanel } from './components/HelpCenterPanel';
 import {
   FirstLoginWelcomeModal,
@@ -678,6 +692,20 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [quickSearchOpen, setQuickSearchOpen] = useState(false);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setQuickSearchOpen((prev) => !prev);
+      } else if (e.key === 'Escape') {
+        setQuickSearchOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   // Active School & Teacher Contexts (Zero-demo clean boot)
   const [activeSchoolAdminSchoolId, setActiveSchoolAdminSchoolId] = useState<string>('');
@@ -2953,19 +2981,6 @@ export default function App() {
                   mobile: rtdbUser.phone || t.mobile,
                 }
               : t
-          )
-        );
-      } else if (rtdbUser.role === 'student') {
-        setStudents((prevStudents) =>
-          prevStudents.map((st) =>
-            rtdbUser.studentId && st.id === rtdbUser.studentId
-              ? {
-                  ...st,
-                  nameBn: rtdbUser.displayName || st.nameBn,
-                  nameEn: rtdbUser.displayName || st.nameEn,
-                  guardianMobile: rtdbUser.phone || st.guardianMobile,
-                }
-              : st
           )
         );
       } else if (rtdbUser.role === 'guardian') {
@@ -14182,7 +14197,14 @@ export default function App() {
   };
 
   const settingsCenterElement = (
-    <SettingsCenterView
+    <Suspense
+      fallback={
+        <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
+          {b('সেটিংস লোড হচ্ছে...', 'Loading settings...', lang)}
+        </div>
+      }
+    >
+      <SettingsCenterView
       superAdminCloudMonitorPanel={
         role === 'central_admin' ? (
           <SuperAdminCloudMonitorPanel
@@ -14518,6 +14540,7 @@ export default function App() {
         });
       }}
     />
+    </Suspense>
   );
 
   const unseenWhatsNew = React.useMemo(
@@ -14762,6 +14785,13 @@ export default function App() {
                         </div>
                       </div>
                     )}
+                  <Suspense
+                    fallback={
+                      <div className="p-10 text-center text-xs text-slate-500 dark:text-slate-400">
+                        {b('পোর্টাল লোড হচ্ছে...', 'Loading portal...', lang)}
+                      </div>
+                    }
+                  >
                   {protectedRole === 'central_admin' && (
                     <CentralAdminViews
                       activeTab={protectedTab}
@@ -15052,6 +15082,9 @@ export default function App() {
               onEditTeacherPhoto={openTeacherPhotoEditor}
               students={schoolAdminStudents}
               teachers={schoolAdminTeachers}
+              teacherAttendance={teacherAttendance.filter((a) =>
+                schoolAdminTeachers.some((t) => t.id === a.teacherId)
+              )}
               routineSlots={schoolAdminRoutineSlots}
               kioskScans={kioskScans}
               exams={schoolAdminExams}
@@ -15707,6 +15740,7 @@ export default function App() {
               academicSubjects={academicSubjects}
             />
           )}
+                  </Suspense>
         </main>
       </div>
 
@@ -16735,6 +16769,46 @@ export default function App() {
         isOffline={isOffline}
         pendingUploadsCount={pendingSyncCount}
       />
+      {protectedRole && (
+        <GlobalQuickSearchModal
+          open={quickSearchOpen}
+          onClose={() => setQuickSearchOpen(false)}
+          lang={lang}
+          role={protectedRole}
+          students={
+            protectedRole === 'central_admin'
+              ? students
+              : protectedRole === 'school_admin'
+                ? schoolAdminStudents
+                : protectedRole === 'teacher'
+                  ? teacherScopedStudents
+                  : guardianChildren
+          }
+          teachers={
+            protectedRole === 'central_admin'
+              ? teachers
+              : protectedRole === 'school_admin'
+                ? schoolAdminTeachers
+                : activeTeacherRecord
+                  ? [activeTeacherRecord]
+                  : []
+          }
+          fees={
+            protectedRole === 'central_admin'
+              ? fees
+              : protectedRole === 'school_admin'
+                ? schoolAdminFees
+                : protectedRole === 'guardian'
+                  ? fees.filter((f) => guardianChildren.some((c) => c.id === f.studentId))
+                  : []
+          }
+          notices={notices}
+          onNavigateTab={(tab) => {
+            setActiveTab(tab);
+            setCentralNavVersion((v) => v + 1);
+          }}
+        />
+      )}
     </div>
   );
 }

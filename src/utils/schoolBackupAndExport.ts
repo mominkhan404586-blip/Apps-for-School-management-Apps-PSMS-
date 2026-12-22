@@ -530,3 +530,124 @@ export function getSchoolBackupReminderStatus(
   return { isDue: false, reason: 'fresh', daysSinceBackup: diffDays };
 }
 
+// ---------------------------------------------------------------------------
+// Optional Passphrase-Encrypted Offline Backup (Web Crypto AES-GCM, 100% Free)
+// ---------------------------------------------------------------------------
+
+export interface EncryptedBackupEnvelope {
+  format: 'psms-school-backup-encrypted-v1';
+  schoolId: string;
+  exportedAtIso: string;
+  kdf: 'PBKDF2-SHA256';
+  iterations: number;
+  saltB64: string;
+  ivB64: string;
+  cipherB64: string;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+async function deriveAesKey(passphrase: string, salt: Uint8Array, iterations: number): Promise<CryptoKey> {
+  const enc = new TextEncoder();
+  const baseKey = await globalThis.crypto.subtle.importKey(
+    'raw',
+    enc.encode(passphrase),
+    'PBKDF2',
+    false,
+    ['deriveKey']
+  );
+  return globalThis.crypto.subtle.deriveKey(
+    {
+      name: 'PBKDF2',
+      salt: salt as BufferSource,
+      iterations,
+      hash: 'SHA-256',
+    },
+    baseKey,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt']
+  );
+}
+
+export async function encryptBackupJsonWithPassphrase(
+  plainJson: string,
+  passphrase: string,
+  schoolId: string
+): Promise<EncryptedBackupEnvelope> {
+  const cleanPass = passphrase.trim();
+  if (cleanPass.length < 6) {
+    throw new Error('Passphrase must be at least 6 characters.');
+  }
+  const salt = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+  const iterations = 100000;
+  const key = await deriveAesKey(cleanPass, salt, iterations);
+  const enc = new TextEncoder();
+  const cipherBuffer = await globalThis.crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv: iv as BufferSource },
+    key,
+    enc.encode(plainJson)
+  );
+  return {
+    format: 'psms-school-backup-encrypted-v1',
+    schoolId,
+    exportedAtIso: new Date().toISOString(),
+    kdf: 'PBKDF2-SHA256',
+    iterations,
+    saltB64: bytesToBase64(salt),
+    ivB64: bytesToBase64(iv),
+    cipherB64: bytesToBase64(new Uint8Array(cipherBuffer)),
+  };
+}
+
+export async function decryptBackupJsonWithPassphrase(
+  envelopeJson: string,
+  passphrase: string
+): Promise<{ ok: true; plainJson: string; schoolId: string } | { ok: false; error: string }> {
+  try {
+    const parsed = JSON.parse(envelopeJson) as Partial<EncryptedBackupEnvelope>;
+    if (
+      parsed.format !== 'psms-school-backup-encrypted-v1' ||
+      !parsed.saltB64 ||
+      !parsed.ivB64 ||
+      !parsed.cipherB64 ||
+      !parsed.schoolId
+    ) {
+      return { ok: false, error: 'Invalid encrypted backup envelope.' };
+    }
+    const salt = base64ToBytes(parsed.saltB64);
+    const iv = base64ToBytes(parsed.ivB64);
+    const cipher = base64ToBytes(parsed.cipherB64);
+    const key = await deriveAesKey(passphrase.trim(), salt, parsed.iterations || 100000);
+    const plainBuffer = await globalThis.crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: iv as BufferSource },
+      key,
+      cipher as BufferSource
+    );
+    return {
+      ok: true,
+      plainJson: new TextDecoder().decode(plainBuffer),
+      schoolId: parsed.schoolId,
+    };
+  } catch {
+    return { ok: false, error: 'Wrong passphrase or corrupted encrypted backup.' };
+  }
+}
+
+

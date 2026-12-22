@@ -206,11 +206,33 @@
   }
   body.printing-admit-cards .admit-cards-print-portal,
   body.printing-student-roster .student-roster-print-portal,
-  body.printing-defaulter-sheet .defaulter-sheet-print-portal {
+  body.printing-defaulter-sheet .defaulter-sheet-print-portal,
+  body.printing-expenses-report .expenses-report-print-portal,
+  body.printing-seat-plan .seat-plan-print-portal {
     display: block !important;
     width: 100% !important;
     max-width: 194mm !important;
     margin: 0 auto !important;
+  }
+  body.printing-expenses-report,
+  body.printing-seat-plan,
+  body.printing-teacher-attendance {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    margin: 0 !important;
+    padding: 8mm !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  body.printing-expenses-report #root,
+  body.printing-seat-plan #root,
+  body.printing-teacher-attendance #root {
+    display: none !important;
+  }
+  body.printing-teacher-attendance .teacher-attendance-print-portal {
+    display: block !important;
+    width: 100% !important;
+    page: monthly-register-landscape;
   }
 }
 

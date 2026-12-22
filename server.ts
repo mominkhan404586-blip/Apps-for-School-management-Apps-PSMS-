@@ -7,6 +7,7 @@ import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import { getApp as getAdminApp, getApps as getAdminApps, initializeApp as initializeAdminApp } from 'firebase-admin/app';
 import { getAuth as getAdminAuth } from 'firebase-admin/auth';
+import { GoogleGenAI } from '@google/genai';
 import type {
   AcademicCalendarEvent,
   AcademicSubjectConfig,
@@ -3486,6 +3487,96 @@ async function startServer() {
       settingsVersion: db.settings.version,
       serverTime: new Date().toISOString(),
     });
+  });
+
+  app.get('/api/ai/status', (_req, res) => {
+    const apiKey = process.env.GEMINI_API_KEY?.trim() || '';
+    res.json({
+      configured: apiKey.length >= 10,
+      model: 'gemini-helium',
+    });
+  });
+
+  app.post('/api/ai/teaching-assistant', async (req, res) => {
+    const caller = await authenticateCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (!caller.isCentralAdmin && caller.role !== 'school_admin' && caller.role !== 'teacher') {
+      res.status(403).json({ error: 'Only staff accounts can use the teaching assistant.' });
+      return;
+    }
+
+    const body = (req.body ?? {}) as {
+      mode?: 'questions' | 'lesson_plan' | 'parent_note';
+      className?: string;
+      subject?: string;
+      topic?: string;
+      lang?: 'bn' | 'en';
+    };
+    const topic = String(body.topic ?? '').trim().slice(0, 200);
+    const className = String(body.className ?? 'Class 5').trim().slice(0, 60);
+    const subject = String(body.subject ?? 'General').trim().slice(0, 80);
+    const mode = body.mode === 'lesson_plan' || body.mode === 'parent_note' ? body.mode : 'questions';
+    const lang = body.lang === 'en' ? 'en' : 'bn';
+    if (!topic) {
+      res.status(400).json({ error: 'Topic is required.' });
+      return;
+    }
+
+    const apiKey = process.env.GEMINI_API_KEY?.trim() || '';
+    if (apiKey.length < 10) {
+      res.status(503).json({
+        configured: false,
+        error: 'GEMINI_API_KEY is not configured on the server.',
+      });
+      return;
+    }
+
+    try {
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      });
+      const langLabel = lang === 'bn' ? 'Bengali' : 'English';
+      const taskLabel =
+        mode === 'questions'
+          ? '3 short questions, 2 MCQs, and 1 creative/descriptive question'
+          : mode === 'lesson_plan'
+            ? 'a structured 40-minute lesson plan with learning outcomes, warm-up, main teaching, practice, and recap'
+            : 'a polite, supportive, actionable message to a parent about practicing this topic at home';
+
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        store: false,
+        system_instruction: `You are a helpful Bangladesh primary & secondary school teaching assistant. Respond strictly in clear ${langLabel}, suitable for print and classroom use.`,
+        input: `Create ${taskLabel} for ${className}, subject: "${subject}", topic: "${topic}".`,
+      });
+
+      const rawOutputs = (interaction as unknown as {
+        outputs?: Array<{ type?: string; text?: string }>;
+        output_text?: string;
+      });
+      const extractedText =
+        typeof rawOutputs.output_text === 'string' && rawOutputs.output_text.trim()
+          ? rawOutputs.output_text.trim()
+          : (rawOutputs.outputs ?? [])
+              .filter((o) => o && typeof o.text === 'string')
+              .map((o) => o.text!)
+              .join('\n')
+              .trim();
+
+      if (!extractedText) {
+        res.status(502).json({ error: 'Empty response from AI model.' });
+        return;
+      }
+      res.json({ ok: true, source: 'gemini', model: 'gemini-helium', text: extractedText });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'AI request failed.',
+      });
+    }
   });
 
   app.get('/api/settings', async (req, res) => {

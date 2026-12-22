@@ -23,6 +23,7 @@ import {
   Users,
   Wallet,
   AlertCircle,
+  LayoutGrid,
   Printer,
   Database,
   Bell,
@@ -98,6 +99,7 @@ import type {
   SubstitutePermissionRecord,
   SubstituteReason,
   TeacherAssignmentHistoryEntry,
+  TeacherAttendanceLog,
   TeacherLeaveRecord,
   TeacherMessageItem,
   TeacherRecord,
@@ -153,6 +155,9 @@ import { SchoolBackupReminderBanner } from './SchoolBackupReminderBanner';
 import { ExamAdmitCardPrintModal } from './ExamAdmitCardPrintModal';
 import { StudentRosterExportPanel } from './StudentRosterExportPanel';
 import { DueFeesDefaulterSheetPanel } from './DueFeesDefaulterSheetPanel';
+import { SchoolExpensesAndWaiversPanel } from './SchoolExpensesAndWaiversPanel';
+import { TeacherMonthlyAttendancePanel } from './TeacherMonthlyAttendancePanel';
+import { ExamSeatPlanPrintModal } from './ExamSeatPlanPrintModal';
 import { NoticeCommunicationCenter } from './NoticeCommunicationCenter';
 import { ExaminationManagementPanel } from './ExaminationManagementPanel';
 import { RoutineManagementSystem } from './RoutineManagementSystem';
@@ -247,6 +252,7 @@ interface SchoolAdminViewsProps {
   onEditParent?: (parentId: string, patch: ParentProfileEditPatch) => void;
   onVisitParentDashboard?: (parent: ParentAccountRecord) => void;
   leaveRequests?: LeaveRequestItem[];
+  teacherAttendance?: TeacherAttendanceLog[];
   messages?: TeacherMessageItem[];
   onUpdateLeaveStatus?: (leaveId: string, status: 'approved' | 'rejected') => void;
   onReplyGuardianMessage?: (studentId: string, text: string) => void;
@@ -588,6 +594,7 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
   recentModules,
   onRecordRecent,
   attendanceHistory = [],
+  teacherAttendance = [],
   onRecordAutoScan,
   onManualAttendanceMark,
   onNotifyAllAbsentGuardians,
@@ -676,6 +683,7 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
   const [receiptFee, setReceiptFee] = useState<FeeRecord | null>(null);
   const [batchReceiptsOpen, setBatchReceiptsOpen] = useState(false);
   const [admitCardsOpen, setAdmitCardsOpen] = useState(false);
+  const [seatPlanOpen, setSeatPlanOpen] = useState(false);
   const [showAddFeeForm, setShowAddFeeForm] = useState(false);
   const [feeStudentId, setFeeStudentId] = useState('');
   const [feeCategoryBn, setFeeCategoryBn] = useState('মাসিক বেতন');
@@ -2725,6 +2733,15 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
           initialExamId={exam?.id}
         />
 
+        <ExamSeatPlanPrintModal
+          open={seatPlanOpen}
+          onClose={() => setSeatPlanOpen(false)}
+          lang={lang}
+          school={ownSchool}
+          students={students}
+          exam={exam}
+        />
+
         {exam ? (
           <>
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -2768,6 +2785,15 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
                 >
                   <Printer className="w-3.5 h-3.5" />
                   <span>{b('প্রবেশপত্র প্রিন্ট', 'Admit Cards', lang)}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="open-seat-plan-btn"
+                  onClick={() => setSeatPlanOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-semibold cursor-pointer no-print"
+                >
+                  <LayoutGrid className="w-3.5 h-3.5" />
+                  <span>{b('আসন বিন্যাস', 'Seat Plan', lang)}</span>
                 </button>
                 <button
                   type="button"
@@ -3168,6 +3194,13 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
           students={students}
         />
 
+        <SchoolExpensesAndWaiversPanel
+          lang={lang}
+          school={ownSchool}
+          fees={fees}
+          students={students}
+        />
+
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
             <div className="text-xs text-slate-500">{b('মোট ধার্য টাকা', 'Total Assessed', lang)}</div>
@@ -3441,6 +3474,13 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
             />
           </div>
         </div>
+
+        <TeacherMonthlyAttendancePanel
+          lang={lang}
+          school={ownSchool}
+          teachers={teachers}
+          logs={teacherAttendance}
+        />
 
         {/* Status Filter Cards */}
         <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs">
