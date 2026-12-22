@@ -1,6 +1,6 @@
 export const WEB_HOSTING_PROJECT_SLUG = 'school-management-system-sms';
 export const ANDROID_APP_PACKAGE_ID = 'bd.gov.dpe.psms';
-export const ANDROID_APP_VERSION = '2026.1.0';
+export const ANDROID_APP_VERSION = '2026.1.1';
 export const VERIFIED_PUBLISHED_WEB_APP_URL =
   'https://ais-pre-4w57xuvknnfzbbvhv73pty-549117009752.asia-east1.run.app';
 export const VERIFIED_SHARED_API_BASE_URL =

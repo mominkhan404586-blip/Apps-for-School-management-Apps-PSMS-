@@ -19,7 +19,7 @@ def resolvePsmsVersionName = {
     if (runNum && runNum.isInteger() && runNum.toInteger() >= 1) {
         return "2026.1.${runNum}"
     }
-    return "2026.1.0"
+    return "2026.1.1"
 }
 
 android {

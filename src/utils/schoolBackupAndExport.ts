@@ -499,3 +499,34 @@ export function buildGuardianSummaryCsv(input: {
   return `\uFEFF${lines.join('\r\n')}`;
 }
 
+export const WEEKLY_BACKUP_INTERVAL_DAYS = 7;
+
+export interface BackupReminderStatus {
+  isDue: boolean;
+  reason: 'never' | 'overdue' | 'fresh';
+  daysSinceBackup: number | null;
+}
+
+/**
+ * Pure helper determining whether a School Admin should be nudged to download
+ * a free offline JSON backup (defaults to every 7 days).
+ */
+export function getSchoolBackupReminderStatus(
+  lastBackup: LastSchoolBackupMeta | null,
+  nowMs: number = Date.now(),
+  intervalDays: number = WEEKLY_BACKUP_INTERVAL_DAYS
+): BackupReminderStatus {
+  if (!lastBackup || !lastBackup.exportedAtIso) {
+    return { isDue: true, reason: 'never', daysSinceBackup: null };
+  }
+  const exportedMs = Date.parse(lastBackup.exportedAtIso);
+  if (!Number.isFinite(exportedMs)) {
+    return { isDue: true, reason: 'never', daysSinceBackup: null };
+  }
+  const diffDays = Math.max(0, Math.floor((nowMs - exportedMs) / (1000 * 60 * 60 * 24)));
+  if (diffDays >= intervalDays) {
+    return { isDue: true, reason: 'overdue', daysSinceBackup: diffDays };
+  }
+  return { isDue: false, reason: 'fresh', daysSinceBackup: diffDays };
+}
+

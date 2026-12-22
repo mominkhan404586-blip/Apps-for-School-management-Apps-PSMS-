@@ -10,7 +10,7 @@ on:
       release_tag:
         description: 'GitHub Release tag for APK delivery'
         required: false
-        default: 'v2026.1.0'
+        default: 'v2026.1.1'
         type: string
 
 permissions:
@@ -220,7 +220,7 @@ jobs:
           echo "Verified embedded APK version: versionName=${VERSION_NAME}, versionCode=${VERSION_CODE}"
 
           BUILD_DATE_UTC=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-          RELEASE_TAG="${{ inputs.release_tag || 'v2026.1.0' }}"
+          RELEASE_TAG="${{ inputs.release_tag || 'v2026.1.1' }}"
           DOWNLOAD_URL="${{ github.server_url }}/${{ github.repository }}/releases/latest/download/psms-android.apk"
           RELEASE_URL="${{ github.server_url }}/${{ github.repository }}/releases/latest"
 

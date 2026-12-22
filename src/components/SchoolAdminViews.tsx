@@ -148,6 +148,8 @@ import { PrintableReportCardPanel } from './PrintableReportCardPanel';
 import { MonthlyAttendanceRegisterPanel } from './MonthlyAttendanceRegisterPanel';
 import { SchoolOfflineBackupCard } from './SchoolOfflineBackupCard';
 import { FeeReceiptPrintModal } from './FeeReceiptPrintModal';
+import { BatchFeeReceiptsPrintModal } from './BatchFeeReceiptsPrintModal';
+import { SchoolBackupReminderBanner } from './SchoolBackupReminderBanner';
 import { NoticeCommunicationCenter } from './NoticeCommunicationCenter';
 import { ExaminationManagementPanel } from './ExaminationManagementPanel';
 import { RoutineManagementSystem } from './RoutineManagementSystem';
@@ -669,6 +671,7 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
   const [classFilter, setClassFilter] = useState('all');
   const [payMethod, setPayMethod] = useState<FeeRecord['method']>('bKash');
   const [receiptFee, setReceiptFee] = useState<FeeRecord | null>(null);
+  const [batchReceiptsOpen, setBatchReceiptsOpen] = useState(false);
   const [showAddFeeForm, setShowAddFeeForm] = useState(false);
   const [feeStudentId, setFeeStudentId] = useState('');
   const [feeCategoryBn, setFeeCategoryBn] = useState('মাসিক বেতন');
@@ -1031,6 +1034,11 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
   if (activeTab === 'dashboard') {
     return (
       <div className="flex flex-col gap-6">
+        <SchoolBackupReminderBanner
+          lang={lang}
+          schoolId={ownSchool.id}
+          onOpenBackupTab={() => onSelectTab('documents')}
+        />
         {/* School Type & Active School Isolation Switcher */}
         <div className="order-5 md:order-none bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="space-y-0.5 text-xs">
@@ -2960,6 +2968,16 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
               <MessageSquare className="w-3.5 h-3.5" />
               {b('বকেয়া SMS পাঠান', 'Bulk Fee SMS', lang)}
             </button>
+            <button
+              type="button"
+              data-testid="open-batch-fee-receipts-btn"
+              disabled={fees.length === 0}
+              onClick={() => setBatchReceiptsOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 font-semibold disabled:opacity-45 cursor-pointer"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              {b(`ব্যাচ রসিদ প্রিন্ট (${fees.length})`, `Batch Receipts (${fees.length})`, lang)}
+            </button>
             <AttendanceAndFeesExportBar
               mode="fees"
               lang={lang}
@@ -3198,6 +3216,14 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
           fee={receiptFee}
           school={ownSchool}
           student={receiptFee ? students.find((s) => s.id === receiptFee.studentId) ?? null : null}
+        />
+        <BatchFeeReceiptsPrintModal
+          open={batchReceiptsOpen}
+          onClose={() => setBatchReceiptsOpen(false)}
+          lang={lang}
+          fees={fees}
+          school={ownSchool}
+          students={students}
         />
         {sharedModals}
       </div>

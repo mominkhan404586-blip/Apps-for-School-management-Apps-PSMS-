@@ -5,6 +5,7 @@ import {
   buildMonthlyAttendanceMatrix,
   buildSchoolOfflineBackupEnvelope,
   getDaysInMonth,
+  getSchoolBackupReminderStatus,
   monthlyAttendanceMatrixToCsv,
   verifySchoolOfflineBackupEnvelope,
 } from './schoolBackupAndExport';
@@ -144,4 +145,20 @@ test('buildGuardianSummaryCsv emits UTF-8 BOM CSV with only the selected child r
   assert.match(csv, /সাদিয়া/);
   assert.match(csv, /RCP-1/);
   assert.doesNotMatch(csv, /RCP-OTHER/);
+});
+
+test('getSchoolBackupReminderStatus flags never backed up and >= 7 days overdue backups cleanly', () => {
+  const nowMs = Date.parse('2026-12-22T00:00:00.000Z');
+  assert.equal(getSchoolBackupReminderStatus(null, nowMs).reason, 'never');
+  assert.equal(
+    getSchoolBackupReminderStatus({ exportedAtIso: '2026-12-20T00:00:00.000Z', checksum: 'abc12345', totalRecords: 5 }, nowMs).isDue,
+    false
+  );
+  const overdue = getSchoolBackupReminderStatus(
+    { exportedAtIso: '2026-12-14T00:00:00.000Z', checksum: 'abc12345', totalRecords: 5 },
+    nowMs
+  );
+  assert.equal(overdue.isDue, true);
+  assert.equal(overdue.reason, 'overdue');
+  assert.equal(overdue.daysSinceBackup, 8);
 });
