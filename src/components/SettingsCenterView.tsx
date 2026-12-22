@@ -69,6 +69,7 @@ import {
   type ThemePreference,
 } from '../utils/settingsEngine';
 import {
+  ANDROID_APP_VERSION,
   createDefaultDeploymentLinksRecord,
   isStaticHostedWithoutBackend,
   readViteEnvDeploymentOverrides,
@@ -2619,7 +2620,11 @@ export const SettingsCenterView: React.FC<SettingsCenterViewProps> = ({
                     {b('প্রাথমিক বিদ্যালয় ব্যবস্থাপনা পদ্ধতি (PSMS Bangladesh)', 'Primary School Management System (PSMS Bangladesh)', lang)}
                   </h4>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    {b('সংস্করণ 2026.1.0 · Unified Web Browser + Android Mobile App (APK & WebAPK)', 'Version 2026.1.0 · Unified Web Browser + Android Mobile App', lang)}
+                    {b(
+                      `সংস্করণ ${ANDROID_APP_VERSION} · Unified Web Browser + Android Mobile App (APK & WebAPK)`,
+                      `Version ${ANDROID_APP_VERSION} · Unified Web Browser + Android Mobile App`,
+                      lang
+                    )}
                   </p>
                 </div>
                 <span
