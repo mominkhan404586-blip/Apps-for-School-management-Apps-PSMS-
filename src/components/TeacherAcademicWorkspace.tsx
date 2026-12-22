@@ -17,6 +17,7 @@ import {
   Lock,
   Play,
   Plus,
+  Printer,
   QrCode,
   Radio,
   Search,
@@ -104,6 +105,7 @@ import { QuickRollCallPanel } from './QuickRollCallPanel';
 import { StaffGuardianInboxPanel } from './StaffGuardianInboxPanel';
 import { PrintableReportCardPanel } from './PrintableReportCardPanel';
 import { MonthlyAttendanceRegisterPanel } from './MonthlyAttendanceRegisterPanel';
+import { ExamAdmitCardPrintModal } from './ExamAdmitCardPrintModal';
 import { NoticeCommunicationCenter } from './NoticeCommunicationCenter';
 import { ExaminationManagementPanel } from './ExaminationManagementPanel';
 import { RoutineManagementSystem } from './RoutineManagementSystem';
@@ -471,6 +473,7 @@ export const TeacherAcademicWorkspace: React.FC<TeacherAcademicWorkspaceProps> =
   const [cancelModalSlot, setCancelModalSlot] = useState<RoutineSlot | null>(null);
   const [cancelReason, setCancelReason] = useState<AcademicCancelClassReason>('Teacher Unavailable');
   const [cancelRemarks, setCancelRemarks] = useState('');
+  const [admitCardsOpen, setAdmitCardsOpen] = useState(false);
 
   // Substitute Permission Modal (My Classes)
   const [grantPermSlot, setGrantPermSlot] = useState<RoutineSlot | null>(null);
@@ -1061,16 +1064,39 @@ export const TeacherAcademicWorkspace: React.FC<TeacherAcademicWorkspaceProps> =
   // Tab: Exam Routine & Invigilator Duties
   if (activeTab === 'exam_routine' && activeSchool) {
     return (
-      <ExamRoutineSystem
-        lang={lang}
-        role="teacher"
-        school={activeSchool}
-        actorName={teacher.nameBn}
-        teacherId={teacher.id}
-        teachers={allTeachers}
-        exams={exams}
-        examRoutines={examRoutines}
-      />
+      <div className="space-y-4">
+        <div className="flex justify-end no-print">
+          <button
+            type="button"
+            data-testid="teacher-open-admit-cards-btn"
+            disabled={exams.length === 0}
+            onClick={() => setAdmitCardsOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-semibold disabled:opacity-45 cursor-pointer"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            <span>{b('ব্যাচ প্রবেশপত্র প্রিন্ট', 'Batch Admit Cards', lang)}</span>
+          </button>
+        </div>
+        <ExamRoutineSystem
+          lang={lang}
+          role="teacher"
+          school={activeSchool}
+          actorName={teacher.nameBn}
+          teacherId={teacher.id}
+          teachers={allTeachers}
+          exams={exams}
+          examRoutines={examRoutines}
+        />
+        <ExamAdmitCardPrintModal
+          open={admitCardsOpen}
+          onClose={() => setAdmitCardsOpen(false)}
+          lang={lang}
+          school={activeSchool}
+          students={students}
+          exams={exams}
+          examRoutines={examRoutines}
+        />
+      </div>
     );
   }
 

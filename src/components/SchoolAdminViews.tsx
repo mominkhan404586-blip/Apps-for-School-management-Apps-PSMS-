@@ -150,6 +150,9 @@ import { SchoolOfflineBackupCard } from './SchoolOfflineBackupCard';
 import { FeeReceiptPrintModal } from './FeeReceiptPrintModal';
 import { BatchFeeReceiptsPrintModal } from './BatchFeeReceiptsPrintModal';
 import { SchoolBackupReminderBanner } from './SchoolBackupReminderBanner';
+import { ExamAdmitCardPrintModal } from './ExamAdmitCardPrintModal';
+import { StudentRosterExportPanel } from './StudentRosterExportPanel';
+import { DueFeesDefaulterSheetPanel } from './DueFeesDefaulterSheetPanel';
 import { NoticeCommunicationCenter } from './NoticeCommunicationCenter';
 import { ExaminationManagementPanel } from './ExaminationManagementPanel';
 import { RoutineManagementSystem } from './RoutineManagementSystem';
@@ -672,6 +675,7 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
   const [payMethod, setPayMethod] = useState<FeeRecord['method']>('bKash');
   const [receiptFee, setReceiptFee] = useState<FeeRecord | null>(null);
   const [batchReceiptsOpen, setBatchReceiptsOpen] = useState(false);
+  const [admitCardsOpen, setAdmitCardsOpen] = useState(false);
   const [showAddFeeForm, setShowAddFeeForm] = useState(false);
   const [feeStudentId, setFeeStudentId] = useState('');
   const [feeCategoryBn, setFeeCategoryBn] = useState('মাসিক বেতন');
@@ -1718,10 +1722,15 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
   // Students View (Own School Isolated + Admission Approval + Document Verification + Action Bar)
   if (activeTab === 'students') {
     return (
-      <div className="space-y-2">
+      <div className="space-y-3">
         <div className="flex justify-end no-print">
           <ContextualHelpButton topicId="student_admission" lang={lang} />
         </div>
+        <StudentRosterExportPanel
+          lang={lang}
+          school={ownSchool}
+          students={students}
+        />
         <StudentDirectoryPanel
         actorRole="school_admin"
         lang={lang}
@@ -2705,6 +2714,17 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
           />
         )}
 
+        <ExamAdmitCardPrintModal
+          open={admitCardsOpen}
+          onClose={() => setAdmitCardsOpen(false)}
+          lang={lang}
+          school={ownSchool}
+          students={students}
+          exams={exams}
+          examRoutines={examRoutines}
+          initialExamId={exam?.id}
+        />
+
         {exam ? (
           <>
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -2739,7 +2759,16 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
                   </span>
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="open-admit-cards-btn"
+                  onClick={() => setAdmitCardsOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-semibold cursor-pointer no-print"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>{b('প্রবেশপত্র প্রিন্ট', 'Admit Cards', lang)}</span>
+                </button>
                 <button
                   type="button"
                   onClick={() =>
@@ -3130,6 +3159,13 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
               classFilter: cls || 'all',
             })
           }
+        />
+
+        <DueFeesDefaulterSheetPanel
+          lang={lang}
+          school={ownSchool}
+          fees={fees}
+          students={students}
         />
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
