@@ -42,10 +42,18 @@ export const GlobalQuickSearchModal: React.FC<GlobalQuickSearchModalProps> = ({
   onNavigateTab,
 }) => {
   const [query, setQuery] = useState('');
+  const [activeIndex, setActiveIndex] = useState(0);
 
   useEffect(() => {
-    if (!open) setQuery('');
+    if (!open) {
+      setQuery('');
+      setActiveIndex(0);
+    }
   }, [open]);
+
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [query]);
 
   const items = useMemo<QuickItem[]>(() => {
     const out: QuickItem[] = [];
@@ -148,11 +156,33 @@ export const GlobalQuickSearchModal: React.FC<GlobalQuickSearchModalProps> = ({
     return <Search className="w-4 h-4 text-slate-400 shrink-0" />;
   };
 
+  const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (filtered.length > 0) {
+        setActiveIndex((prev) => (prev + 1) % filtered.length);
+      }
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (filtered.length > 0) {
+        setActiveIndex((prev) => (prev - 1 + filtered.length) % filtered.length);
+      }
+    } else if (e.key === 'Enter' && filtered.length > 0) {
+      e.preventDefault();
+      const target = filtered[Math.min(activeIndex, filtered.length - 1)];
+      if (target) {
+        onNavigateTab(target.targetTab);
+        onClose();
+      }
+    }
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-start justify-center pt-[12vh] bg-slate-950/60 p-4 no-print"
       role="dialog"
       aria-modal="true"
+      aria-label={b('দ্রুত অনুসন্ধান', 'Global quick search', lang)}
       data-testid="global-quick-search-modal"
       onClick={onClose}
     >
@@ -167,9 +197,11 @@ export const GlobalQuickSearchModal: React.FC<GlobalQuickSearchModalProps> = ({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={handleInputKeyDown}
+            aria-label={b('অনুসন্ধান ইনপুট', 'Search input', lang)}
             placeholder={b(
-              'শিক্ষার্থী, শিক্ষক, রসিদ, নোটিশ বা মেনু খুঁজুন... (Esc বন্ধ)',
-              'Search students, teachers, receipts, notices or pages... (Esc to close)',
+              'শিক্ষার্থী, শিক্ষক, রসিদ, নোটিশ বা মেনু খুঁজুন... (↑↓ Enter · Esc বন্ধ)',
+              'Search students, teachers, receipts, notices or pages... (↑↓ Enter · Esc)',
               lang
             )}
             className="flex-1 bg-transparent text-sm text-slate-900 dark:text-white outline-none"
@@ -184,31 +216,45 @@ export const GlobalQuickSearchModal: React.FC<GlobalQuickSearchModalProps> = ({
           </button>
         </div>
 
-        <div className="max-h-[55vh] overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+        <div
+          role="listbox"
+          aria-label={b('অনুসন্ধানের ফলাফল', 'Search results', lang)}
+          className="max-h-[55vh] overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800"
+        >
           {filtered.length === 0 ? (
             <p className="text-xs text-slate-500 text-center py-8">
               {b('কোনো ফলাফল পাওয়া যায়নি।', 'No matching results found.', lang)}
             </p>
           ) : (
-            filtered.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  onNavigateTab(item.targetTab);
-                  onClose();
-                }}
-                className="w-full flex items-center gap-3 px-4 py-2.5 text-left hover:bg-slate-50 dark:hover:bg-slate-800/70 transition cursor-pointer"
-              >
-                {renderIcon(item.group)}
-                <div className="min-w-0 flex-1">
-                  <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                    {item.title}
+            filtered.map((item, idx) => {
+              const isActive = idx === Math.min(activeIndex, filtered.length - 1);
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="option"
+                  aria-selected={isActive}
+                  onMouseEnter={() => setActiveIndex(idx)}
+                  onClick={() => {
+                    onNavigateTab(item.targetTab);
+                    onClose();
+                  }}
+                  className={`w-full flex items-center gap-3 px-4 py-2.5 text-left transition cursor-pointer ${
+                    isActive
+                      ? 'bg-teal-50 dark:bg-teal-950/50'
+                      : 'hover:bg-slate-50 dark:hover:bg-slate-800/70'
+                  }`}
+                >
+                  {renderIcon(item.group)}
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                      {item.title}
+                    </div>
+                    <div className="text-[11px] text-slate-500 truncate">{item.subtitle}</div>
                   </div>
-                  <div className="text-[11px] text-slate-500 truncate">{item.subtitle}</div>
-                </div>
-              </button>
-            ))
+                </button>
+              );
+            })
           )}
         </div>
       </div>

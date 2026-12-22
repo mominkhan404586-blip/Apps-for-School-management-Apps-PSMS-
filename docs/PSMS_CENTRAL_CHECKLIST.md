@@ -82,3 +82,17 @@
 - **API Auth Gates:** `/api/ai/status` → `HTTP 200`; unauthenticated `GET/PUT /api/operations/ledger` and `POST /api/ai/teaching-assistant` → `HTTP 401`.
 - **Browser Check:** Headless Chromium (`1280×720` desktop & `390×844` mobile) — `rootLen: 484 / 450`, `overflowX: false`, **0 Errors, 0 Warnings**.
 - **Honest Scope Note:** Overall Spark-Free codebase tasks are complete and verified. Paid/external/hardware items (`P3-06`, `P7-01`–`P7-05`) remain honestly marked `Requires External Permission`. Android APK binary compilation (`./gradlew assembleDebug` / `assembleRelease`) requires a local Android SDK/Gradle environment outside this web sandbox; Capacitor config (`capacitor.config.ts`) stays intact.
+
+## Phase 9 — Final Independent Audit & Autonomous Repair (2026-12-22)
+| Task ID | Category | Finding & Repair | Related Files | Status | Evidence |
+|---|---|---|---|---|---|
+| P9-01 | Security | CSV formula injection (`=`, `+`, `-`, `@`, `\t`, `\r`) unneutralized in expense, fee waiver & teacher attendance exports → prefixed with `'` before quoting | `src/utils/schoolOperationsPackEngine.ts`, `src/utils/schoolOperationsPackEngine.test.ts` | Completed | Regression test passed (291/291) |
+| P9-02 | Security | `POST /api/ai/teaching-assistant` lacked rate limiting → added `aiAssistantRateLimiter` (20 req / 10 min) | `server.ts` | Completed | Unauth 401 + rate limit guard active |
+| P9-03 | Security | `PUT /api/operations/ledger` lacked rate limiting, field validation & prototype-key guard → added `mutationRateLimiter`, strict whitelist sanitization, numeric/ISO date bounds, and `__proto__`/`constructor`/`prototype` blocklist | `server.ts` | Completed | Build + typecheck + unauth 401 |
+| P9-04 | Race Condition | Initial `GET /api/operations/ledger` could overwrite local edits made before fetch resolved → added dirty mutation refs (`dirtyExpensesRef`, `dirtyWaiversRef`, `dirtyOverridesRef`) | `src/components/SchoolExpensesAndWaiversPanel.tsx`, `src/components/TeacherMonthlyAttendancePanel.tsx` | Completed | Build + typecheck passed |
+| P9-05 | Bug Fix | Expense voucher counter used `expenses.length + 1`, risking duplicate vouchers after delete → switched to max existing `V-NNN` + 1 | `src/components/SchoolExpensesAndWaiversPanel.tsx` | Completed | Build + typecheck passed |
+| P9-06 | Security | Backup restore wrote `expenses` / `feeWaivers` / `teacherAttendanceOverrides` without per-item `schoolId` filtering & prototype-key guard → added defense-in-depth filtering | `src/components/SchoolOfflineBackupCard.tsx` | Completed | Build + typecheck passed |
+| P9-07 | Bug Fix | Hardcoded dates (`'2026-11-17'` export start, `'2026-10-01'`/`'2026-12-20'` term defaults) → switched to dynamic relative/academic-year dates | `src/components/AutoIdAttendanceScanner.tsx`, `src/components/AcademicManagementHub.tsx` | Completed | Build + typecheck passed |
+| P9-08 | UX / A11y | `GlobalQuickSearchModal` lacked keyboard navigation (`ArrowDown`/`ArrowUp`/`Enter`) and ARIA roles/labels → implemented full keyboard nav + `role="listbox"`/`option` + `aria-label` | `src/components/GlobalQuickSearchModal.tsx` | Completed | Build + typecheck passed |
+| P9-09 | Verification | Multi-device real-user E2E, live SMS/bKash/hardware integrations, local Android Gradle APK binary build | External environments | Unverified / Requires External Permission | Outside web sandbox / requires credentials or billing |
+

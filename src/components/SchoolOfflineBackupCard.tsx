@@ -236,7 +236,32 @@ export const SchoolOfflineBackupCard: React.FC<SchoolOfflineBackupCardProps> = (
 
   const handleRestoreLocalOps = () => {
     if (!verifiedEnvelope) return;
-    const { expenses = [], feeWaivers = [], teacherAttendanceOverrides = {} } = verifiedEnvelope.data;
+    const rawExpenses = Array.isArray(verifiedEnvelope.data.expenses)
+      ? verifiedEnvelope.data.expenses
+      : [];
+    const rawWaivers = Array.isArray(verifiedEnvelope.data.feeWaivers)
+      ? verifiedEnvelope.data.feeWaivers
+      : [];
+    const rawOverrides =
+      verifiedEnvelope.data.teacherAttendanceOverrides &&
+      typeof verifiedEnvelope.data.teacherAttendanceOverrides === 'object' &&
+      !Array.isArray(verifiedEnvelope.data.teacherAttendanceOverrides)
+        ? verifiedEnvelope.data.teacherAttendanceOverrides
+        : {};
+    const expenses = rawExpenses.filter(
+      (item) => item && typeof item === 'object' && item.schoolId === school.id
+    );
+    const feeWaivers = rawWaivers.filter(
+      (item) => item && typeof item === 'object' && item.schoolId === school.id
+    );
+    const forbidden = new Set(['__proto__', 'constructor', 'prototype']);
+    const validCodes = new Set(['P', 'L', 'LV', 'A']);
+    const teacherAttendanceOverrides: Record<string, TeacherDailyCode> = {};
+    for (const [k, v] of Object.entries(rawOverrides)) {
+      if (!forbidden.has(k) && k.length <= 120 && typeof v === 'string' && validCodes.has(v)) {
+        teacherAttendanceOverrides[k] = v as TeacherDailyCode;
+      }
+    }
     try {
       window.localStorage.setItem(`psms_school_expenses_v1_${school.id}`, JSON.stringify(expenses));
       window.localStorage.setItem(`psms_fee_waivers_v1_${school.id}`, JSON.stringify(feeWaivers));

@@ -114,6 +114,30 @@ test('buildIncomeVsExpenseSummary isolates school and month and calculates net b
       'bn'
     ).startsWith('\uFEFF')
   );
+
+  // Formula-injection regression checks
+  const maliciousExpenseCsv = schoolExpensesToCsv(
+    [
+      {
+        id: 'e-inj',
+        schoolId: 'sch-1',
+        date: '2026-12-05',
+        month: '2026-12',
+        category: 'other',
+        title: '=HYPERLINK("http://evil.example","click")',
+        paidTo: '+cmd|calc',
+        note: '@SUM(A1:A2)',
+        amount: 100,
+        voucherNo: '-V1',
+        createdAtIso: '2026-12-05T00:00:00Z',
+      },
+    ],
+    'en'
+  );
+  assert.ok(maliciousExpenseCsv.includes("'-V1"));
+  assert.ok(maliciousExpenseCsv.includes(`"'=HYPERLINK(""http://evil.example"",""click"")"`));
+  assert.ok(maliciousExpenseCsv.includes("'+cmd|calc"));
+  assert.ok(maliciousExpenseCsv.includes("'@SUM(A1:A2)"));
 });
 
 test('buildTeacherMonthlyAttendanceMatrix merges logs and manual overrides per school', () => {

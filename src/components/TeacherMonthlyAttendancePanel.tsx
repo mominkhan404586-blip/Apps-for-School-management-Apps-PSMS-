@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { CalendarCheck2, Download, Printer } from 'lucide-react';
 import type { Language, SchoolRecord, TeacherAttendanceLog, TeacherRecord } from '../types';
@@ -40,8 +40,10 @@ export const TeacherMonthlyAttendancePanel: React.FC<TeacherMonthlyAttendancePan
     }
   });
   const [isPrinting, setIsPrinting] = useState(false);
+  const dirtyOverridesRef = useRef(false);
 
   useEffect(() => {
+    dirtyOverridesRef.current = false;
     let active = true;
     if (!isStaticHostedWithoutBackend()) {
       void hasActiveApiAuthSession().then((hasAuth) => {
@@ -49,7 +51,7 @@ export const TeacherMonthlyAttendancePanel: React.FC<TeacherMonthlyAttendancePan
         authorizedApiFetch(`/api/operations/ledger?schoolId=${encodeURIComponent(school.id)}`)
           .then((r) => (r.ok ? r.json() : null))
           .then((data) => {
-            if (!active || !data?.ok || !data.teacherAttendanceOverrides) return;
+            if (!active || dirtyOverridesRef.current || !data?.ok || !data.teacherAttendanceOverrides) return;
             const serverMap = data.teacherAttendanceOverrides as Record<string, TeacherDailyCode>;
             if (Object.keys(serverMap).length > 0) {
               setOverrides(serverMap);
@@ -73,6 +75,7 @@ export const TeacherMonthlyAttendancePanel: React.FC<TeacherMonthlyAttendancePan
         try {
           const raw = window.localStorage.getItem(storageKey);
           const restored = raw ? (JSON.parse(raw) as Record<string, TeacherDailyCode>) : {};
+          dirtyOverridesRef.current = true;
           setOverrides(restored);
         } catch {
           // ignore
@@ -109,6 +112,7 @@ export const TeacherMonthlyAttendancePanel: React.FC<TeacherMonthlyAttendancePan
     const nextCode = CYCLE_ORDER[(CYCLE_ORDER.indexOf(current) + 1) % CYCLE_ORDER.length];
     const next = { ...overrides, [key]: nextCode };
     if (!nextCode) delete next[key];
+    dirtyOverridesRef.current = true;
     setOverrides(next);
     try {
       window.localStorage.setItem(storageKey, JSON.stringify(next));

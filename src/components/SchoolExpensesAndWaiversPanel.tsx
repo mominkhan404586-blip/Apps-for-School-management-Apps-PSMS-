@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, Download, Pencil, Plus, Printer, Trash2, Wallet, X } from 'lucide-react';
 import type { FeeRecord, Language, SchoolRecord, StudentRecord } from '../types';
@@ -69,8 +69,12 @@ export const SchoolExpensesAndWaiversPanel: React.FC<SchoolExpensesAndWaiversPan
   const [editExpTitle, setEditExpTitle] = useState('');
   const [editExpAmount, setEditExpAmount] = useState('');
   const [editExpCategory, setEditExpCategory] = useState<SchoolExpenseCategory>('stationery');
+  const dirtyExpensesRef = useRef(false);
+  const dirtyWaiversRef = useRef(false);
 
   useEffect(() => {
+    dirtyExpensesRef.current = false;
+    dirtyWaiversRef.current = false;
     setExpenses(readJsonList<SchoolExpenseRecord>(expensesKey));
     setWaivers(readJsonList<FeeWaiverRecord>(waiversKey));
     let active = true;
@@ -81,7 +85,7 @@ export const SchoolExpensesAndWaiversPanel: React.FC<SchoolExpensesAndWaiversPan
           .then((r) => (r.ok ? r.json() : null))
           .then((data) => {
             if (!active || !data?.ok) return;
-            if (Array.isArray(data.expenses) && data.expenses.length > 0) {
+            if (!dirtyExpensesRef.current && Array.isArray(data.expenses) && data.expenses.length > 0) {
               setExpenses(data.expenses as SchoolExpenseRecord[]);
               try {
                 window.localStorage.setItem(expensesKey, JSON.stringify(data.expenses));
@@ -89,7 +93,7 @@ export const SchoolExpensesAndWaiversPanel: React.FC<SchoolExpensesAndWaiversPan
                 // ignore
               }
             }
-            if (Array.isArray(data.feeWaivers) && data.feeWaivers.length > 0) {
+            if (!dirtyWaiversRef.current && Array.isArray(data.feeWaivers) && data.feeWaivers.length > 0) {
               setWaivers(data.feeWaivers as FeeWaiverRecord[]);
               try {
                 window.localStorage.setItem(waiversKey, JSON.stringify(data.feeWaivers));
@@ -104,6 +108,8 @@ export const SchoolExpensesAndWaiversPanel: React.FC<SchoolExpensesAndWaiversPan
     const onRestored = (ev: Event) => {
       const detail = (ev as CustomEvent<{ schoolId?: string }>).detail;
       if (!detail?.schoolId || detail.schoolId === school.id) {
+        dirtyExpensesRef.current = true;
+        dirtyWaiversRef.current = true;
         setExpenses(readJsonList<SchoolExpenseRecord>(expensesKey));
         setWaivers(readJsonList<FeeWaiverRecord>(waiversKey));
       }
@@ -143,6 +149,7 @@ export const SchoolExpensesAndWaiversPanel: React.FC<SchoolExpensesAndWaiversPan
   };
 
   const persistExpenses = (next: SchoolExpenseRecord[]) => {
+    dirtyExpensesRef.current = true;
     setExpenses(next);
     try {
       window.localStorage.setItem(expensesKey, JSON.stringify(next));
@@ -153,6 +160,7 @@ export const SchoolExpensesAndWaiversPanel: React.FC<SchoolExpensesAndWaiversPan
   };
 
   const persistWaivers = (next: FeeWaiverRecord[]) => {
+    dirtyWaiversRef.current = true;
     setWaivers(next);
     try {
       window.localStorage.setItem(waiversKey, JSON.stringify(next));
@@ -209,6 +217,11 @@ export const SchoolExpensesAndWaiversPanel: React.FC<SchoolExpensesAndWaiversPan
     e.preventDefault();
     const amount = Number(expAmount);
     if (!expTitle.trim() || !Number.isFinite(amount) || amount <= 0) return;
+    const maxVoucherNum = expenses.reduce((max, item) => {
+      const m = /^V-(\d+)$/i.exec(item.voucherNo || '');
+      const n = m ? Number(m[1]) : 0;
+      return n > max ? n : max;
+    }, 0);
     const record: SchoolExpenseRecord = {
       id: `EXP-${Date.now()}`,
       schoolId: school.id,
@@ -217,7 +230,7 @@ export const SchoolExpensesAndWaiversPanel: React.FC<SchoolExpensesAndWaiversPan
       category: expCategory,
       title: expTitle.trim(),
       amount: Math.round(amount),
-      voucherNo: `V-${String(expenses.length + 1).padStart(3, '0')}`,
+      voucherNo: `V-${String(maxVoucherNum + 1).padStart(3, '0')}`,
       paidTo: expPaidTo.trim() || undefined,
       createdAtIso: new Date().toISOString(),
     };

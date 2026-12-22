@@ -147,7 +147,9 @@ export const AutoIdAttendanceScanner: React.FC<AutoIdAttendanceScannerProps> = (
   });
   const [historyStudentId, setHistoryStudentId] = useState<string | null>(null);
   const [exportClassFilter, setExportClassFilter] = useState<string>('All');
-  const [exportStartDate, setExportStartDate] = useState<string>('2026-11-17');
+  const [exportStartDate, setExportStartDate] = useState<string>(() =>
+    new Date(Date.now() - 2 * 86_400_000).toISOString().slice(0, 10)
+  );
   const [exportEndDate, setExportEndDate] = useState<string>(todayIso);
   const [qrStickersModalOpen, setQrStickersModalOpen] = useState(false);
   const [qrImageError, setQrImageError] = useState<string | null>(null);

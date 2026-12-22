@@ -2,10 +2,11 @@ import type { Language, StudentRecord, TeacherAttendanceLog, TeacherRecord } fro
 
 function escapeCsvCell(value: unknown): string {
   const raw = String(value ?? '');
-  if (/[",\r\n]/.test(raw)) {
-    return `"${raw.replace(/"/g, '""')}"`;
+  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  if (/[",\r\n]/.test(safe)) {
+    return `"${safe.replace(/"/g, '""')}"`;
   }
-  return raw;
+  return safe;
 }
 
 function withBom(csv: string): string {

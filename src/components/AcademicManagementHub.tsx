@@ -1057,7 +1057,8 @@ export const AcademicManagementHub: React.FC<AcademicManagementHubProps> = ({
                           type="button"
                           onClick={() => {
                             if (!newTermName.trim()) return;
-                            onAddTermToYear(yr.id, newTermName.trim(), '2026-10-01', '2026-12-20');
+                            const yrPrefix = String(yr.startDate || '').slice(0, 4) || String(new Date().getFullYear());
+                            onAddTermToYear(yr.id, newTermName.trim(), `${yrPrefix}-10-01`, `${yrPrefix}-12-20`);
                             setNewTermName('');
                           }}
                           className="h-8 px-3 rounded-lg bg-slate-900 dark:bg-blue-700 text-white font-semibold cursor-pointer"

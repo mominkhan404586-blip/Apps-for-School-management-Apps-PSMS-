@@ -1070,6 +1070,10 @@ async function startServer() {
     maxRequests: 15,
     windowMs: 15 * 60 * 1000,
   });
+  const aiAssistantRateLimiter = createSlidingWindowRateLimiter({
+    maxRequests: 20,
+    windowMs: 10 * 60 * 1000,
+  });
 
   app.post('/api/auth/verify-session', async (req, res) => {
     const rate = authRateLimiter.check(req.ip || 'unknown');
@@ -3530,6 +3534,11 @@ async function startServer() {
   });
 
   app.put('/api/operations/ledger', async (req, res) => {
+    const rateCheck = mutationRateLimiter.check(req.ip || 'unknown');
+    if (!rateCheck.allowed) {
+      res.status(429).json({ error: 'Too many requests. Please try again later.' });
+      return;
+    }
     const caller = await authenticateCaller(req);
     if (!caller) {
       res.status(401).json({ error: 'Authentication required.' });
@@ -3553,28 +3562,96 @@ async function startServer() {
       res.status(403).json({ error: 'Only Central Admin or this school admin can update ledger.' });
       return;
     }
+    const VALID_EXPENSE_CATEGORIES = new Set([
+      'salary',
+      'utility',
+      'maintenance',
+      'stationery',
+      'exam',
+      'event',
+      'other',
+    ]);
+    const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+    const isoDateRe = /^\d{4}-\d{2}-\d{2}$/;
+    const isoMonthRe = /^\d{4}-\d{2}$/;
+    const safeStr = (v: unknown, maxLen: number): string =>
+      typeof v === 'string' ? v.trim().slice(0, maxLen) : '';
     const db = ensureDbFile();
     if (Array.isArray(body.expenses)) {
       db.schoolExpenses = db.schoolExpenses ?? {};
-      db.schoolExpenses[schoolId] = body.expenses
-        .filter((item) => item && typeof item === 'object')
-        .slice(0, 1000)
-        .map((item) => ({ ...item, schoolId }));
+      const cleanedExpenses: Array<Record<string, unknown>> = [];
+      for (const item of body.expenses.slice(0, 1000)) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+        const amount = Number(item.amount);
+        const id = safeStr(item.id, 80);
+        const title = safeStr(item.title, 200);
+        const date = safeStr(item.date, 10);
+        const month = safeStr(item.month, 7) || (isoDateRe.test(date) ? date.slice(0, 7) : '');
+        const rawCat = safeStr(item.category, 32);
+        if (!id || !title || !isoDateRe.test(date) || !isoMonthRe.test(month)) continue;
+        if (!Number.isFinite(amount) || amount <= 0 || amount > 100_000_000) continue;
+        cleanedExpenses.push({
+          id,
+          schoolId,
+          date,
+          month,
+          category: VALID_EXPENSE_CATEGORIES.has(rawCat) ? rawCat : 'other',
+          title,
+          amount: Math.round(amount),
+          voucherNo: safeStr(item.voucherNo, 40) || 'V-001',
+          ...(safeStr(item.paidTo, 120) ? { paidTo: safeStr(item.paidTo, 120) } : {}),
+          ...(safeStr(item.note, 300) ? { note: safeStr(item.note, 300) } : {}),
+          createdAtIso: safeStr(item.createdAtIso, 40) || new Date().toISOString(),
+        });
+      }
+      db.schoolExpenses[schoolId] = cleanedExpenses;
     }
     if (Array.isArray(body.feeWaivers)) {
       db.feeWaivers = db.feeWaivers ?? {};
-      db.feeWaivers[schoolId] = body.feeWaivers
-        .filter((item) => item && typeof item === 'object')
-        .slice(0, 1000)
-        .map((item) => ({ ...item, schoolId }));
+      const cleanedWaivers: Array<Record<string, unknown>> = [];
+      for (const item of body.feeWaivers.slice(0, 1000)) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+        const amount = Number(item.amount);
+        const id = safeStr(item.id, 80);
+        const studentId = safeStr(item.studentId, 80);
+        const studentName = safeStr(item.studentName, 160);
+        const month = safeStr(item.month, 7);
+        const reason = safeStr(item.reason, 200);
+        if (!id || !studentId || !studentName || !isoMonthRe.test(month) || !reason) continue;
+        if (!Number.isFinite(amount) || amount <= 0 || amount > 100_000_000) continue;
+        cleanedWaivers.push({
+          id,
+          schoolId,
+          studentId,
+          studentName,
+          className: safeStr(item.className, 60),
+          month,
+          reason,
+          amount: Math.round(amount),
+          approvedBy: safeStr(item.approvedBy, 120) || 'School Admin',
+          createdAtIso: safeStr(item.createdAtIso, 40) || new Date().toISOString(),
+        });
+      }
+      db.feeWaivers[schoolId] = cleanedWaivers;
     }
-    if (body.teacherAttendanceOverrides && typeof body.teacherAttendanceOverrides === 'object') {
+    if (
+      body.teacherAttendanceOverrides &&
+      typeof body.teacherAttendanceOverrides === 'object' &&
+      !Array.isArray(body.teacherAttendanceOverrides)
+    ) {
       const sanitized: Record<string, string> = {};
       const validCodes = new Set(['P', 'L', 'LV', 'A']);
       for (const [k, v] of Object.entries(body.teacherAttendanceOverrides).slice(0, 5000)) {
-        if (k.length <= 120 && typeof v === 'string' && validCodes.has(v)) {
-          sanitized[k] = v;
+        if (
+          FORBIDDEN_KEYS.has(k) ||
+          k.length === 0 ||
+          k.length > 120 ||
+          typeof v !== 'string' ||
+          !validCodes.has(v)
+        ) {
+          continue;
         }
+        sanitized[k] = v;
       }
       db.teacherAttendanceOverrides = db.teacherAttendanceOverrides ?? {};
       db.teacherAttendanceOverrides[schoolId] = sanitized;
@@ -3585,6 +3662,11 @@ async function startServer() {
   });
 
   app.post('/api/ai/teaching-assistant', async (req, res) => {
+    const rateCheck = aiAssistantRateLimiter.check(req.ip || 'unknown');
+    if (!rateCheck.allowed) {
+      res.status(429).json({ error: 'Too many AI requests. Please wait a few minutes.' });
+      return;
+    }
     const caller = await authenticateCaller(req);
     if (!caller) {
       res.status(401).json({ error: 'Authentication required.' });
