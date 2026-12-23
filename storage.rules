@@ -66,6 +66,28 @@ service firebase.storage {
         && (request.resource == null || isValidImageUpload());
     }
 
+    // Profile cover photos: strictly owner or Super Central Admin write; owner/admin read
+    match /profile_covers/{ownerId}/{fileName} {
+      allow read: if isVerifiedAuth()
+        && isSafeScopeId(ownerId)
+        && (request.auth.uid == ownerId || isSuperAdmin());
+      allow write: if isVerifiedAuth()
+        && isSafeScopeId(ownerId)
+        && (request.auth.uid == ownerId || isSuperAdmin())
+        && (request.resource == null || isValidImageUpload());
+    }
+
+    // School logos: strict schoolId isolation via custom claims (School Admin of same school or Super Admin write)
+    match /school_logos/{schoolId}/{fileName} {
+      allow read: if isVerifiedAuth()
+        && isSafeScopeId(schoolId)
+        && (isSuperAdmin() || belongsToSchoolClaim(schoolId));
+      allow write: if isVerifiedAuth()
+        && isSafeScopeId(schoolId)
+        && (isSuperAdmin() || isSchoolAdminOf(schoolId))
+        && (request.resource == null || isValidImageUpload());
+    }
+
     // School covers & branding banners: strict schoolId isolation via custom claims
     match /school_covers/{schoolId}/{fileName} {
       allow read: if isVerifiedAuth()

@@ -158,6 +158,69 @@ interface SharedDatabaseSchema {
   auditLogs: AuditLogEntry[];
   deploymentLinks?: DeploymentLinksRecord;
   smsLogs?: BulkSmsLogEntry[];
+  publicResultSnapshots?: Array<{
+    publicationId: string;
+    schoolId: string;
+    schoolCode: string;
+    schoolNameBn: string;
+    schoolNameEn: string;
+    schoolLogoUrl?: string;
+    schoolAddress?: string;
+    schoolEiin?: string;
+    examId: string;
+    examTitleBn: string;
+    examTitleEn: string;
+    academicYear: string;
+    className: string;
+    versionNumber: number;
+    publishedAt: string;
+    showMeritList: boolean;
+    headTeacherLabelBn: string;
+    headTeacherLabelEn: string;
+    classTeacherLabelBn: string;
+    classTeacherLabelEn: string;
+    publicPortalEnabled: boolean;
+    status: 'published' | 'republished';
+    // Strictly PII-stripped student marksheets (NO phone, email, DOB, address, internal studentId)
+    records: Array<{
+      verificationId: string;
+      studentNameBn: string;
+      studentNameEn?: string;
+      className: string;
+      section?: string;
+      roll: number;
+      subjects: Array<{
+        subjectEn: string;
+        subjectBn: string;
+        obtained: number;
+        fullMarks: number;
+        passMarks: number;
+        letterGrade: string;
+        gpa: number;
+        passed: boolean;
+        absent: boolean;
+        written: number;
+        mcq: number;
+        oral: number;
+        continuous: number;
+      }>;
+      totalObtained: number;
+      totalFull: number;
+      percentage: number;
+      gpa: number;
+      letterGrade: string;
+      passed: boolean;
+      anyAbsent: boolean;
+      position: number | null;
+    }>;
+  }>;
+  publicResultLookupLogs?: Array<{
+    ipKey: string;
+    timestamp: string;
+    mode: 'roll' | 'verify';
+    found: boolean;
+    suspicious: boolean;
+  }>;
   schools: SchoolRecord[];
   teachers: TeacherRecord[];
   students: StudentRecord[];
@@ -3496,6 +3559,34 @@ async function startServer() {
     });
   });
 
+  app.get('/api/app/version', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    try {
+      const distVersionPath = path.resolve(process.cwd(), 'dist/version.json');
+      const publicVersionPath = path.resolve(process.cwd(), 'public/version.json');
+      const target = fs.existsSync(distVersionPath) ? distVersionPath : publicVersionPath;
+      if (fs.existsSync(target)) {
+        const parsed = JSON.parse(fs.readFileSync(target, 'utf-8'));
+        res.json(parsed);
+        return;
+      }
+    } catch {
+      // fall through to safe default
+    }
+    res.json({
+      version: '2026.1.1',
+      buildId: '2026.1.1-runtime',
+      releasedAtIso: new Date().toISOString(),
+      titleBn: 'PSMS বাংলাদেশ',
+      titleEn: 'PSMS Bangladesh',
+      notesBn: [],
+      notesEn: [],
+      mandatory: false,
+    });
+  });
+
   app.get('/api/ai/status', (_req, res) => {
     const apiKey = process.env.GEMINI_API_KEY?.trim() || '';
     res.json({
@@ -4301,6 +4392,302 @@ async function startServer() {
       log: logEntry,
       provider,
       segmentCount: msgCheck.segmentCount,
+    });
+  });
+
+  // ── Rate-Limited Public Result Portal & QR Verification API ────────────────
+  const publicResultRateBuckets = new Map<string, { count: number; resetAt: number }>();
+
+  function checkPublicResultRateLimit(ipKey: string): { allowed: boolean; suspicious: boolean } {
+    const now = Date.now();
+    const bucket = publicResultRateBuckets.get(ipKey);
+    if (!bucket || now >= bucket.resetAt) {
+      publicResultRateBuckets.set(ipKey, { count: 1, resetAt: now + 60_000 });
+      return { allowed: true, suspicious: false };
+    }
+    bucket.count += 1;
+    if (bucket.count > 20) {
+      return { allowed: false, suspicious: true };
+    }
+    return { allowed: true, suspicious: bucket.count > 12 };
+  }
+
+  app.post('/api/public-results/sync', async (req, res) => {
+    const caller = await authenticateCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required to publish public results.' });
+      return;
+    }
+    const body = req.body as Record<string, unknown>;
+    const schoolId = typeof body.schoolId === 'string' ? body.schoolId.trim().slice(0, 64) : '';
+    const publicationId = typeof body.publicationId === 'string' ? body.publicationId.trim().slice(0, 96) : '';
+    const examId = typeof body.examId === 'string' ? body.examId.trim().slice(0, 64) : '';
+    if (!schoolId || !publicationId || !examId) {
+      res.status(400).json({ error: 'Missing required publication identifiers.' });
+      return;
+    }
+    if (!caller.isCentralAdmin && !(caller.role === 'school_admin' && caller.schoolId === schoolId)) {
+      res.status(403).json({ error: 'Only the owning School Admin or Super Admin may sync public results.' });
+      return;
+    }
+    const status = body.status === 'republished' ? 'republished' : 'published';
+    const rawRecords = Array.isArray(body.records) ? body.records.slice(0, 500) : [];
+    // Strictly allowlist only non-PII academic fields
+    const sanitizedRecords = rawRecords.map((r: Record<string, unknown>) => ({
+      verificationId: String(r.verificationId || '').trim().toUpperCase().slice(0, 120),
+      studentNameBn: String(r.studentNameBn || '').slice(0, 120),
+      ...(r.studentNameEn ? { studentNameEn: String(r.studentNameEn).slice(0, 120) } : {}),
+      className: String(r.className || '').slice(0, 64),
+      ...(r.section ? { section: String(r.section).slice(0, 32) } : {}),
+      roll: Math.max(0, Math.trunc(Number(r.roll) || 0)),
+      subjects: Array.isArray(r.subjects)
+        ? r.subjects.slice(0, 30).map((s: Record<string, unknown>) => ({
+            subjectEn: String(s.subjectEn || '').slice(0, 80),
+            subjectBn: String(s.subjectBn || '').slice(0, 120),
+            obtained: Number(s.obtained) || 0,
+            fullMarks: Math.max(1, Number(s.fullMarks) || 100),
+            passMarks: Math.max(1, Number(s.passMarks) || 33),
+            letterGrade: String(s.letterGrade || '').slice(0, 12),
+            gpa: Number(s.gpa) || 0,
+            passed: Boolean(s.passed),
+            absent: Boolean(s.absent),
+            ...(s.markStatus === 'present' ||
+            s.markStatus === 'absent' ||
+            s.markStatus === 'exempted' ||
+            s.markStatus === 'not_applicable'
+              ? { markStatus: s.markStatus }
+              : {}),
+            written: Number(s.written) || 0,
+            mcq: Number(s.mcq) || 0,
+            oral: Number(s.oral) || 0,
+            continuous: Number(s.continuous) || 0,
+          }))
+        : [],
+      totalObtained: Number(r.totalObtained) || 0,
+      totalFull: Math.max(1, Number(r.totalFull) || 100),
+      percentage: Number(r.percentage) || 0,
+      gpa: Number(r.gpa) || 0,
+      letterGrade: String(r.letterGrade || '').slice(0, 12),
+      passed: Boolean(r.passed),
+      anyAbsent: Boolean(r.anyAbsent),
+      position: r.position == null ? null : Math.max(1, Math.trunc(Number(r.position) || 1)),
+    }));
+
+    const db = ensureDbFile();
+    const list = db.publicResultSnapshots ?? [];
+    const entry = {
+      publicationId,
+      schoolId,
+      schoolCode: String(body.schoolCode || schoolId).slice(0, 32),
+      schoolNameBn: String(body.schoolNameBn || '').slice(0, 200),
+      schoolNameEn: String(body.schoolNameEn || '').slice(0, 200),
+      ...(typeof body.schoolLogoUrl === 'string' && body.schoolLogoUrl.startsWith('data:image/')
+        ? { schoolLogoUrl: body.schoolLogoUrl.slice(0, 180_000) }
+        : {}),
+      ...(body.schoolAddress ? { schoolAddress: String(body.schoolAddress).slice(0, 240) } : {}),
+      ...(body.schoolEiin ? { schoolEiin: String(body.schoolEiin).slice(0, 32) } : {}),
+      examId,
+      examTitleBn: String(body.examTitleBn || '').slice(0, 200),
+      examTitleEn: String(body.examTitleEn || '').slice(0, 200),
+      academicYear: String(body.academicYear || '').slice(0, 32),
+      className: String(body.className || '').slice(0, 64),
+      versionNumber: Math.max(1, Math.trunc(Number(body.versionNumber) || 1)),
+      publishedAt: String(body.publishedAt || new Date().toISOString()).slice(0, 64),
+      showMeritList: Boolean(body.showMeritList),
+      headTeacherLabelBn: String(body.headTeacherLabelBn || 'প্রধান শিক্ষকের স্বাক্ষর').slice(0, 100),
+      headTeacherLabelEn: String(body.headTeacherLabelEn || 'Head Teacher Signature').slice(0, 100),
+      classTeacherLabelBn: String(body.classTeacherLabelBn || 'শ্রেণিশিক্ষকের স্বাক্ষর').slice(0, 100),
+      classTeacherLabelEn: String(body.classTeacherLabelEn || 'Class Teacher Signature').slice(0, 100),
+      publicPortalEnabled: body.publicPortalEnabled !== false,
+      status: status as 'published' | 'republished',
+      records: sanitizedRecords,
+    };
+    db.publicResultSnapshots = [...list.filter((item) => item.publicationId !== publicationId), entry];
+    saveDbFile(db);
+    res.json({ ok: true, count: sanitizedRecords.length, publicationId });
+  });
+
+  app.delete('/api/public-results/:pubId', async (req, res) => {
+    const caller = await authenticateCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const pubId = String(req.params.pubId || '').trim().slice(0, 96);
+    const db = ensureDbFile();
+    const existing = (db.publicResultSnapshots ?? []).find((s) => s.publicationId === pubId);
+    if (!existing) {
+      res.json({ ok: true, removed: false });
+      return;
+    }
+    if (!caller.isCentralAdmin && !(caller.role === 'school_admin' && caller.schoolId === existing.schoolId)) {
+      res.status(403).json({ error: 'Forbidden.' });
+      return;
+    }
+    db.publicResultSnapshots = (db.publicResultSnapshots ?? []).filter((s) => s.publicationId !== pubId);
+    saveDbFile(db);
+    res.json({ ok: true, removed: true });
+  });
+
+  app.get('/api/public-results/catalog', (_req, res) => {
+    const db = ensureDbFile();
+    const active = (db.publicResultSnapshots ?? []).filter(
+      (s) => s.publicPortalEnabled && (s.status === 'published' || s.status === 'republished')
+    );
+    res.json({
+      items: active.map((s) => ({
+        schoolId: s.schoolId,
+        schoolNameBn: s.schoolNameBn,
+        schoolNameEn: s.schoolNameEn,
+        examId: s.examId,
+        examTitleBn: s.examTitleBn,
+        examTitleEn: s.examTitleEn,
+        academicYear: s.academicYear,
+        className: s.className,
+        publishedAt: s.publishedAt,
+        versionNumber: s.versionNumber,
+      })),
+    });
+  });
+
+  app.post('/api/public-results/lookup', (req, res) => {
+    const ipKey = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown')
+      .split(',')[0]
+      .trim()
+      .slice(0, 64);
+    const gate = checkPublicResultRateLimit(ipKey);
+    const body = (req.body || {}) as Record<string, unknown>;
+    const verQuery = typeof body.verificationId === 'string' ? body.verificationId.trim().toUpperCase().slice(0, 120) : '';
+    const db = ensureDbFile();
+
+    const recordLookupLog = (mode: 'roll' | 'verify', found: boolean, suspicious: boolean) => {
+      if (!suspicious && found) return;
+      const logs = db.publicResultLookupLogs ?? [];
+      db.publicResultLookupLogs = [
+        { ipKey, timestamp: new Date().toISOString(), mode, found, suspicious },
+        ...logs,
+      ].slice(0, 200);
+      saveDbFile(db);
+    };
+
+    if (!gate.allowed) {
+      recordLookupLog(verQuery ? 'verify' : 'roll', false, true);
+      res.status(429).json({
+        found: false,
+        error: 'অনুরোধের সীমা অতিক্রম করেছে। এক মিনিট পর আবার চেষ্টা করুন।',
+        errorEn: 'Too many result lookups. Please try again in a minute.',
+      });
+      return;
+    }
+
+    const active = (db.publicResultSnapshots ?? []).filter(
+      (s) => s.publicPortalEnabled && (s.status === 'published' || s.status === 'republished')
+    );
+
+    if (verQuery) {
+      for (const snap of active) {
+        const rec = snap.records.find((r) => r.verificationId.toUpperCase() === verQuery);
+        if (rec) {
+          recordLookupLog('verify', true, gate.suspicious);
+          res.json({
+            found: true,
+            marksheet: {
+              ...rec,
+              qrVerifyUrl: `/?verifyResult=${encodeURIComponent(rec.verificationId)}`,
+              versionNumber: snap.versionNumber,
+              publishedAt: snap.publishedAt,
+              isPublished: true,
+              schoolId: snap.schoolId,
+              schoolCode: snap.schoolCode,
+              schoolNameBn: snap.schoolNameBn,
+              schoolNameEn: snap.schoolNameEn,
+              schoolLogoUrl: snap.schoolLogoUrl,
+              schoolAddress: snap.schoolAddress,
+              schoolEiin: snap.schoolEiin,
+              academicYear: snap.academicYear,
+              examId: snap.examId,
+              examTitleBn: snap.examTitleBn,
+              examTitleEn: snap.examTitleEn,
+              showMeritList: snap.showMeritList,
+              position: snap.showMeritList ? rec.position : null,
+              headTeacherLabelBn: snap.headTeacherLabelBn,
+              headTeacherLabelEn: snap.headTeacherLabelEn,
+              classTeacherLabelBn: snap.classTeacherLabelBn,
+              classTeacherLabelEn: snap.classTeacherLabelEn,
+            },
+          });
+          return;
+        }
+      }
+      recordLookupLog('verify', false, gate.suspicious);
+      res.status(404).json({
+        found: false,
+        error: 'এই ভেরিফিকেশন আইডি দিয়ে কোনো প্রকাশিত ও যাচাইকৃত ফলাফল পাওয়া যায়নি।',
+        errorEn: 'No verified published marksheet matched this Verification ID.',
+      });
+      return;
+    }
+
+    const schoolId = typeof body.schoolId === 'string' ? body.schoolId.trim().slice(0, 64) : '';
+    const examId = typeof body.examId === 'string' ? body.examId.trim().slice(0, 64) : '';
+    const academicYear = typeof body.academicYear === 'string' ? body.academicYear.trim().slice(0, 32) : '';
+    const className = typeof body.className === 'string' ? body.className.trim().slice(0, 64) : '';
+    const roll = Math.trunc(Number(body.roll));
+
+    if (!schoolId || !examId || !Number.isFinite(roll) || roll < 1) {
+      res.status(400).json({
+        found: false,
+        error: 'বিদ্যালয়, পরীক্ষা এবং বৈধ রোল নম্বর প্রদান করুন।',
+        errorEn: 'School, exam, and a valid roll number are required.',
+      });
+      return;
+    }
+
+    const snap = active.find(
+      (s) =>
+        s.schoolId === schoolId &&
+        s.examId === examId &&
+        (!academicYear || s.academicYear === academicYear) &&
+        (!className || s.className === className)
+    );
+    const rec = snap?.records.find((r) => r.roll === roll);
+    if (!snap || !rec) {
+      recordLookupLog('roll', false, gate.suspicious);
+      res.status(404).json({
+        found: false,
+        error: 'প্রদত্ত তথ্যে কোনো প্রকাশিত ফলাফল পাওয়া যায়নি।',
+        errorEn: 'No published result matched the provided criteria.',
+      });
+      return;
+    }
+
+    recordLookupLog('roll', true, gate.suspicious);
+    res.json({
+      found: true,
+      marksheet: {
+        ...rec,
+        qrVerifyUrl: `/?verifyResult=${encodeURIComponent(rec.verificationId)}`,
+        versionNumber: snap.versionNumber,
+        publishedAt: snap.publishedAt,
+        isPublished: true,
+        schoolId: snap.schoolId,
+        schoolCode: snap.schoolCode,
+        schoolNameBn: snap.schoolNameBn,
+        schoolNameEn: snap.schoolNameEn,
+        schoolLogoUrl: snap.schoolLogoUrl,
+        schoolAddress: snap.schoolAddress,
+        schoolEiin: snap.schoolEiin,
+        academicYear: snap.academicYear,
+        examId: snap.examId,
+        examTitleBn: snap.examTitleBn,
+        examTitleEn: snap.examTitleEn,
+        showMeritList: snap.showMeritList,
+        position: snap.showMeritList ? rec.position : null,
+        headTeacherLabelBn: snap.headTeacherLabelBn,
+        headTeacherLabelEn: snap.headTeacherLabelEn,
+        classTeacherLabelBn: snap.classTeacherLabelBn,
+        classTeacherLabelEn: snap.classTeacherLabelEn,
+      },
     });
   });
 

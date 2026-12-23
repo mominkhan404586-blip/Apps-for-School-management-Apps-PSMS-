@@ -240,6 +240,7 @@ export function mapFirestoreSchoolToRecord(
         : existing?.resultPublishAllowed,
     documents: Array.isArray(rs.documents) ? pickStrArr(rs.documents) : existing?.documents ?? [],
     coverImageUrl: pickStr(rs.coverImageUrl, existing?.coverImageUrl ?? '') || undefined,
+    logoUrl: pickStr(rs.logoUrl, existing?.logoUrl ?? '') || undefined,
     headTeacherPhotoUrl:
       pickStr(rs.headTeacherPhotoUrl, existing?.headTeacherPhotoUrl ?? '') || undefined,
     attendanceRate:
@@ -315,6 +316,7 @@ export function mapFirestoreTeacherToRecord(
     ) || undefined) as TeacherRecord['teacherType'],
     documents: Array.isArray(rt.documents) ? pickStrArr(rt.documents) : existing?.documents,
     photoUrl: pickStr(rt.photoUrl, existing?.photoUrl ?? '') || undefined,
+    coverImageUrl: pickStr(rt.coverImageUrl, existing?.coverImageUrl ?? '') || undefined,
     status: (pickStr(rt.status, existing?.status ?? 'pending') as TeacherRecord['status']),
     performanceScore:
       typeof rt.performanceScore === 'number'
@@ -965,6 +967,7 @@ export function buildFirestoreSchoolPayload(school: SchoolRecord, ownerUid: stri
           : 'pending';
 
   const coverImageUrl = clampSafeImageUrl(school.coverImageUrl);
+  const logoUrl = clampSafeImageUrl(school.logoUrl);
   const headTeacherPhotoUrl = clampSafeImageUrl(school.headTeacherPhotoUrl);
 
   return stripUndefinedDeep({
@@ -1010,6 +1013,7 @@ export function buildFirestoreSchoolPayload(school: SchoolRecord, ownerUid: stri
       ? school.documents.slice(0, 30).map((d) => clampBoundedText(d, 160))
       : [],
     ...(coverImageUrl ? { coverImageUrl } : {}),
+    ...(logoUrl ? { logoUrl } : {}),
     ...(headTeacherPhotoUrl ? { headTeacherPhotoUrl } : {}),
     status,
   });
@@ -1032,6 +1036,7 @@ export function buildFirestoreTeacherPayload(teacher: TeacherRecord, ownerUid: s
         : 'pending';
 
   const photoUrl = clampSafeImageUrl(teacher.photoUrl);
+  const coverImageUrl = clampSafeImageUrl(teacher.coverImageUrl);
 
   return stripUndefinedDeep({
     teacherId,
@@ -1084,6 +1089,7 @@ export function buildFirestoreTeacherPayload(teacher: TeacherRecord, ownerUid: s
       ? teacher.documents.slice(0, 30).map((d) => clampBoundedText(d, 160))
       : [],
     ...(photoUrl ? { photoUrl } : {}),
+    ...(coverImageUrl ? { coverImageUrl } : {}),
     status,
     isActive: status === 'active',
   });
@@ -1184,6 +1190,7 @@ export function mapFirestoreParentToRecord(
     address: pickStr(rp.address, existing?.address ?? '') || undefined,
     gender,
     photoUrl: pickStr(rp.photoUrl, existing?.photoUrl ?? '') || undefined,
+    coverImageUrl: pickStr(rp.coverImageUrl, existing?.coverImageUrl ?? '') || undefined,
     password: existing?.password ?? '',
     linkedChildIds: Array.isArray(rp.linkedChildIds)
       ? pickStrArr(rp.linkedChildIds)
@@ -1239,6 +1246,7 @@ export function buildFirestoreParentPayload(
       ? parent.verificationStatus
       : 'pending';
   const photoUrl = clampSafeImageUrl(parent.photoUrl);
+  const coverImageUrl = clampSafeImageUrl(parent.coverImageUrl);
   const resolvedSchoolId = (schoolId ?? parent.schoolId ?? '').trim();
   const gender: 'Male' | 'Female' | 'Other' =
     parent.gender === 'Female' || parent.gender === 'Male' || parent.gender === 'Other'
@@ -1297,6 +1305,7 @@ export function buildFirestoreParentPayload(
       ? { lastStatusUpdatedAt: clampBoundedText(parent.lastStatusUpdatedAt, 64) }
       : {}),
     ...(photoUrl ? { photoUrl } : {}),
+    ...(coverImageUrl ? { coverImageUrl } : {}),
   });
 }
 
@@ -2323,7 +2332,13 @@ export function buildFirestoreActivityLogPayload(input: {
 
 // === Free Spark Plan Firestore Media Vault & Validators ===
 
-export type StorageAssetCategory = 'profile_photos' | 'school_covers' | 'documents' | 'notices';
+export type StorageAssetCategory =
+  | 'profile_photos'
+  | 'profile_covers'
+  | 'school_covers'
+  | 'school_logos'
+  | 'documents'
+  | 'notices';
 
 export const MAX_SPARK_INLINE_BYTES = 450 * 1024;
 export const MAX_SPARK_IMAGE_PICK_BYTES = 10 * 1024 * 1024;
@@ -2357,7 +2372,13 @@ export function validateStorageUploadCandidate(
   const isDoc = category === 'documents';
   const cleanMime = (mimeType || '').trim().toLowerCase();
   const isPdf = cleanMime === 'application/pdf';
-  const maxBytes = isPdf ? MAX_SPARK_INLINE_BYTES : MAX_SPARK_IMAGE_PICK_BYTES;
+  const maxBytes = isPdf
+    ? MAX_SPARK_INLINE_BYTES
+    : category === 'school_logos'
+      ? 3 * 1024 * 1024
+      : category === 'profile_covers' || category === 'school_covers'
+        ? 5 * 1024 * 1024
+        : MAX_SPARK_IMAGE_PICK_BYTES;
   const allowedList: readonly string[] = isDoc
     ? ALLOWED_STORAGE_DOC_MIMES
     : ALLOWED_STORAGE_IMAGE_MIMES;
@@ -2383,11 +2404,12 @@ export function validateStorageUploadCandidate(
         errorEn: 'PDF documents must be 450 KB or smaller.',
       };
     }
+    const maxMb = Math.round(maxBytes / (1024 * 1024));
     return {
       valid: false,
       maxBytes,
-      errorBn: 'ছবির আকার ১ বাইট থেকে ১০ MB-এর মধ্যে হতে হবে (স্বয়ংক্রিয়ভাবে কম্প্রেস হবে)।',
-      errorEn: 'Image file must be between 1 byte and 10 MB (auto-compressed automatically).',
+      errorBn: `ছবির আকার ১ বাইট থেকে ${maxMb} MB-এর মধ্যে হতে হবে (স্বয়ংক্রিয়ভাবে কম্প্রেস হবে)।`,
+      errorEn: `Image file must be between 1 byte and ${maxMb} MB (auto-compressed automatically).`,
     };
   }
   return { valid: true, maxBytes };

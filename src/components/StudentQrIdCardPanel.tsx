@@ -6,6 +6,7 @@ import type { Language, SchoolRecord, StudentRecord } from '../types';
 import { b } from '../i18n/translations';
 import { buildStudentQrPayload } from '../utils/studentQrGenerator';
 import { AVATARS } from '../config/systemDefaults';
+import { SchoolLogoBadge } from './SchoolLogoBadge';
 
 interface StudentQrIdCardPanelProps {
   lang: Language;
@@ -189,11 +190,20 @@ export const StudentQrIdCardPanel: React.FC<StudentQrIdCardPanelProps> = ({
         createPortal(
           <div className="hidden student-id-print-portal">
             <div className="p-6 bg-white text-slate-900 space-y-6">
-              <div className="border-b border-slate-300 pb-3 flex items-center justify-between">
-                <div>
-                  <div className="text-base font-bold">{school?.nameBn ?? student.schoolNameBn}</div>
-                  <div className="text-xs text-slate-600">
-                    {school?.nameEn ?? student.schoolNameBn ?? ''} · Code: {school?.code ?? student.schoolId}
+              <div className="border-b border-slate-300 pb-3 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <SchoolLogoBadge
+                    school={school}
+                    expectedSchoolId={school?.id ?? student.schoolId}
+                    sizeClass="w-11 h-11"
+                    iconClass="w-5 h-5"
+                    printFriendly
+                  />
+                  <div>
+                    <div className="text-base font-bold">{school?.nameBn ?? student.schoolNameBn}</div>
+                    <div className="text-xs text-slate-600">
+                      {school?.nameEn ?? student.schoolNameBn ?? ''} · Code: {school?.code ?? student.schoolId}
+                    </div>
                   </div>
                 </div>
                 <div className="text-right text-xs font-mono text-slate-600">

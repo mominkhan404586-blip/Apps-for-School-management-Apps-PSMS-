@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Printer, X } from 'lucide-react';
 import type { FeeRecord, Language, SchoolRecord, StudentRecord } from '../types';
 import { b } from '../i18n/translations';
+import { SchoolLogoBadge } from './SchoolLogoBadge';
 
 export interface FeeReceiptPrintModalProps {
   open: boolean;
@@ -51,6 +52,15 @@ export const FeeReceiptPrintModal: React.FC<FeeReceiptPrintModalProps> = ({
   const receiptBody = (
     <div className="p-6 sm:p-8 space-y-6 text-slate-900 dark:text-slate-100 bg-white dark:bg-slate-900">
       <div className="text-center border-b-2 border-slate-800 dark:border-slate-600 pb-4 space-y-1">
+        <div className="flex justify-center mb-1.5">
+          <SchoolLogoBadge
+            school={school}
+            expectedSchoolId={school?.id}
+            sizeClass="w-12 h-12"
+            iconClass="w-6 h-6"
+            printFriendly
+          />
+        </div>
         <h3 className="text-lg font-extrabold">
           {school
             ? lang === 'bn'

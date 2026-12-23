@@ -383,6 +383,7 @@ interface CentralAdminViewsProps {
   onEditStudentPhoto?: (student: StudentRecord) => void;
   onEditTeacherPhoto?: (teacher: TeacherRecord) => void;
   onEditSchoolCover?: (school: SchoolRecord) => void;
+  superAdminCoverUrl?: string;
   settingsCenterElement?: React.ReactNode;
   helpCenterElement?: React.ReactNode;
   onRtdbUserUpdated?: (record: import('../utils/realtimeDatabaseSync').RealtimeUserAccountRecord) => void;
@@ -543,6 +544,7 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
   onEditStudentPhoto,
   onEditTeacherPhoto,
   onEditSchoolCover,
+  superAdminCoverUrl,
   settingsCenterElement,
   helpCenterElement,
   onRtdbUserUpdated,
@@ -982,9 +984,19 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
 
     return (
       <div className="space-y-6">
-        {/* Emerald-Teal Gradient Hero Banner (matches Central Admin reference) */}
-        <div className="rounded-2xl bg-gradient-to-r from-emerald-700 via-teal-700 to-emerald-800 text-white p-5 sm:p-6 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="space-y-1.5">
+        {/* Emerald-Teal Gradient Hero Banner (with optional Super Admin cover photo) */}
+        <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-emerald-700 via-teal-700 to-emerald-800 text-white p-5 sm:p-6 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          {superAdminCoverUrl && (
+            <>
+              <img
+                src={superAdminCoverUrl}
+                alt={b('সুপার অ্যাডমিন কভার ফটো', 'Super Admin cover photo', lang)}
+                className="absolute inset-0 w-full h-full object-cover object-center opacity-35 pointer-events-none"
+              />
+              <div className="absolute inset-0 bg-gradient-to-r from-emerald-950/80 via-teal-900/65 to-emerald-950/75 pointer-events-none" />
+            </>
+          )}
+          <div className="relative z-10 space-y-1.5">
             <div className="text-xs font-semibold text-emerald-100/90 flex items-center gap-2">
               <ShieldCheck className="w-4 h-4 text-emerald-200" />
               <span>{b('জাতীয় কেন্দ্রীয় বিদ্যালয় প্রশাসন পোর্টাল', 'National Central School Governance Portal', lang)}</span>
@@ -1000,7 +1012,7 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
               )}
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <div className="relative z-10 flex flex-wrap items-center gap-2.5 shrink-0">
             <button
               type="button"
               onClick={() => onSelectTab('approval')}

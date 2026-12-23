@@ -20,13 +20,23 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
       window.location.reload();
     });
 
+    const w = window as unknown as {
+      __PSMS_SW_UPDATE_READY__?: boolean;
+      __PSMS_APPLY_SW_UPDATE__?: () => Promise<void>;
+    };
+
     const updateSW = registerSW({
       immediate: true,
       onNeedRefresh() {
-        void updateSW(true);
+        w.__PSMS_SW_UPDATE_READY__ = true;
+        window.dispatchEvent(new CustomEvent('psms:sw-update-available'));
       },
       onRegisteredSW(_swUrl, registration) {
         if (!registration) return;
+        if (registration.waiting) {
+          w.__PSMS_SW_UPDATE_READY__ = true;
+          window.dispatchEvent(new CustomEvent('psms:sw-update-available'));
+        }
         void registration.update();
         document.addEventListener('visibilitychange', () => {
           if (document.visibilityState === 'visible') {
@@ -35,6 +45,10 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
         });
       },
     });
+
+    w.__PSMS_APPLY_SW_UPDATE__ = async () => {
+      await updateSW(true);
+    };
   }
 }
 

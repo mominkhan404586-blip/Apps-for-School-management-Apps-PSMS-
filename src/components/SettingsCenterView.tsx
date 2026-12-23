@@ -85,13 +85,17 @@ import {
   loadCloudAppBackup,
   saveCloudAppBackup,
 } from '../firebase';
-import { uploadFileToStorage } from '../firebaseStorage';
+import { uploadFileToStorage, deleteStorageObject, resolveSingletonAssetId } from '../firebaseStorage';
+import { validateImageFileCandidate } from '../utils/brandingAndMediaEngine';
+import { SchoolLogoSettingsCard } from './SchoolLogoSettingsCard';
 import { mapFirebaseAuthErrorMessage } from '../utils/authGuard';
 import { authorizedApiFetch, hasVerifiedFirebaseAuthSession } from '../utils/apiAuthClient';
 import type { OnboardingProgressRecord } from '../utils/onboardingEngine';
 import { AccountSecurityHub } from './AccountSecurityHub';
 import { HelpCenterPanel } from './HelpCenterPanel';
 import { ContextualHelpButton } from './ContextualHelpButton';
+import { AppUpdateSettingsBanner } from './AppUpdateSettingsBanner';
+import type { AppUpdateController } from '../hooks/useAppUpdate';
 
 export interface SettingsCenterViewProps {
   role: Role;
@@ -103,6 +107,7 @@ export interface SettingsCenterViewProps {
   actorEmail?: string;
   actorPhone?: string;
   actorAvatarUrl?: string;
+  actorCoverUrl?: string;
   activeSchool?: SchoolRecord;
   schools?: SchoolRecord[];
   teachers?: TeacherRecord[];
@@ -112,6 +117,7 @@ export interface SettingsCenterViewProps {
   onChangeTheme: (theme: Theme) => void;
   onChangeLang: (lang: Language) => void;
   onOpenPhotoEditor?: () => void;
+  onUpdateActorCoverUrl?: (nextCoverUrl: string) => void;
   onOpenContactAdmin?: () => void;
   onNavigateTab?: (tab: string) => void;
   onToggleTeacherStatus?: (teacherId: string, nextStatus: 'active' | 'suspended') => void;
@@ -134,6 +140,7 @@ export interface SettingsCenterViewProps {
   activeSuperAdminCount?: number;
   offlineSyncPanel?: React.ReactNode;
   superAdminCloudMonitorPanel?: React.ReactNode;
+  appUpdate?: AppUpdateController;
 }
 
 const FEATURE_GROUP_LABELS: Record<
@@ -178,6 +185,7 @@ export const SettingsCenterView: React.FC<SettingsCenterViewProps> = ({
   actorEmail = 'user@psms.gov.bd',
   actorPhone = '01700-000000',
   actorAvatarUrl,
+  actorCoverUrl,
   activeSchool,
   schools = [],
   teachers = [],
@@ -187,6 +195,7 @@ export const SettingsCenterView: React.FC<SettingsCenterViewProps> = ({
   onChangeTheme,
   onChangeLang,
   onOpenPhotoEditor,
+  onUpdateActorCoverUrl,
   onOpenContactAdmin,
   onNavigateTab,
   onToggleTeacherStatus,
@@ -206,6 +215,7 @@ export const SettingsCenterView: React.FC<SettingsCenterViewProps> = ({
   activeSuperAdminCount = 1,
   offlineSyncPanel,
   superAdminCloudMonitorPanel,
+  appUpdate,
 }) => {
   const visibleCategories = useMemo(() => getVisibleSettingsSectionsForRole(role), [role]);
   const [activeCategory, setActiveCategory] = useState<SettingsCategoryId>('account_profile');
@@ -631,11 +641,13 @@ export const SettingsCenterView: React.FC<SettingsCenterViewProps> = ({
             actorEmail={actorEmail}
             actorPhone={actorPhone}
             actorAvatarUrl={actorAvatarUrl}
+            actorCoverUrl={actorCoverUrl}
             activeSchool={activeSchool}
             activeSchoolAdminCount={activeSchoolAdminCount}
             activeSuperAdminCount={activeSuperAdminCount}
             onUpdateSettings={(next) => onUpdateSettings(next)}
             onOpenPhotoEditor={onOpenPhotoEditor}
+            onUpdateActorCoverUrl={onUpdateActorCoverUrl}
             onUpdateActorProfile={onUpdateActorProfile}
             onToast={showToast}
             onForceSignOutAfterLifecycleChange={(bn, en) => {
@@ -1108,6 +1120,19 @@ export const SettingsCenterView: React.FC<SettingsCenterViewProps> = ({
       case 'school_settings':
         return (
           <div className="space-y-4">
+            {/* Per-School Custom Logo Management (Strictly scoped to activeSchool.id) */}
+            {activeSchool && (
+              <SchoolLogoSettingsCard
+                lang={lang}
+                school={activeSchool}
+                canManage={canManageSchoolCover}
+                onUpdateLogo={(schoolId, logoUrl) => {
+                  onUpdateSchoolInfo?.(schoolId, { logoUrl });
+                }}
+                onToast={showToast}
+              />
+            )}
+
             {/* School Profile -> School Cover Photo Management (Moved cleanly out of Dashboard) */}
             {activeSchool && (
               <div
@@ -1189,20 +1214,35 @@ export const SettingsCenterView: React.FC<SettingsCenterViewProps> = ({
                 <input
                   ref={coverFileInputRef}
                   type="file"
-                  accept="image/*"
+                  accept="image/jpeg,image/png,image/webp"
                   data-testid="settings-cover-file-input"
                   className="hidden"
-                  onChange={(e) => {
+                  onChange={async (e) => {
                     const file = e.target.files?.[0];
-                    if (!file) return;
-                    const reader = new FileReader();
-                    reader.onload = () => {
-                      if (typeof reader.result === 'string') {
-                        setPendingCoverPreview(reader.result);
-                      }
-                    };
-                    reader.readAsDataURL(file);
                     e.target.value = '';
+                    if (!file || !activeSchool) return;
+                    const check = validateImageFileCandidate(file.type, file.size, 'school_cover');
+                    if (!check.valid) {
+                      showToast(
+                        check.errorBn ?? 'অবৈধ কভার ছবি।',
+                        check.errorEn ?? 'Invalid cover image.'
+                      );
+                      return;
+                    }
+                    const uploaded = await uploadFileToStorage({
+                      file,
+                      category: 'school_covers',
+                      scopeId: activeSchool.id,
+                      schoolId: activeSchool.id,
+                    });
+                    if (uploaded.ok && uploaded.url) {
+                      setPendingCoverPreview(uploaded.url);
+                    } else {
+                      showToast(
+                        uploaded.errorBn ?? 'কভার ফটো আপলোড ব্যর্থ হয়েছে।',
+                        uploaded.errorEn ?? 'Failed to upload cover photo.'
+                      );
+                    }
                   }}
                 />
 
@@ -2670,6 +2710,7 @@ export const SettingsCenterView: React.FC<SettingsCenterViewProps> = ({
 
   return (
     <div className="space-y-5" data-testid="settings-center-view">
+      {appUpdate && <AppUpdateSettingsBanner lang={lang} appUpdate={appUpdate} />}
       {/* Header Bar */}
       <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-3">
@@ -2938,6 +2979,7 @@ export const SettingsCenterView: React.FC<SettingsCenterViewProps> = ({
                   type="button"
                   data-testid="confirm-remove-cover-btn"
                   onClick={() => {
+                    void deleteStorageObject(resolveSingletonAssetId('school_covers', activeSchool.id)).catch(() => {});
                     onUpdateSchoolInfo?.(activeSchool.id, { coverImageUrl: '' });
                     setPendingCoverPreview(null);
                     setCoverEditUnlocked(false);

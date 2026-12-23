@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Award,
@@ -168,7 +168,18 @@ interface TeacherAcademicWorkspaceProps {
   ) => void;
   onCompleteClass: (slotId: string, lessonTopic: string, homeworkText: string) => void;
   onRequestSubstitute: (slotId: string, reason: string) => void;
-  onUpdateAssignedMark: (examId: string, studentId: string, subjectEn: string, written: number, mcq?: number) => void;
+  onUpdateAssignedMark: (
+    examId: string,
+    studentId: string,
+    subjectEn: string,
+    written: number,
+    mcq?: number,
+    oral?: number,
+    continuous?: number,
+    absent?: boolean,
+    markStatus?: 'present' | 'absent' | 'exempted' | 'not_applicable',
+    remarks?: string
+  ) => void;
   dailyLessons?: DailyLessonHomeworkItem[];
   substitutePermissions?: SubstitutePermissionRecord[];
   subjectSubmissions?: SubjectResultSubmission[];
@@ -541,6 +552,16 @@ export const TeacherAcademicWorkspace: React.FC<TeacherAcademicWorkspaceProps> =
     () => computeTeacherPerformanceMetrics(safeTeacherPlaceholder, routineSlots, dailyLessons, myAttendance),
     [safeTeacherPlaceholder, routineSlots, dailyLessons, myAttendance]
   );
+
+  useEffect(() => {
+    if (activeTab !== 'live_classes') return;
+    const timer = window.setTimeout(() => {
+      document
+        .getElementById('teacher-live-class-sessions')
+        ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [activeTab]);
 
   if (!teacher) {
     if (activeTab === 'settings' && settingsCenterElement) {
@@ -1064,6 +1085,29 @@ export const TeacherAcademicWorkspace: React.FC<TeacherAcademicWorkspaceProps> =
   }
 
   // Tab: Exam Routine & Invigilator Duties
+  if (activeTab === 'exam_routine' && !activeSchool) {
+    return (
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 text-center space-y-3 text-xs">
+        <div className="font-bold text-sm text-slate-900 dark:text-white">
+          {b('কোনো বিদ্যালয় এখনো নির্ধারিত হয়নি', 'No School Assigned Yet', lang)}
+        </div>
+        <p className="text-slate-500">
+          {b(
+            'পরীক্ষার রুটিন ও ডিউটি দেখতে প্রথমে একটি বিদ্যালয়ে যোগদান করুন।',
+            'Please join an approved school first to view exam routines and invigilator duties.',
+            lang
+          )}
+        </p>
+        <button
+          type="button"
+          onClick={() => onSelectTab('join_schools')}
+          className="inline-flex items-center px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer"
+        >
+          {b('বিদ্যালয়ে যোগদান করুন →', 'Join a School →', lang)}
+        </button>
+      </div>
+    );
+  }
   if (activeTab === 'exam_routine' && activeSchool) {
     return (
       <div className="space-y-4">
@@ -1103,6 +1147,29 @@ export const TeacherAcademicWorkspace: React.FC<TeacherAcademicWorkspaceProps> =
   }
 
   // Tab: Official Documents (Teacher Can Generate Only If Authorized, View Own Experience/Salary/NOC Docs)
+  if (activeTab === 'my_documents' && !activeSchool) {
+    return (
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 text-center space-y-3 text-xs">
+        <div className="font-bold text-sm text-slate-900 dark:text-white">
+          {b('কোনো বিদ্যালয় এখনো নির্ধারিত হয়নি', 'No School Assigned Yet', lang)}
+        </div>
+        <p className="text-slate-500">
+          {b(
+            'অফিশিয়াল ডকুমেন্ট ও সনদ দেখতে প্রথমে একটি বিদ্যালয়ে যোগদান করুন।',
+            'Please join an approved school first to access official documents.',
+            lang
+          )}
+        </p>
+        <button
+          type="button"
+          onClick={() => onSelectTab('join_schools')}
+          className="inline-flex items-center px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer"
+        >
+          {b('বিদ্যালয়ে যোগদান করুন →', 'Join a School →', lang)}
+        </button>
+      </div>
+    );
+  }
   if (activeTab === 'my_documents' && activeSchool) {
     return (
       <OfficialDocumentSystem
@@ -2321,7 +2388,14 @@ export const TeacherAcademicWorkspace: React.FC<TeacherAcademicWorkspaceProps> =
           </button>
         </div>
 
-        <div className="grid grid-cols-1 gap-4">
+        <div
+          id="teacher-live-class-sessions"
+          className={`grid grid-cols-1 gap-4 rounded-xl transition-all ${
+            activeTab === 'live_classes'
+              ? 'ring-2 ring-emerald-500/70 p-2 bg-emerald-50/30 dark:bg-emerald-950/10'
+              : ''
+          }`}
+        >
           {routineSlots.map((slot, index) => {
             const isAssignedToMe = (slot.substituteTeacherId ?? slot.teacherId) === teacher.id;
             const prevCompleted = index === 0 || routineSlots[index - 1].status === 'completed';

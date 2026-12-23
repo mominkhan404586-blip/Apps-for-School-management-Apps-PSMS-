@@ -9,6 +9,7 @@ import type {
   StudentRecord,
 } from '../types';
 import { b } from '../i18n/translations';
+import { SchoolLogoBadge } from './SchoolLogoBadge';
 import { buildAdmitCardEntries, type AdmitCardEntry } from '../utils/schoolPrintPackEngine';
 
 export interface ExamAdmitCardPrintModalProps {
@@ -128,22 +129,40 @@ export const ExamAdmitCardPrintModal: React.FC<ExamAdmitCardPrintModalProps> = (
     return (
       <article
         key={stu.id}
-        className="border-2 border-dashed border-slate-400 rounded-lg p-3 bg-white text-slate-900 flex flex-col justify-between gap-2 break-inside-avoid min-h-[128mm]"
+        className="relative overflow-hidden border-2 border-dashed border-slate-400 rounded-lg p-3 bg-white text-slate-900 flex flex-col justify-between gap-2 break-inside-avoid min-h-[128mm]"
       >
-        <div className="space-y-2">
+        {school.logoUrl && (
+          <img
+            src={school.logoUrl}
+            alt=""
+            aria-hidden="true"
+            className="pointer-events-none select-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-36 h-36 object-contain opacity-[0.045]"
+          />
+        )}
+        <div className="relative space-y-2">
           <div className="flex items-start justify-between gap-2 border-b-2 border-slate-800 pb-1.5">
-            <div className="min-w-0">
-              <div className="text-[12px] font-extrabold leading-tight truncate">
-                {lang === 'bn' ? school.nameBn : school.nameEn || school.nameBn}
-              </div>
-              <div className="text-[9px] text-slate-600">
-                {school.eiin ? `EIIN: ${school.eiin}` : ''}
-                {school.eiin && school.code ? ' · ' : ''}
-                {school.code ? `${school.code}` : ''}
-                {school.mobile ? ` · ${school.mobile}` : ''}
-              </div>
-              <div className="mt-1 inline-block px-2 py-0.5 bg-slate-900 text-white text-[9px] font-bold tracking-wide rounded-sm uppercase">
-                {b('প্রবেশপত্র', 'ADMIT CARD', lang)}
+            <div className="flex items-start gap-2 min-w-0">
+              <SchoolLogoBadge
+                school={school}
+                expectedSchoolId={school.id}
+                sizeClass="w-9 h-9"
+                roundedClass="rounded-lg"
+                iconClass="w-4 h-4"
+                printFriendly
+              />
+              <div className="min-w-0">
+                <div className="text-[12px] font-extrabold leading-tight truncate">
+                  {lang === 'bn' ? school.nameBn : school.nameEn || school.nameBn}
+                </div>
+                <div className="text-[9px] text-slate-600">
+                  {school.eiin ? `EIIN: ${school.eiin}` : ''}
+                  {school.eiin && school.code ? ' · ' : ''}
+                  {school.code ? `${school.code}` : ''}
+                  {school.mobile ? ` · ${school.mobile}` : ''}
+                </div>
+                <div className="mt-1 inline-block px-2 py-0.5 bg-slate-900 text-white text-[9px] font-bold tracking-wide rounded-sm uppercase">
+                  {b('প্রবেশপত্র', 'ADMIT CARD', lang)}
+                </div>
               </div>
             </div>
             <div className="w-12 h-14 border border-slate-400 rounded-sm overflow-hidden shrink-0 flex items-center justify-center bg-slate-50 text-[11px] font-bold text-slate-500">

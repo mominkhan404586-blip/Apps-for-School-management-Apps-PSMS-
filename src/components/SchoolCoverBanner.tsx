@@ -3,6 +3,7 @@ import { Building2, Camera, Crop, MapPin, ShieldCheck, Users } from 'lucide-reac
 import type { Language, SchoolRecord } from '../types';
 import { RECOMMENDED_SCHOOL_COVERS } from '../config/systemDefaults';
 import { b } from '../i18n/translations';
+import { SchoolLogoBadge } from './SchoolLogoBadge';
 
 export interface SchoolCoverBannerProps {
   school: SchoolRecord | undefined;
@@ -63,15 +64,24 @@ export const SchoolCoverBanner: React.FC<SchoolCoverBannerProps> = ({
 
       {/* Bottom School Identity Content */}
       <div className="relative z-10 w-full p-4 sm:p-5 pt-14 flex flex-col lg:flex-row lg:items-end justify-between gap-3 text-white">
-        <div className="space-y-1.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-lg sm:text-2xl font-extrabold tracking-tight leading-snug text-white drop-shadow-sm">
-              {b(school?.nameBn ?? 'নিবন্ধিত বিদ্যালয়', school?.nameEn ?? 'Registered School', lang)}
-            </h2>
-            <span className="px-2.5 py-0.5 rounded-lg bg-white/15 border border-white/20 text-[11px] font-mono font-semibold text-emerald-200 backdrop-blur-sm">
-              {schoolCodeLabel}
-            </span>
-          </div>
+        <div className="flex items-start gap-3 sm:gap-3.5 min-w-0">
+          <SchoolLogoBadge
+            school={school}
+            expectedSchoolId={school?.id}
+            sizeClass="w-12 h-12 sm:w-14 sm:h-14"
+            roundedClass="rounded-xl"
+            iconClass="w-6 h-6"
+            className="mt-0.5 border-white/30 bg-white/95 text-slate-800 shadow-md"
+          />
+          <div className="space-y-1.5 min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-lg sm:text-2xl font-extrabold tracking-tight leading-snug text-white drop-shadow-sm">
+                {b(school?.nameBn ?? 'নিবন্ধিত বিদ্যালয়', school?.nameEn ?? 'Registered School', lang)}
+              </h2>
+              <span className="px-2.5 py-0.5 rounded-lg bg-white/15 border border-white/20 text-[11px] font-mono font-semibold text-emerald-200 backdrop-blur-sm">
+                {schoolCodeLabel}
+              </span>
+            </div>
           {resolvedSubtitle ? (
             <p className="text-xs sm:text-sm text-slate-200 max-w-2xl">{resolvedSubtitle}</p>
           ) : (
@@ -90,6 +100,7 @@ export const SchoolCoverBanner: React.FC<SchoolCoverBannerProps> = ({
               </span>
             </div>
           )}
+          </div>
         </div>
 
         {rightSlot && <div className="flex-shrink-0">{rightSlot}</div>}

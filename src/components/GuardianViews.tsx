@@ -142,6 +142,7 @@ interface GuardianViewsProps {
   teacherAssignments?: TeacherSubjectAssignment[];
   schoolSubjects?: SchoolSubjectRecord[];
   academicSubjects?: AcademicSubjectConfig[];
+  parentResultPortalElement?: React.ReactNode;
 }
 
 export const GuardianViews: React.FC<GuardianViewsProps> = ({
@@ -198,6 +199,7 @@ export const GuardianViews: React.FC<GuardianViewsProps> = ({
   teacherAssignments = [],
   schoolSubjects = [],
   academicSubjects = [],
+  parentResultPortalElement,
 }) => {
   const [leaveReason, setLeaveReason] = useState('অসুস্থতা');
   const [leaveDates, setLeaveDates] = useState(() => new Date().toISOString().slice(0, 10));
@@ -1723,6 +1725,7 @@ export const GuardianViews: React.FC<GuardianViewsProps> = ({
                   {b('মার্কশিট দেখুন', 'View Marksheet', lang)}
                 </button>
               </div>
+              {parentResultPortalElement}
               <ComprehensiveResultsView
                 lang={lang}
                 role="guardian"
@@ -1746,20 +1749,30 @@ export const GuardianViews: React.FC<GuardianViewsProps> = ({
               )}
             </div>
           )}
-          {activeTab === 'documents' && school && (
-            <OfficialDocumentSystem
-              lang={lang}
-              role="guardian"
-              school={school}
-              actorName={`${parentDisplayName} (Parent)`}
-              students={[child]}
-              teachers={teachers}
-              exams={exams}
-              documents={officialDocuments.filter((d) => d.targetEntityId === child.id || d.targetPermanentId === child.permanentId)}
-              templates={documentTemplates}
-              onUpdateDocuments={() => {}}
-              canGenerate={false}
-            />
+          {activeTab === 'documents' && (
+            school ? (
+              <OfficialDocumentSystem
+                lang={lang}
+                role="guardian"
+                school={school}
+                actorName={`${parentDisplayName} (Parent)`}
+                students={[child]}
+                teachers={teachers}
+                exams={exams}
+                documents={officialDocuments.filter((d) => d.targetEntityId === child.id || d.targetPermanentId === child.permanentId)}
+                templates={documentTemplates}
+                onUpdateDocuments={() => {}}
+                canGenerate={false}
+              />
+            ) : (
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 text-center text-xs text-slate-500">
+                {b(
+                  'সন্তানের বিদ্যালয়ের তথ্য এখনো লোড হয়নি। অনুগ্রহ করে পরে আবার চেষ্টা করুন।',
+                  'School details for this student are not available yet. Please check back later.',
+                  lang
+                )}
+              </div>
+            )
           )}
         </div>
       ) : activeTab === 'materials' || activeTab === 'school_info' ? (

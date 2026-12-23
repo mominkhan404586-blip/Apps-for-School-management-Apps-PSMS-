@@ -137,7 +137,7 @@ export const TEACHER_NAV: NavItem[] = [
   { id: 'notices', labelBn: 'নোটিশ ও যোগাযোগ', labelEn: 'Notices & Communication', icon: Megaphone, section: 'main' },
   { id: 'notifications', labelBn: 'Notification Center', labelEn: 'Notification Center', icon: Bell, section: 'main' },
   { id: 'reports', labelBn: 'Reports', labelEn: 'Reports', icon: BarChart3, section: 'main' },
-  { id: 'settings', labelBn: 'Settings', labelEn: 'Settings', icon: Shield, section: 'footer' },
+  { id: 'settings', labelBn: 'Settings (সেটিংস)', labelEn: 'Settings', icon: Settings, section: 'footer' },
 ];
 
 export const PARENT_NAV: NavItem[] = [
@@ -179,6 +179,7 @@ interface SidebarProps {
   onOpenContactAdmin?: () => void;
   onOpenPhotoEditor?: () => void;
   previewViewMode?: DeviceViewMode;
+  showUpdateBadge?: boolean;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -197,6 +198,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenContactAdmin,
   onOpenPhotoEditor,
   previewViewMode = 'auto',
+  showUpdateBadge = false,
 }) => {
   const items =
     role === 'central_admin'
@@ -230,6 +232,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     const isActive = activeTab === item.id;
     const text = b(item.labelBn, item.labelEn, lang);
 
+    const showSettingsUpdateDot = showUpdateBadge && item.id === 'settings';
     return (
       <button
         key={item.id}
@@ -240,7 +243,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           if (isMobile) onCloseMobile();
         }}
         title={collapsed && !isMobile ? text : undefined}
-        className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-[13px] font-medium transition-colors cursor-pointer ${
+        className={`relative w-full flex items-center gap-3 px-3 py-2 rounded-lg text-[13px] font-medium transition-colors cursor-pointer ${
           isActive
             ? getActiveNavClass()
             : isNavySidebar
@@ -248,8 +251,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
               : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
         } ${collapsed && !isMobile ? 'justify-center px-2' : ''}`}
       >
-        <Icon className="w-4 h-4 shrink-0" />
-        {(!collapsed || isMobile) && <span className="truncate">{text}</span>}
+        <span className="relative shrink-0">
+          <Icon className="w-4 h-4 shrink-0" />
+          {showSettingsUpdateDot && (
+            <span
+              aria-hidden="true"
+              className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-slate-900 animate-pulse"
+            />
+          )}
+        </span>
+        {(!collapsed || isMobile) && (
+          <span className="truncate flex-1 text-left">{text}</span>
+        )}
+        {(!collapsed || isMobile) && showSettingsUpdateDot && (
+          <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[9px] font-bold shrink-0">
+            {b('আপডেট', 'New', lang)}
+          </span>
+        )}
       </button>
     );
   };

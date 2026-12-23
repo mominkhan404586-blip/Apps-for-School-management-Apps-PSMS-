@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Printer, X } from 'lucide-react';
 import type { FeeRecord, Language, SchoolRecord, StudentRecord } from '../types';
 import { b } from '../i18n/translations';
+import { SchoolLogoBadge } from './SchoolLogoBadge';
 
 export interface BatchFeeReceiptsPrintModalProps {
   open: boolean;
@@ -82,18 +83,28 @@ export const BatchFeeReceiptsPrintModal: React.FC<BatchFeeReceiptsPrintModalProp
               isPageBreak ? 'break-after-page' : 'border-b-2 border-dashed'
             }`}
           >
-            <div className="flex items-start justify-between border-b border-slate-300 pb-2">
-              <div>
-                <div className="text-sm font-extrabold">
-                  {school
-                    ? lang === 'bn'
-                      ? school.nameBn
-                      : school.nameEn || school.nameBn
-                    : b('বিদ্যালয়ের নাম', 'School Name', lang)}
-                </div>
-                <div className="text-[10px] text-slate-500">
-                  {b('ফি পরিশোধ রসিদ', 'FEE PAYMENT RECEIPT', lang)}
-                  {school?.code ? ` · ${school.code}` : ''}
+            <div className="flex items-start justify-between border-b border-slate-300 pb-2 gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <SchoolLogoBadge
+                  school={school}
+                  expectedSchoolId={school?.id}
+                  sizeClass="w-9 h-9"
+                  roundedClass="rounded-lg"
+                  iconClass="w-4 h-4"
+                  printFriendly
+                />
+                <div className="min-w-0">
+                  <div className="text-sm font-extrabold truncate">
+                    {school
+                      ? lang === 'bn'
+                        ? school.nameBn
+                        : school.nameEn || school.nameBn
+                      : b('বিদ্যালয়ের নাম', 'School Name', lang)}
+                  </div>
+                  <div className="text-[10px] text-slate-500">
+                    {b('ফি পরিশোধ রসিদ', 'FEE PAYMENT RECEIPT', lang)}
+                    {school?.code ? ` · ${school.code}` : ''}
+                  </div>
                 </div>
               </div>
               <div className="text-right font-mono text-[10px]">

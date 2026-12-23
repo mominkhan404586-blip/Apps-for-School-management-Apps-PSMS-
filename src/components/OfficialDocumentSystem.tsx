@@ -30,6 +30,7 @@ import type {
   TeacherRecord,
 } from '../types';
 import { b } from '../i18n/translations';
+import { SchoolLogoBadge } from './SchoolLogoBadge';
 import {
   STUDENT_OFFICIAL_DOC_TYPES,
   TEACHER_OFFICIAL_DOC_TYPES,
@@ -192,7 +193,14 @@ export const OfficialDocumentSystem: React.FC<OfficialDocumentSystemProps> = ({
     <div className="space-y-5 text-xs">
       {/* Header */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 no-print">
-        <div>
+        <div className="flex items-start gap-3">
+          <SchoolLogoBadge
+            school={school}
+            expectedSchoolId={school.id}
+            sizeClass="w-12 h-12"
+            iconClass="w-6 h-6"
+          />
+          <div>
           <h1 className="text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2">
             <Award className="w-5 h-5 text-blue-700 dark:text-blue-400" />
             {b(
@@ -209,6 +217,7 @@ export const OfficialDocumentSystem: React.FC<OfficialDocumentSystemProps> = ({
               lang
             )}
           </p>
+          </div>
         </div>
 
         <div className="flex flex-wrap gap-1.5">
@@ -669,8 +678,25 @@ export const OfficialDocumentSystem: React.FC<OfficialDocumentSystemProps> = ({
             </div>
 
             <div className="p-8 bg-white text-slate-900 space-y-5">
-              <div className="border-4 border-double border-blue-900 p-6 space-y-4">
-                <div className="text-center border-b border-slate-300 pb-3">
+              <div className="relative overflow-hidden border-4 border-double border-blue-900 p-6 space-y-4">
+                {school.logoUrl && (
+                  <img
+                    src={school.logoUrl}
+                    alt=""
+                    aria-hidden="true"
+                    className="pointer-events-none select-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-56 h-56 object-contain opacity-[0.05]"
+                  />
+                )}
+                <div className="relative text-center border-b border-slate-300 pb-3">
+                  <div className="flex justify-center mb-2">
+                    <SchoolLogoBadge
+                      school={school}
+                      expectedSchoolId={school.id}
+                      sizeClass="w-14 h-14"
+                      iconClass="w-7 h-7"
+                      printFriendly
+                    />
+                  </div>
                   <div className="text-lg font-extrabold text-blue-900">{previewDoc.schoolNameBn}</div>
                   <div className="text-xs text-slate-600">{school.fullAddress} · Code: {school.code}</div>
                   <div className="mt-2 inline-block px-4 py-1 rounded bg-blue-900 text-white font-bold text-sm">

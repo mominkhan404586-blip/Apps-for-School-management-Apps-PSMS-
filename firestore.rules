@@ -195,24 +195,28 @@ service cloud.firestore {
     function canReadMediaAsset(data) {
       return data.ownerUid == request.auth.uid
         || isAnyAdmin()
-        || belongsToActiveSchool(data.scopeId)
-        || (('schoolId' in data) && isSchoolStaffOf(data.schoolId))
-        || (isActiveUserDoc() && (
-          (('teacherId' in userDocData()) && data.scopeId == userDocData().teacherId)
-          || (('parentId' in userDocData()) && data.scopeId == userDocData().parentId)
-          || (('studentId' in userDocData()) && data.scopeId == userDocData().studentId)
+        || (data.category != 'profile_covers' && (
+          belongsToActiveSchool(data.scopeId)
+          || (('schoolId' in data) && isSchoolStaffOf(data.schoolId))
+          || (isActiveUserDoc() && (
+            (('teacherId' in userDocData()) && data.scopeId == userDocData().teacherId)
+            || (('parentId' in userDocData()) && data.scopeId == userDocData().parentId)
+            || (('studentId' in userDocData()) && data.scopeId == userDocData().studentId)
+          ))
         ));
     }
 
     function canListMediaAsset(data) {
       return data.ownerUid == request.auth.uid
         || isAnyAdmin()
-        || belongsToActiveSchool(data.scopeId)
-        || (('schoolId' in data) && isListedSchoolStaffOf(data.schoolId))
-        || (isActiveUserDoc() && (
-          (('teacherId' in userDocData()) && data.scopeId == userDocData().teacherId)
-          || (('parentId' in userDocData()) && data.scopeId == userDocData().parentId)
-          || (('studentId' in userDocData()) && data.scopeId == userDocData().studentId)
+        || (data.category != 'profile_covers' && (
+          belongsToActiveSchool(data.scopeId)
+          || (('schoolId' in data) && isListedSchoolStaffOf(data.schoolId))
+          || (isActiveUserDoc() && (
+            (('teacherId' in userDocData()) && data.scopeId == userDocData().teacherId)
+            || (('parentId' in userDocData()) && data.scopeId == userDocData().parentId)
+            || (('studentId' in userDocData()) && data.scopeId == userDocData().studentId)
+          ))
         ));
     }
 
@@ -227,7 +231,7 @@ service cloud.firestore {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'status', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
           'uid', 'email', 'displayName', 'phone', 'fatherName', 'motherName', 'dob', 'gender',
-          'presentAddress', 'permanentAddress', 'emergencyContact', 'photoUrl',
+          'presentAddress', 'permanentAddress', 'emergencyContact', 'photoUrl', 'coverImageUrl',
           'role', 'requestedRole', 'username', 'uniqueIdCode', 'registrationDate',
           'schoolId', 'teacherId', 'studentId', 'parentId', 'status',
           'accountLifecycleStatus', 'deletionRequestedAt', 'deletionScheduledAt',
@@ -237,33 +241,34 @@ service cloud.firestore {
         && isValidId(data.uid)
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
-        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 24))
-        && (!('fatherName' in data) || (data.fatherName is string && data.fatherName.size() <= 120))
-        && (!('motherName' in data) || (data.motherName is string && data.motherName.size() <= 120))
-        && (!('dob' in data) || (data.dob is string && data.dob.size() <= 24))
+        && optStr(data, 'phone', 24)
+        && optStr(data, 'fatherName', 120)
+        && optStr(data, 'motherName', 120)
+        && optStr(data, 'dob', 24)
         && (!('gender' in data) || data.gender in ['Male', 'Female', 'Other'])
-        && (!('presentAddress' in data) || (data.presentAddress is string && data.presentAddress.size() <= 240))
-        && (!('permanentAddress' in data) || (data.permanentAddress is string && data.permanentAddress.size() <= 240))
-        && (!('emergencyContact' in data) || (data.emergencyContact is string && data.emergencyContact.size() <= 64))
-        && (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 2048))
+        && optStr(data, 'presentAddress', 240)
+        && optStr(data, 'permanentAddress', 240)
+        && optStr(data, 'emergencyContact', 64)
+        && optStr(data, 'photoUrl', 2048)
+        && optStr(data, 'coverImageUrl', 2048)
         && data.role in ['central_admin', 'school_admin', 'teacher', 'guardian', 'pending']
         && (!('requestedRole' in data) || data.requestedRole in ['school_admin', 'teacher', 'guardian', 'pending'])
-        && (!('username' in data) || (data.username is string && data.username.size() <= 80))
-        && (!('uniqueIdCode' in data) || (data.uniqueIdCode is string && data.uniqueIdCode.size() <= 64))
-        && (!('registrationDate' in data) || (data.registrationDate is string && data.registrationDate.size() <= 32))
+        && optStr(data, 'username', 80)
+        && optStr(data, 'uniqueIdCode', 64)
+        && optStr(data, 'registrationDate', 32)
         && data.status in ['active', 'pending', 'suspended', 'rejected', 'deactivated']
         && (!('accountLifecycleStatus' in data) || data.accountLifecycleStatus in ['active', 'temporarily_deactivated', 'deletion_requested', 'pending_deletion', 'deletion_cancelled', 'permanently_deleted'])
-        && (!('deletionRequestedAt' in data) || (data.deletionRequestedAt is string && data.deletionRequestedAt.size() <= 48))
-        && (!('deletionScheduledAt' in data) || (data.deletionScheduledAt is string && data.deletionScheduledAt.size() <= 48))
-        && (!('deletionCancelledAt' in data) || (data.deletionCancelledAt is string && data.deletionCancelledAt.size() <= 48))
-        && (!('sessionEpoch' in data) || (data.sessionEpoch is int && data.sessionEpoch >= 1 && data.sessionEpoch <= 1000000))
-        && (!('mobileVerified' in data) || data.mobileVerified is bool)
-        && (!('twoFactorEnabled' in data) || data.twoFactorEnabled is bool)
-        && (!('isActive' in data) || data.isActive is bool)
-        && (!('schoolId' in data) || (data.schoolId is string && data.schoolId.size() <= 64))
-        && (!('teacherId' in data) || (data.teacherId is string && data.teacherId.size() <= 64))
-        && (!('studentId' in data) || (data.studentId is string && data.studentId.size() <= 64))
-        && (!('parentId' in data) || (data.parentId is string && data.parentId.size() <= 64))
+        && optStr(data, 'deletionRequestedAt', 48)
+        && optStr(data, 'deletionScheduledAt', 48)
+        && optStr(data, 'deletionCancelledAt', 48)
+        && optInt(data, 'sessionEpoch', 1, 1000000)
+        && optBool(data, 'mobileVerified')
+        && optBool(data, 'twoFactorEnabled')
+        && optBool(data, 'isActive')
+        && optStr(data, 'schoolId', 64)
+        && optStr(data, 'teacherId', 64)
+        && optStr(data, 'studentId', 64)
+        && optStr(data, 'parentId', 64)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -299,45 +304,46 @@ service cloud.firestore {
           'fullAddress', 'addressSource', 'headTeacher', 'headTeacherGender', 'adminUsername', 'classRange', 'approvedClasses',
           'academicYear', 'registrationMethod', 'registrationDate', 'verifiedDate', 'verificationStatus',
           'approvalStatus', 'resultPublishAllowed', 'studentCount', 'teacherCount', 'attendanceRate',
-          'documents', 'coverImageUrl', 'headTeacherPhotoUrl', 'status', 'createdAt', 'updatedAt'
+          'documents', 'coverImageUrl', 'logoUrl', 'headTeacherPhotoUrl', 'status', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.schoolId) && data.schoolId.size() <= 64
         && isValidId(data.ownerUid)
         && data.nameBn is string && data.nameBn.size() >= 1 && data.nameBn.size() <= 200
         && data.nameEn is string && data.nameEn.size() >= 1 && data.nameEn.size() <= 200
-        && (!('code' in data) || (data.code is string && data.code.size() <= 64))
-        && (!('schoolPublicId' in data) || (data.schoolPublicId is string && data.schoolPublicId.size() <= 64))
-        && (!('registrationId' in data) || (data.registrationId is string && data.registrationId.size() <= 64))
-        && (!('eiin' in data) || (data.eiin is string && data.eiin.size() <= 32))
-        && (!('schoolType' in data) || (data.schoolType is string && data.schoolType.size() <= 48))
-        && (!('mobile' in data) || (data.mobile is string && data.mobile.size() <= 24))
-        && (!('email' in data) || (data.email is string && data.email.size() <= 254))
-        && (!('cluster' in data) || (data.cluster is string && data.cluster.size() <= 120))
-        && (!('division' in data) || (data.division is string && data.division.size() <= 80))
-        && (!('district' in data) || (data.district is string && data.district.size() <= 80))
-        && (!('upazila' in data) || (data.upazila is string && data.upazila.size() <= 80))
-        && (!('union' in data) || (data.union is string && data.union.size() <= 80))
-        && (!('village' in data) || (data.village is string && data.village.size() <= 120))
-        && (!('fullAddress' in data) || (data.fullAddress is string && data.fullAddress.size() <= 300))
-        && (!('addressSource' in data) || (data.addressSource is string && data.addressSource.size() <= 32))
-        && (!('headTeacher' in data) || (data.headTeacher is string && data.headTeacher.size() <= 120))
-        && (!('headTeacherGender' in data) || (data.headTeacherGender is string && data.headTeacherGender.size() <= 16))
-        && (!('adminUsername' in data) || (data.adminUsername is string && data.adminUsername.size() <= 80))
-        && (!('classRange' in data) || (data.classRange is string && data.classRange.size() <= 80))
-        && (!('approvedClasses' in data) || (data.approvedClasses is list && data.approvedClasses.size() <= 200))
-        && (!('academicYear' in data) || (data.academicYear is string && data.academicYear.size() <= 32))
-        && (!('registrationMethod' in data) || (data.registrationMethod is string && data.registrationMethod.size() <= 32))
-        && (!('registrationDate' in data) || (data.registrationDate is string && data.registrationDate.size() <= 32))
-        && (!('verifiedDate' in data) || (data.verifiedDate is string && data.verifiedDate.size() <= 32))
-        && (!('verificationStatus' in data) || (data.verificationStatus is string && data.verificationStatus.size() <= 32))
-        && (!('approvalStatus' in data) || (data.approvalStatus is string && data.approvalStatus.size() <= 32))
-        && (!('resultPublishAllowed' in data) || data.resultPublishAllowed is bool)
-        && (!('studentCount' in data) || (data.studentCount is int && data.studentCount >= 0 && data.studentCount <= 100000))
-        && (!('teacherCount' in data) || (data.teacherCount is int && data.teacherCount >= 0 && data.teacherCount <= 10000))
-        && (!('attendanceRate' in data) || (data.attendanceRate is int && data.attendanceRate >= 0 && data.attendanceRate <= 100))
-        && (!('documents' in data) || (data.documents is list && data.documents.size() <= 30))
-        && (!('coverImageUrl' in data) || (data.coverImageUrl is string && data.coverImageUrl.size() <= 2048))
-        && (!('headTeacherPhotoUrl' in data) || (data.headTeacherPhotoUrl is string && data.headTeacherPhotoUrl.size() <= 2048))
+        && optStr(data, 'code', 64)
+        && optStr(data, 'schoolPublicId', 64)
+        && optStr(data, 'registrationId', 64)
+        && optStr(data, 'eiin', 32)
+        && optStr(data, 'schoolType', 48)
+        && optStr(data, 'mobile', 24)
+        && optStr(data, 'email', 254)
+        && optStr(data, 'cluster', 120)
+        && optStr(data, 'division', 80)
+        && optStr(data, 'district', 80)
+        && optStr(data, 'upazila', 80)
+        && optStr(data, 'union', 80)
+        && optStr(data, 'village', 120)
+        && optStr(data, 'fullAddress', 300)
+        && optStr(data, 'addressSource', 32)
+        && optStr(data, 'headTeacher', 120)
+        && optStr(data, 'headTeacherGender', 16)
+        && optStr(data, 'adminUsername', 80)
+        && optStr(data, 'classRange', 80)
+        && optList(data, 'approvedClasses', 200)
+        && optStr(data, 'academicYear', 32)
+        && optStr(data, 'registrationMethod', 32)
+        && optStr(data, 'registrationDate', 32)
+        && optStr(data, 'verifiedDate', 32)
+        && optStr(data, 'verificationStatus', 32)
+        && optStr(data, 'approvalStatus', 32)
+        && optBool(data, 'resultPublishAllowed')
+        && optInt(data, 'studentCount', 0, 100000)
+        && optInt(data, 'teacherCount', 0, 10000)
+        && optInt(data, 'attendanceRate', 0, 100)
+        && optList(data, 'documents', 30)
+        && optStr(data, 'coverImageUrl', 2048)
+        && optStr(data, 'logoUrl', 2048)
+        && optStr(data, 'headTeacherPhotoUrl', 2048)
         && data.status in ['pending', 'under_review', 'revision_requested', 'active', 'suspended', 'rejected', 'deactivated', 'archived']
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -351,44 +357,45 @@ service cloud.firestore {
           'gender', 'nationality', 'presentAddress', 'permanentAddress', 'username', 'uniqueIdCode',
           'verificationStatus', 'approvalStatus', 'globalVerificationStatus', 'partBCompleted', 'academicDegree',
           'subjectMajor', 'training', 'experienceYears', 'previousInstitution', 'employmentStatus', 'teacherType',
-          'performanceScore', 'documents', 'photoUrl', 'status', 'isActive', 'createdAt', 'updatedAt'
+          'performanceScore', 'documents', 'photoUrl', 'coverImageUrl', 'status', 'isActive', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.teacherId) && data.teacherId.size() <= 64
         && isValidId(data.schoolId) && data.schoolId.size() <= 64
         && isValidId(data.ownerUid)
         && data.teacherCode is string && data.teacherCode.size() >= 1 && data.teacherCode.size() <= 64
-        && (!('schoolNameBn' in data) || (data.schoolNameBn is string && data.schoolNameBn.size() <= 200))
+        && optStr(data, 'schoolNameBn', 200)
         && data.nameBn is string && data.nameBn.size() >= 1 && data.nameBn.size() <= 120
         && data.nameEn is string && data.nameEn.size() >= 1 && data.nameEn.size() <= 120
         && data.designation is string && data.designation.size() <= 80
-        && (!('qualification' in data) || (data.qualification is string && data.qualification.size() <= 160))
-        && (!('joiningDate' in data) || (data.joiningDate is string && data.joiningDate.size() <= 32))
-        && (!('subjects' in data) || (data.subjects is list && data.subjects.size() <= 100))
-        && (!('assignedClasses' in data) || (data.assignedClasses is list && data.assignedClasses.size() <= 100))
+        && optStr(data, 'qualification', 160)
+        && optStr(data, 'joiningDate', 32)
+        && optList(data, 'subjects', 100)
+        && optList(data, 'assignedClasses', 100)
         && data.mobile is string && data.mobile.size() <= 24
-        && (!('email' in data) || (data.email is string && data.email.size() <= 254))
-        && (!('nidNumber' in data) || (data.nidNumber is string && data.nidNumber.size() <= 40))
-        && (!('dob' in data) || (data.dob is string && data.dob.size() <= 32))
-        && (!('gender' in data) || (data.gender is string && data.gender.size() <= 16))
-        && (!('nationality' in data) || (data.nationality is string && data.nationality.size() <= 48))
-        && (!('presentAddress' in data) || (data.presentAddress is string && data.presentAddress.size() <= 300))
-        && (!('permanentAddress' in data) || (data.permanentAddress is string && data.permanentAddress.size() <= 300))
-        && (!('username' in data) || (data.username is string && data.username.size() <= 80))
-        && (!('uniqueIdCode' in data) || (data.uniqueIdCode is string && data.uniqueIdCode.size() <= 64))
-        && (!('verificationStatus' in data) || (data.verificationStatus is string && data.verificationStatus.size() <= 32))
-        && (!('approvalStatus' in data) || (data.approvalStatus is string && data.approvalStatus.size() <= 32))
-        && (!('globalVerificationStatus' in data) || (data.globalVerificationStatus is string && data.globalVerificationStatus.size() <= 32))
-        && (!('partBCompleted' in data) || data.partBCompleted is bool)
-        && (!('academicDegree' in data) || (data.academicDegree is string && data.academicDegree.size() <= 120))
-        && (!('subjectMajor' in data) || (data.subjectMajor is string && data.subjectMajor.size() <= 120))
-        && (!('training' in data) || (data.training is string && data.training.size() <= 200))
-        && (!('experienceYears' in data) || (data.experienceYears is int && data.experienceYears >= 0 && data.experienceYears <= 80))
-        && (!('previousInstitution' in data) || (data.previousInstitution is string && data.previousInstitution.size() <= 160))
-        && (!('employmentStatus' in data) || (data.employmentStatus is string && data.employmentStatus.size() <= 32))
-        && (!('teacherType' in data) || (data.teacherType is string && data.teacherType.size() <= 32))
-        && (!('performanceScore' in data) || (data.performanceScore is int && data.performanceScore >= 0 && data.performanceScore <= 100))
-        && (!('documents' in data) || (data.documents is list && data.documents.size() <= 30))
-        && (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 2048))
+        && optStr(data, 'email', 254)
+        && optStr(data, 'nidNumber', 40)
+        && optStr(data, 'dob', 32)
+        && optStr(data, 'gender', 16)
+        && optStr(data, 'nationality', 48)
+        && optStr(data, 'presentAddress', 300)
+        && optStr(data, 'permanentAddress', 300)
+        && optStr(data, 'username', 80)
+        && optStr(data, 'uniqueIdCode', 64)
+        && optStr(data, 'verificationStatus', 32)
+        && optStr(data, 'approvalStatus', 32)
+        && optStr(data, 'globalVerificationStatus', 32)
+        && optBool(data, 'partBCompleted')
+        && optStr(data, 'academicDegree', 120)
+        && optStr(data, 'subjectMajor', 120)
+        && optStr(data, 'training', 200)
+        && optInt(data, 'experienceYears', 0, 80)
+        && optStr(data, 'previousInstitution', 160)
+        && optStr(data, 'employmentStatus', 32)
+        && optStr(data, 'teacherType', 32)
+        && optInt(data, 'performanceScore', 0, 100)
+        && optList(data, 'documents', 30)
+        && optStr(data, 'photoUrl', 2048)
+        && optStr(data, 'coverImageUrl', 2048)
         && data.status in ['active', 'pending', 'under_review', 'suspended', 'rejected', 'deactivated', 'archived']
         && data.isActive is bool
         && data.createdAt is timestamp
@@ -582,7 +589,7 @@ service cloud.firestore {
           'schoolId', 'linkedChildIds', 'verificationStatus', 'suspensionReason', 'deactivationReason',
           'rejectionReason', 'approvedBy', 'approvedAt', 'suspendedAt', 'deactivatedAt', 'rejectedAt',
           'lastStatusReason', 'lastStatusAction', 'lastStatusUpdatedBy', 'lastStatusUpdatedAt',
-          'photoUrl', 'createdAt', 'updatedAt'
+          'photoUrl', 'coverImageUrl', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.parentId) && data.parentId.size() <= 64
         && isValidId(data.ownerUid)
@@ -591,24 +598,25 @@ service cloud.firestore {
         && data.uniqueIdCode is string && data.uniqueIdCode.size() >= 1 && data.uniqueIdCode.size() <= 64
         && data.gender in ['Male', 'Female', 'Other']
         && data.mobile is string && data.mobile.size() <= 24
-        && (!('email' in data) || (data.email is string && data.email.size() <= 254))
-        && (!('address' in data) || (data.address is string && data.address.size() <= 300))
-        && (!('schoolId' in data) || (data.schoolId is string && data.schoolId.size() <= 64))
+        && optStr(data, 'email', 254)
+        && optStr(data, 'address', 300)
+        && optStr(data, 'schoolId', 64)
         && data.linkedChildIds is list && data.linkedChildIds.size() <= 25
         && data.verificationStatus in ['pending', 'verified', 'active', 'approved', 'suspended', 'deactivated', 'inactive', 'rejected', 'reverification_required']
-        && (!('suspensionReason' in data) || (data.suspensionReason is string && data.suspensionReason.size() <= 300))
-        && (!('deactivationReason' in data) || (data.deactivationReason is string && data.deactivationReason.size() <= 300))
-        && (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 300))
-        && (!('approvedBy' in data) || (data.approvedBy is string && data.approvedBy.size() <= 120))
-        && (!('approvedAt' in data) || (data.approvedAt is string && data.approvedAt.size() <= 64))
-        && (!('suspendedAt' in data) || (data.suspendedAt is string && data.suspendedAt.size() <= 64))
-        && (!('deactivatedAt' in data) || (data.deactivatedAt is string && data.deactivatedAt.size() <= 64))
-        && (!('rejectedAt' in data) || (data.rejectedAt is string && data.rejectedAt.size() <= 64))
-        && (!('lastStatusReason' in data) || (data.lastStatusReason is string && data.lastStatusReason.size() <= 300))
-        && (!('lastStatusAction' in data) || (data.lastStatusAction is string && data.lastStatusAction.size() <= 48))
-        && (!('lastStatusUpdatedBy' in data) || (data.lastStatusUpdatedBy is string && data.lastStatusUpdatedBy.size() <= 120))
-        && (!('lastStatusUpdatedAt' in data) || (data.lastStatusUpdatedAt is string && data.lastStatusUpdatedAt.size() <= 64))
-        && (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 2048))
+        && optStr(data, 'suspensionReason', 300)
+        && optStr(data, 'deactivationReason', 300)
+        && optStr(data, 'rejectionReason', 300)
+        && optStr(data, 'approvedBy', 120)
+        && optStr(data, 'approvedAt', 64)
+        && optStr(data, 'suspendedAt', 64)
+        && optStr(data, 'deactivatedAt', 64)
+        && optStr(data, 'rejectedAt', 64)
+        && optStr(data, 'lastStatusReason', 300)
+        && optStr(data, 'lastStatusAction', 48)
+        && optStr(data, 'lastStatusUpdatedBy', 120)
+        && optStr(data, 'lastStatusUpdatedAt', 64)
+        && optStr(data, 'photoUrl', 2048)
+        && optStr(data, 'coverImageUrl', 2048)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -1031,8 +1039,8 @@ service cloud.firestore {
         && isValidId(data.targetEntityId) && data.targetEntityId.size() <= 64
         && data.status in ['pending', 'under_review', 'approved', 'rejected', 'suspended']
         && data.details is string && data.details.size() <= 600
-        && (!('reviewedByUid' in data) || (data.reviewedByUid is string && data.reviewedByUid.size() <= 128))
-        && (!('reviewNote' in data) || (data.reviewNote is string && data.reviewNote.size() <= 300))
+        && optStr(data, 'reviewedByUid', 128)
+        && optStr(data, 'reviewNote', 300)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -1047,7 +1055,7 @@ service cloud.firestore {
         && data.targetType in ['user', 'school', 'teacher', 'student', 'notice', 'exam', 'application', 'storage', 'system']
         && data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128
         && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 300
-        && (!('schoolId' in data) || (data.schoolId is string && data.schoolId.size() <= 64))
+        && optStr(data, 'schoolId', 64)
         && data.createdAt is timestamp
         && data.createdAt == request.time;
     }
@@ -1060,27 +1068,26 @@ service cloud.firestore {
           'isEmergency', 'validityLabel', 'noticeStatus', 'allowImageDownload', 'priority', 'status',
           'createdAt', 'updatedAt'
         ])
-        && isValidId(data.noticeId)
-        && data.noticeId.size() <= 64
+        && isValidId(data.noticeId) && data.noticeId.size() <= 64
         && isValidId(data.createdByUid)
-        && (!('schoolId' in data) || (data.schoolId is string && data.schoolId.size() <= 64))
+        && optStr(data, 'schoolId', 64)
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
         && data.body is string && data.body.size() >= 1 && data.body.size() <= 2000
-        && (!('titleBn' in data) || (data.titleBn is string && data.titleBn.size() <= 200))
-        && (!('titleEn' in data) || (data.titleEn is string && data.titleEn.size() <= 200))
-        && (!('bodyBn' in data) || (data.bodyBn is string && data.bodyBn.size() <= 2000))
-        && (!('bodyEn' in data) || (data.bodyEn is string && data.bodyEn.size() <= 2000))
-        && (!('category' in data) || (data.category is string && data.category.size() <= 32))
+        && optStr(data, 'titleBn', 200)
+        && optStr(data, 'titleEn', 200)
+        && optStr(data, 'bodyBn', 2000)
+        && optStr(data, 'bodyEn', 2000)
+        && optStr(data, 'category', 32)
         && data.audience in ['all', 'teachers', 'students', 'guardians', 'school']
-        && (!('audienceGroup' in data) || (data.audienceGroup is string && data.audienceGroup.size() <= 32))
-        && (!('targetClasses' in data) || (data.targetClasses is list && data.targetClasses.size() <= 20))
-        && (!('date' in data) || (data.date is string && data.date.size() <= 32))
-        && (!('author' in data) || (data.author is string && data.author.size() <= 120))
-        && (!('authorRole' in data) || (data.authorRole is string && data.authorRole.size() <= 32))
-        && (!('isEmergency' in data) || data.isEmergency is bool)
-        && (!('validityLabel' in data) || (data.validityLabel is string && data.validityLabel.size() <= 80))
-        && (!('noticeStatus' in data) || (data.noticeStatus is string && data.noticeStatus.size() <= 32))
-        && (!('allowImageDownload' in data) || data.allowImageDownload is bool)
+        && optStr(data, 'audienceGroup', 32)
+        && optList(data, 'targetClasses', 20)
+        && optStr(data, 'date', 32)
+        && optStr(data, 'author', 120)
+        && optStr(data, 'authorRole', 32)
+        && optBool(data, 'isEmergency')
+        && optStr(data, 'validityLabel', 80)
+        && optStr(data, 'noticeStatus', 32)
+        && optBool(data, 'allowImageDownload')
         && data.priority in ['normal', 'important', 'urgent']
         && data.status in ['published', 'archived']
         && data.createdAt is timestamp
@@ -1095,7 +1102,7 @@ service cloud.firestore {
         && data.role in ['central_admin', 'school_admin', 'teacher', 'guardian']
         && data.what is string && data.what.size() >= 1 && data.what.size() <= 240
         && data.targetName is string && data.targetName.size() >= 1 && data.targetName.size() <= 240
-        && (!('schoolId' in data) || (data.schoolId is string && data.schoolId.size() <= 64))
+        && optStr(data, 'schoolId', 64)
         && data.createdAt is timestamp
         && data.createdAt == request.time;
     }
@@ -1107,9 +1114,9 @@ service cloud.firestore {
         && data.updatedByUid == request.auth.uid
         && data.webAppUrl is string && data.webAppUrl.size() <= 500
         && data.androidApkUrl is string && data.androidApkUrl.size() <= 500
-        && (!('githubRepoUrl' in data) || (data.githubRepoUrl is string && data.githubRepoUrl.size() <= 500))
-        && (!('apiBaseUrl' in data) || (data.apiBaseUrl is string && data.apiBaseUrl.size() <= 500))
-        && (!('systemSettings' in data) || data.systemSettings is map)
+        && optStr(data, 'githubRepoUrl', 500)
+        && optStr(data, 'apiBaseUrl', 500)
+        && optMap(data, 'systemSettings')
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -1136,7 +1143,7 @@ service cloud.firestore {
         && data.teacherCount is int && data.teacherCount >= 0 && data.teacherCount <= 1000000
         && data.studentCount is int && data.studentCount >= 0 && data.studentCount <= 10000000
         && data.settingsVersion is int && data.settingsVersion >= 1 && data.settingsVersion <= 1000000
-        && (!('note' in data) || (data.note is string && data.note.size() <= 240))
+        && optStr(data, 'note', 240)
         && data.backupSettings is map
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -1153,15 +1160,66 @@ service cloud.firestore {
         ])
         && isValidId(data.assetId)
         && isValidId(data.ownerUid)
-        && data.category in ['profile_photos', 'school_covers', 'documents', 'notices']
+        && data.category in ['profile_photos', 'profile_covers', 'school_covers', 'school_logos', 'documents', 'notices']
         && isValidId(data.scopeId) && data.scopeId.size() <= 64
-        && (!('schoolId' in data) || (data.schoolId is string && data.schoolId.size() <= 64))
+        && optStr(data, 'schoolId', 64)
         && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 160
         && data.mimeType in ['image/jpeg', 'image/png', 'image/webp', 'application/pdf']
         && data.sizeBytes is int && data.sizeBytes >= 1 && data.sizeBytes <= 500000
         && data.dataUrl is string && data.dataUrl.size() >= 10 && data.dataUrl.size() <= 700000
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidResultPublicationRecord(data) {
+      return data.keys().hasAll(['publicationId', 'schoolId', 'examId', 'status', 'currentVersion', 'ownerUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'publicationId', 'schoolId', 'examId', 'examTitleBn', 'examTitleEn', 'className',
+          'academicYear', 'status', 'currentVersion', 'currentVerificationId', 'publicPortalEnabled',
+          'showMeritList', 'scheduledPublishAt', 'publishedAt', 'publishedBy', 'ownerUid',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.publicationId) && data.publicationId.size() <= 96
+        && isValidId(data.schoolId) && data.schoolId.size() <= 64
+        && isValidId(data.examId) && data.examId.size() <= 64
+        && isValidId(data.ownerUid)
+        && data.status in ['draft', 'approved', 'scheduled', 'published', 'unpublished', 'republished']
+        && data.currentVersion is int && data.currentVersion >= 0 && data.currentVersion <= 10000
+        && optStr(data, 'examTitleBn', 200)
+        && optStr(data, 'examTitleEn', 200)
+        && optStr(data, 'className', 64)
+        && optStr(data, 'academicYear', 32)
+        && optStr(data, 'currentVerificationId', 80)
+        && optBool(data, 'publicPortalEnabled')
+        && optBool(data, 'showMeritList')
+        && optStr(data, 'scheduledPublishAt', 64)
+        && optStr(data, 'publishedAt', 64)
+        && optStr(data, 'publishedBy', 120)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidResultVersionRecord(data) {
+      return data.keys().hasAll(['versionId', 'publicationId', 'schoolId', 'examId', 'versionNumber', 'verificationId', 'status', 'revisionReason', 'ownerUid', 'createdAt'])
+        && data.keys().hasOnly([
+          'versionId', 'publicationId', 'schoolId', 'examId', 'versionNumber', 'verificationId',
+          'status', 'revisionReason', 'publishedBy', 'publishedAt', 'changedCount', 'entries',
+          'ownerUid', 'createdAt'
+        ])
+        && isValidId(data.versionId) && data.versionId.size() <= 64
+        && isValidId(data.publicationId) && data.publicationId.size() <= 96
+        && isValidId(data.schoolId) && data.schoolId.size() <= 64
+        && isValidId(data.examId) && data.examId.size() <= 64
+        && isValidId(data.ownerUid)
+        && data.versionNumber is int && data.versionNumber >= 1 && data.versionNumber <= 10000
+        && data.verificationId is string && data.verificationId.size() >= 1 && data.verificationId.size() <= 80
+        && data.status in ['published', 'republished']
+        && data.revisionReason is string && data.revisionReason.size() >= 1 && data.revisionReason.size() <= 400
+        && optStr(data, 'publishedBy', 120)
+        && optStr(data, 'publishedAt', 64)
+        && optInt(data, 'changedCount', 0, 100000)
+        && optList(data, 'entries', 500)
+        && data.createdAt is timestamp;
     }
 
     function isValidInstitutionRecord(data) {
@@ -1547,7 +1605,7 @@ service cloud.firestore {
             && (incoming().email == existing().email || hasMatchingAuthEmail(incoming()))
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'displayName', 'email', 'phone', 'fatherName', 'motherName', 'dob', 'gender',
-              'presentAddress', 'permanentAddress', 'emergencyContact', 'photoUrl',
+              'presentAddress', 'permanentAddress', 'emergencyContact', 'photoUrl', 'coverImageUrl',
               'accountLifecycleStatus', 'deletionRequestedAt', 'deletionScheduledAt',
               'deletionCancelledAt', 'sessionEpoch', 'mobileVerified', 'twoFactorEnabled', 'updatedAt'
             ]))
@@ -1649,7 +1707,7 @@ service cloud.firestore {
               'adminUsername', 'classRange', 'approvedClasses', 'academicYear', 'registrationMethod',
               'registrationDate', 'verifiedDate', 'verificationStatus', 'approvalStatus',
               'resultPublishAllowed', 'studentCount', 'teacherCount', 'attendanceRate', 'documents',
-              'coverImageUrl', 'headTeacherPhotoUrl', 'status', 'updatedAt'
+              'coverImageUrl', 'logoUrl', 'headTeacherPhotoUrl', 'status', 'updatedAt'
             ])) ||
           ((existing().ownerUid == request.auth.uid || hasMatchingAuthEmail(existing()))
             && existing().status in ['pending', 'under_review', 'revision_requested']
@@ -1659,7 +1717,7 @@ service cloud.firestore {
               'cluster', 'division', 'district', 'upazila', 'union', 'village', 'fullAddress',
               'addressSource', 'headTeacher', 'headTeacherGender', 'adminUsername', 'classRange',
               'approvedClasses', 'academicYear', 'registrationMethod', 'registrationDate',
-              'documents', 'coverImageUrl', 'headTeacherPhotoUrl', 'updatedAt'
+              'documents', 'coverImageUrl', 'logoUrl', 'headTeacherPhotoUrl', 'updatedAt'
             ]))
         );
 
@@ -1703,7 +1761,7 @@ service cloud.firestore {
             && incoming().schoolId == existing().schoolId
             && incoming().status == existing().status
             && incoming().isActive == existing().isActive
-            && incoming().diff(existing()).affectedKeys().hasOnly(['nameBn', 'nameEn', 'gender', 'mobile', 'email', 'qualification', 'academicDegree', 'subjectMajor', 'training', 'experienceYears', 'previousInstitution', 'partBCompleted', 'photoUrl', 'updatedAt']))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['nameBn', 'nameEn', 'gender', 'mobile', 'email', 'qualification', 'academicDegree', 'subjectMajor', 'training', 'experienceYears', 'previousInstitution', 'partBCompleted', 'photoUrl', 'coverImageUrl', 'updatedAt']))
         );
 
       allow delete: if isValidId(teacherId) && (
@@ -1819,7 +1877,7 @@ service cloud.firestore {
           ((existing().ownerUid == request.auth.uid || hasMatchingAuthEmail(existing()))
             && incoming().verificationStatus == existing().verificationStatus
             && (!('schoolId' in existing()) || existing().schoolId == '' || incoming().schoolId == existing().schoolId)
-            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'mobile', 'email', 'address', 'gender', 'linkedChildIds', 'photoUrl', 'schoolId', 'updatedAt']))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'mobile', 'email', 'address', 'gender', 'linkedChildIds', 'photoUrl', 'coverImageUrl', 'schoolId', 'updatedAt']))
         );
 
       allow delete: if isValidId(parentId) && (
@@ -2893,6 +2951,71 @@ service cloud.firestore {
 
       allow update: if false;
       allow delete: if isValidId(messageId) && (isSuperCentralAdmin() || isEffectiveSchoolAdminOf(existing().schoolId));
+    }
+
+    match /result_publications/{publicationId} {
+      allow get: if isValidId(publicationId) && (
+        (resource != null && existing().status in ['published', 'republished'] && existing().publicPortalEnabled == true)
+        || (isVerifiedUser() && (
+          resource == null
+          || isAnyAdmin()
+          || isEffectiveSchoolAdminOf(existing().schoolId)
+          || (existing().status in ['published', 'republished'] && belongsToActiveSchool(existing().schoolId))
+        ))
+      );
+      allow list: if isVerifiedUser() && (
+        isAnyAdmin()
+        || isEffectiveSchoolAdminOf(existing().schoolId)
+        || (existing().status in ['published', 'republished'] && belongsToActiveSchool(existing().schoolId))
+      );
+
+      allow create: if isVerifiedUser()
+        && isValidId(publicationId)
+        && isValidResultPublicationRecord(incoming())
+        && incoming().publicationId == publicationId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isSuperCentralAdmin() || isEffectiveSchoolAdminOf(incoming().schoolId));
+
+      allow update: if isVerifiedUser()
+        && isValidId(publicationId)
+        && isValidResultPublicationRecord(incoming())
+        && incoming().publicationId == existing().publicationId
+        && incoming().schoolId == existing().schoolId
+        && incoming().examId == existing().examId
+        && incoming().ownerUid == existing().ownerUid
+        && hasImmutableCreatedAt()
+        && incoming().updatedAt == request.time
+        && (isSuperCentralAdmin() || isEffectiveSchoolAdminOf(existing().schoolId));
+
+      allow delete: if false;
+
+      match /versions/{versionId} {
+        allow get: if isValidId(publicationId) && isValidId(versionId) && (
+          (isVerifiedUser() && (isAnyAdmin() || isEffectiveSchoolAdminOf(get(/databases/$(database)/documents/result_publications/$(publicationId)).data.schoolId)))
+          || (get(/databases/$(database)/documents/result_publications/$(publicationId)).data.status in ['published', 'republished']
+            && get(/databases/$(database)/documents/result_publications/$(publicationId)).data.publicPortalEnabled == true)
+        );
+        allow list: if isVerifiedUser() && (
+          isAnyAdmin()
+          || isEffectiveSchoolAdminOf(get(/databases/$(database)/documents/result_publications/$(publicationId)).data.schoolId)
+        );
+
+        allow create: if isVerifiedUser()
+          && isValidId(publicationId)
+          && isValidId(versionId)
+          && isValidResultVersionRecord(incoming())
+          && incoming().versionId == versionId
+          && incoming().publicationId == publicationId
+          && incoming().ownerUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && (isSuperCentralAdmin() || isEffectiveSchoolAdminOf(incoming().schoolId));
+
+        // Immutable published snapshots: NEVER allow edits or deletions
+        allow update: if false;
+        allow delete: if false;
+      }
     }
   }
 }

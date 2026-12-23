@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  Camera,
   CheckCircle2,
   Eye,
   EyeOff,
@@ -58,6 +57,7 @@ import {
 } from '../utils/accountLifecycleEngine';
 import type { SystemSettingsState } from '../utils/settingsEngine';
 import { AccountLifecycleSettingsPanel } from './AccountLifecycleModals';
+import { ProfileCoverPhotoCard } from './ProfileCoverPhotoCard';
 
 export interface AccountSecurityHubProps {
   mode: 'account_profile' | 'security_privacy';
@@ -69,11 +69,13 @@ export interface AccountSecurityHubProps {
   actorEmail?: string;
   actorPhone?: string;
   actorAvatarUrl?: string;
+  actorCoverUrl?: string;
   activeSchool?: SchoolRecord;
   activeSchoolAdminCount?: number;
   activeSuperAdminCount?: number;
   onUpdateSettings: (next: SystemSettingsState) => void;
   onOpenPhotoEditor?: () => void;
+  onUpdateActorCoverUrl?: (nextCoverUrl: string) => void;
   onUpdateActorProfile?: (
     patch: { displayName: string; email: string; phone: string },
     options?: { skipCloudUserSync?: boolean }
@@ -92,11 +94,13 @@ export const AccountSecurityHub: React.FC<AccountSecurityHubProps> = ({
   actorEmail = '',
   actorPhone = '',
   actorAvatarUrl,
+  actorCoverUrl,
   activeSchool,
   activeSchoolAdminCount = 1,
   activeSuperAdminCount = 1,
   onUpdateSettings,
   onOpenPhotoEditor,
+  onUpdateActorCoverUrl,
   onUpdateActorProfile,
   onToast,
   onForceSignOutAfterLifecycleChange,
@@ -768,59 +772,21 @@ export const AccountSecurityHub: React.FC<AccountSecurityHubProps> = ({
       <div className="space-y-5" data-testid="account-profile-hub">
         <div id="psms-phone-recaptcha" className="hidden" />
 
-        {/* Profile Hero */}
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-4 flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-3.5">
-            <div className="relative">
-              {actorAvatarUrl ? (
-                <img
-                  src={actorAvatarUrl}
-                  alt={displayName}
-                  className="w-16 h-16 rounded-2xl object-cover border-2 border-emerald-500"
-                />
-              ) : (
-                <div className="w-16 h-16 rounded-2xl bg-emerald-600 text-white flex items-center justify-center font-bold text-xl">
-                  {(displayName || actorName).slice(0, 2)}
-                </div>
-              )}
-              {onOpenPhotoEditor && (
-                <button
-                  type="button"
-                  onClick={onOpenPhotoEditor}
-                  aria-label={b('প্রোফাইল ছবি পরিবর্তন', 'Change Profile Photo', lang)}
-                  className="absolute -bottom-1 -right-1 w-7 h-7 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white flex items-center justify-center border-2 border-white dark:border-slate-900 shadow cursor-pointer"
-                >
-                  <Camera className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
-            <div>
-              <h3 className="text-base font-bold text-slate-900 dark:text-white">{displayName || actorName}</h3>
-              <div className="text-xs font-mono text-slate-600 dark:text-slate-400 mt-0.5 tabular-nums">
-                {b('ইউজার / অ্যাকাউন্ট আইডি:', 'User / Account ID:', lang)} {actorId}
-              </div>
-              <div className="flex flex-wrap items-center gap-2 mt-1.5 text-[11px]">
-                <span className="px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 font-semibold">
-                  {b('অ্যাকাউন্ট স্ট্যাটাস: সক্রিয় (Active)', 'Account Status: Active', lang)}
-                </span>
-                <span className="px-2 py-0.5 rounded-md bg-slate-200/70 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-medium uppercase">
-                  {role.replace('_', ' ')}
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {onOpenPhotoEditor && (
-            <button
-              type="button"
-              onClick={onOpenPhotoEditor}
-              className="inline-flex items-center gap-2 h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
-            >
-              <Camera className="w-4 h-4" />
-              <span>{b('প্রোফাইল ছবি পরিবর্তন ও ক্রপ', 'Change Profile Photo', lang)}</span>
-            </button>
-          )}
-        </div>
+        {/* Owner-Only Personal Profile Cover Photo + Separate Profile Photo */}
+        <ProfileCoverPhotoCard
+          lang={lang}
+          role={role}
+          displayName={displayName || actorName}
+          actorId={actorId}
+          schoolId={activeSchool?.id}
+          profilePhotoUrl={actorAvatarUrl}
+          coverImageUrl={actorCoverUrl}
+          canEdit={true}
+          onChangeCoverPhoto={onUpdateActorCoverUrl}
+          onOpenPhotoEditor={onOpenPhotoEditor}
+          onToast={onToast}
+          testId="account-profile-cover-card"
+        />
 
         {/* System-Locked Identity Read-Only Card */}
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3 bg-slate-50/40 dark:bg-slate-900/40">

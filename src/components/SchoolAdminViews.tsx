@@ -169,6 +169,8 @@ import {
   SchoolCampusIllustration,
 } from './PortalIllustrations';
 import { SchoolCoverBanner } from './SchoolCoverBanner';
+import { SchoolLogoBadge } from './SchoolLogoBadge';
+import { SchoolLogoSetupPrompt } from './SchoolLogoSetupPrompt';
 import { ComprehensiveResultsView } from './ComprehensiveResultsView';
 import { useSyncEffect } from '../hooks/useSyncEffect';
 import { SchoolOperationsLeavePanel } from './SchoolOperationsLeavePanel';
@@ -402,6 +404,7 @@ interface SchoolAdminViewsProps {
   onOpenCoverGallery?: () => void;
   onOpenBannerCrop?: () => void;
   onOpenPhotoEditor?: () => void;
+  onUpdateSchoolLogo?: (schoolId: string, logoUrl: string) => void;
   onEditStudentPhoto?: (student: StudentRecord) => void;
   onEditTeacherPhoto?: (teacher: TeacherRecord) => void;
   rtdbSyncTick?: number;
@@ -489,6 +492,7 @@ interface SchoolAdminViewsProps {
   onRecordBenefitDistribution?: (
     record: BenefitDistributionRecord
   ) => Promise<{ ok: boolean; error?: string } | void> | { ok: boolean; error?: string } | void;
+  resultPublicationElement?: React.ReactNode;
 }
 
 export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
@@ -628,6 +632,7 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
   onOpenCoverGallery,
   onOpenBannerCrop,
   onOpenPhotoEditor,
+  onUpdateSchoolLogo,
   onEditStudentPhoto,
   onEditTeacherPhoto,
   rtdbSyncTick = 0,
@@ -677,6 +682,7 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
   onSaveBenefitProgram,
   onSaveBeneficiaryRecord,
   onRecordBenefitDistribution,
+  resultPublicationElement,
 }) => {
   const [classFilter, setClassFilter] = useState('all');
   const [payMethod, setPayMethod] = useState<FeeRecord['method']>('bKash');
@@ -1206,6 +1212,17 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
             })}
           </div>
         </section>
+
+        {/* Optional, Skippable First-Login School Logo Setup Prompt */}
+        {onUpdateSchoolLogo && (
+          <SchoolLogoSetupPrompt
+            lang={lang}
+            role="school_admin"
+            school={ownSchool}
+            onSaveLogoUrl={onUpdateSchoolLogo}
+            onOpenSettings={() => onSelectTab('settings')}
+          />
+        )}
 
         {/* Dynamic Editable School Campus Cover Banner */}
         <div data-testid="dashboard-cover-section" className="order-1 md:order-none">
@@ -2851,6 +2868,8 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
               />
             )}
 
+            {resultPublicationElement}
+
             <ComprehensiveResultsView
               lang={lang}
               role="school_admin"
@@ -3772,8 +3791,20 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
     return (
       <div className="space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3">
-          <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-            {b('দ্রুত অভিভাবক ও শিক্ষকদের বাল্ক SMS পাঠাতে মডাল খুলুন', 'Open quick batch SMS modal for parents & teachers', lang)}
+          <div className="flex items-center gap-2.5 min-w-0">
+            <SchoolLogoBadge
+              school={ownSchool}
+              expectedSchoolId={ownSchool.id}
+              sizeClass="w-9 h-9"
+              roundedClass="rounded-lg"
+              iconClass="w-4 h-4"
+            />
+            <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+              <div className="text-[11px] font-bold text-slate-900 dark:text-white">
+                {b(ownSchool.nameBn, ownSchool.nameEn, lang)}
+              </div>
+              {b('দ্রুত অভিভাবক ও শিক্ষকদের বাল্ক SMS পাঠাতে মডাল খুলুন', 'Open quick batch SMS modal for parents & teachers', lang)}
+            </div>
           </div>
           <div className="flex items-center gap-2">
             <button

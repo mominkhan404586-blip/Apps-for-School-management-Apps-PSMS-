@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { LayoutGrid, Printer, X } from 'lucide-react';
 import type { ExamRecord, Language, SchoolRecord, StudentRecord } from '../types';
 import { b } from '../i18n/translations';
+import { SchoolLogoBadge } from './SchoolLogoBadge';
 import { buildExamSeatPlanRooms } from '../utils/schoolOperationsPackEngine';
 
 export interface ExamSeatPlanPrintModalProps {
@@ -80,6 +81,16 @@ export const ExamSeatPlanPrintModal: React.FC<ExamSeatPlanPrintModalProps> = ({
           }`}
         >
           <div className="text-center border-b-2 border-slate-800 pb-2">
+            <div className="flex justify-center mb-1">
+              <SchoolLogoBadge
+                school={school}
+                expectedSchoolId={school.id}
+                sizeClass="w-10 h-10"
+                roundedClass="rounded-lg"
+                iconClass="w-5 h-5"
+                printFriendly
+              />
+            </div>
             <div className="text-sm font-extrabold">
               {lang === 'bn' ? school.nameBn : school.nameEn || school.nameBn}
             </div>

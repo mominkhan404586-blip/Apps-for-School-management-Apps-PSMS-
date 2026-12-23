@@ -155,7 +155,18 @@ export const TeacherProfileView: React.FC<TeacherProfileViewProps> = ({
   return (
     <div className="space-y-5">
       {/* Top Header & Quick Actions */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+        {teacher.coverImageUrl && (
+          <div className="relative h-28 sm:h-36 w-full bg-slate-900 overflow-hidden">
+            <img
+              src={teacher.coverImageUrl}
+              alt={b(`${teacher.nameBn} কভার ফটো`, `${teacher.nameEn} cover photo`, lang)}
+              className="w-full h-full object-cover object-center"
+            />
+            <div className="absolute inset-0 bg-gradient-to-t from-slate-950/55 via-transparent to-transparent pointer-events-none" />
+          </div>
+        )}
+        <div className="p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1.5">
             <button
@@ -447,6 +458,7 @@ export const TeacherProfileView: React.FC<TeacherProfileViewProps> = ({
             </div>
           </div>
         )}
+        </div>
       </div>
 
       {/* Sub-Tabs */}

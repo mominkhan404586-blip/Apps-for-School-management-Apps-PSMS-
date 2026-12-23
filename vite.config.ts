@@ -8,14 +8,45 @@ import {VitePWA} from 'vite-plugin-pwa';
 export default defineConfig(() => {
   const rawBase = (process.env.VITE_BASE_PATH || '/').trim();
   const basePath = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
+  const rootDir = import.meta.dirname ?? process.cwd();
+  const publicVersionPath = path.resolve(rootDir, 'public/version.json');
+  let baseVersionMeta: Record<string, unknown> = {
+    version: '2026.1.1',
+    titleBn: 'PSMS বাংলাদেশ — নতুন আপডেট',
+    titleEn: 'PSMS Bangladesh — New Update',
+    notesBn: ['পারফরম্যান্স ও নিরাপত্তা উন্নয়ন'],
+    notesEn: ['Performance and security improvements'],
+    mandatory: false,
+  };
+  try {
+    if (fs.existsSync(publicVersionPath)) {
+      baseVersionMeta = JSON.parse(fs.readFileSync(publicVersionPath, 'utf-8')) as Record<string, unknown>;
+    }
+  } catch {
+    // fallback to defaults above
+  }
+  const appVersion = String(baseVersionMeta.version || '2026.1.1');
+  const builtAtIso = new Date().toISOString();
+  const isBuildMode = process.argv.includes('build');
+  const buildId = isBuildMode
+    ? `${appVersion}-${builtAtIso.replace(/[-:.TZ]/g, '').slice(0, 12)}`
+    : String(baseVersionMeta.buildId || `${appVersion}-dev`);
+  const effectiveReleasedAtIso = isBuildMode
+    ? builtAtIso
+    : String(baseVersionMeta.releasedAtIso || builtAtIso);
 
   return {
     base: basePath,
+    define: {
+      __PSMS_APP_VERSION__: JSON.stringify(appVersion),
+      __PSMS_BUILD_ID__: JSON.stringify(buildId),
+      __PSMS_BUILT_AT_ISO__: JSON.stringify(effectiveReleasedAtIso),
+    },
     plugins: [
       react(),
       tailwindcss(),
       VitePWA({
-        registerType: 'autoUpdate',
+        registerType: 'prompt',
         includeAssets: [
           'official-app-icon.png',
           'favicon.ico',
@@ -63,16 +94,20 @@ export default defineConfig(() => {
         },
         workbox: {
           cleanupOutdatedCaches: true,
-          skipWaiting: true,
+          skipWaiting: false,
           clientsClaim: true,
           maximumFileSizeToCacheInBytes: 12 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,ico,png,svg,woff2}'],
-          globIgnores: ['**/index.html', '**/*.html', 'assets/aistudio/**'],
+          globIgnores: ['**/index.html', '**/*.html', '**/version.json', 'assets/aistudio/**'],
           navigateFallback: null,
           runtimeCaching: [
             {
               urlPattern: ({request}) =>
                 request.mode === 'navigate' || request.destination === 'document',
+              handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: ({url}) => /\/version\.json$/i.test(url.pathname),
               handler: 'NetworkOnly',
             },
             {
@@ -122,7 +157,7 @@ export default defineConfig(() => {
           enabled: false,
         },
       }),
-      // Copies src/assets into dist/ and strips chat upload screenshots so dist/ and APK stay lean.
+      // Copies src/assets into dist/, strips chat upload screenshots, and writes fresh dist/version.json.
       {
         name: 'copy-unbundled-src-assets',
         apply: 'build',
@@ -130,7 +165,6 @@ export default defineConfig(() => {
           if (error) {
             return;
           }
-          const rootDir = import.meta.dirname ?? process.cwd();
           const distDir = path.resolve(rootDir, 'dist');
           const srcAssets = path.resolve(rootDir, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
@@ -140,6 +174,19 @@ export default defineConfig(() => {
           const distAistudioAssets = path.resolve(distDir, 'assets/aistudio');
           if (fs.existsSync(distAistudioAssets)) {
             fs.rmSync(distAistudioAssets, {recursive: true, force: true});
+          }
+          if (fs.existsSync(distDir)) {
+            const emittedManifest = {
+              ...baseVersionMeta,
+              version: appVersion,
+              buildId,
+              releasedAtIso: effectiveReleasedAtIso,
+            };
+            fs.writeFileSync(
+              path.resolve(distDir, 'version.json'),
+              JSON.stringify(emittedManifest, null, 2),
+              'utf-8'
+            );
           }
         },
       },

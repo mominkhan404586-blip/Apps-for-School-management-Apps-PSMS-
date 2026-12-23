@@ -1,0 +1,19 @@
+{
+  "version": "2026.1.1",
+  "buildId": "2026.1.1-20261222-1600",
+  "releasedAtIso": "2026-12-22T16:00:00.000Z",
+  "titleBn": "PSMS বাংলাদেশ — ইন-অ্যাপ আপডেট ও নিরাপত্তা উন্নয়ন",
+  "titleEn": "PSMS Bangladesh — In-App Update & Security Improvements",
+  "notesBn": [
+    "অ্যাপ আনইনস্টল না করেই এক ক্লিকে ইন-অ্যাপ আপডেট সিস্টেম যুক্ত হয়েছে",
+    "সেটিংস-এর শীর্ষে ও টপ হেডার নোটিফিকেশন বারে সর্বশেষ আপডেট ও নতুন আপডেটের তারিখ দেখা যাবে",
+    "CSV ফর্মুলা ইনজেকশন সুরক্ষা, API রেট লিমিটিং ও অফলাইন লেজার সিঙ্ক নিরাপদ করা হয়েছে"
+  ],
+  "notesEn": [
+    "One-click in-app update without uninstalling the app",
+    "Last updated date and new update alerts shown in Settings and Top Header notifications",
+    "Hardened CSV formula protection, API rate limiting, and offline ledger sync"
+  ],
+  "apkUrl": "https://github.com/mominkhan404586-blip/Apps-for-School-management-Apps-PSMS-/releases/latest/download/psms-android.apk",
+  "mandatory": false
+}

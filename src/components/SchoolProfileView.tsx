@@ -35,6 +35,7 @@ import type {
   TeacherRecord,
 } from '../types';
 import { b } from '../i18n/translations';
+import { SchoolLogoBadge } from './SchoolLogoBadge';
 import {
   getSchoolTypeConfig,
   SCHOOL_TYPE_OPTIONS,
@@ -186,7 +187,13 @@ export const SchoolProfileView: React.FC<SchoolProfileViewProps> = ({
               <ArrowLeft className="w-3.5 h-3.5" />
               {b('সকল বিদ্যালয়ের তালিকায় ফিরুন', 'Back to All Schools', lang)}
             </button>
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <SchoolLogoBadge
+                school={school}
+                expectedSchoolId={school.id}
+                sizeClass="w-11 h-11"
+                iconClass="w-5 h-5"
+              />
               <h1 className="text-xl font-bold text-slate-900 dark:text-white">
                 {school.nameBn} ({school.code})
               </h1>

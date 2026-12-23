@@ -2398,7 +2398,7 @@ export function subscribeFirestoreGuardianMessages(
 export interface FirestoreMediaAssetSummary {
   assetId: string;
   ownerUid: string;
-  category: 'profile_photos' | 'school_covers' | 'documents' | 'notices';
+  category: 'profile_photos' | 'profile_covers' | 'school_covers' | 'school_logos' | 'documents' | 'notices';
   scopeId: string;
   fileName: string;
   mimeType: string;
@@ -2409,17 +2409,25 @@ export interface FirestoreMediaAssetSummary {
 export function subscribeFirestoreMediaAssets(
   onData: (assets: FirestoreMediaAssetSummary[]) => void,
   onError?: (err: string) => void,
-  scope?: FirestoreQueryScope
+  scope?: FirestoreQueryScope,
+  onRemovedAssets?: (removed: FirestoreMediaAssetSummary[]) => void
 ): () => void {
   const user = auth.currentUser;
   if (!user || !user.emailVerified) return () => {};
 
-  const ownerUnsub = subscribeCollectionGeneric<FirestoreMediaAssetSummary>(
-    'media_assets',
-    25,
-    onData,
-    onError,
-    scope
+  const ownerUnsub = onSnapshot(
+    query(collection(db, 'media_assets'), where('ownerUid', '==', user.uid), limit(40)),
+    (snap) => {
+      onData(snap.docs.map((d) => d.data() as FirestoreMediaAssetSummary));
+      if (onRemovedAssets) {
+        const removed = snap
+          .docChanges()
+          .filter((ch) => ch.type === 'removed')
+          .map((ch) => ch.doc.data() as FirestoreMediaAssetSummary);
+        if (removed.length > 0) onRemovedAssets(removed);
+      }
+    },
+    (err) => reportListenerError('media_assets(owner)', err, onError)
   );
 
   const cleanSchoolId = scope?.schoolId?.trim()
@@ -2439,6 +2447,13 @@ export function subscribeFirestoreMediaAssets(
     query(collection(db, 'media_assets'), where('schoolId', '==', cleanSchoolId), limit(40)),
     (snap) => {
       onData(snap.docs.map((d) => d.data() as FirestoreMediaAssetSummary));
+      if (onRemovedAssets) {
+        const removed = snap
+          .docChanges()
+          .filter((ch) => ch.type === 'removed')
+          .map((ch) => ch.doc.data() as FirestoreMediaAssetSummary);
+        if (removed.length > 0) onRemovedAssets(removed);
+      }
     },
     (err) => reportListenerError('media_assets(school)', err, onError)
   );
@@ -2957,4 +2972,236 @@ export async function revokeAllSecuritySessionsInFirestore(
     return null;
   }
 }
+
+export interface FirestoreResultPublicationSummary {
+  publicationId: string;
+  schoolId: string;
+  examId: string;
+  examTitleBn: string;
+  examTitleEn: string;
+  className: string;
+  academicYear: string;
+  status: 'draft' | 'approved' | 'scheduled' | 'published' | 'unpublished' | 'republished';
+  currentVersion: number;
+  currentVerificationId?: string;
+  publicPortalEnabled?: boolean;
+  showMeritList?: boolean;
+  scheduledPublishAt?: string;
+  publishedAt?: string;
+  publishedBy?: string;
+  ownerUid: string;
+}
+
+export interface FirestoreResultVersionInput {
+  versionNumber: number;
+  verificationId: string;
+  status: 'published' | 'republished';
+  revisionReason: string;
+  publishedBy: string;
+  publishedAt: string;
+  changedCount: number;
+  entries: Array<Record<string, unknown>>;
+}
+
+export async function syncResultPublicationToFirestore(
+  pub: {
+    id: string;
+    schoolId: string;
+    examId: string;
+    examTitleBn: string;
+    examTitleEn: string;
+    className: string;
+    academicYear: string;
+    status: FirestoreResultPublicationSummary['status'];
+    currentVersion: number;
+    currentVerificationId?: string;
+    scheduledPublishAt?: string;
+    publishedAt?: string;
+    publishedBy?: string;
+  },
+  options: { publicPortalEnabled: boolean; showMeritList: boolean }
+): Promise<{ ok: boolean; error?: string }> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    return { ok: false, error: 'Verified Firebase session required.' };
+  }
+  const pubId = sanitizeFirestoreId(pub.id);
+  const schoolId = sanitizeFirestoreId(pub.schoolId);
+  const examId = sanitizeFirestoreId(pub.examId);
+  if (!pubId || !schoolId || !examId) {
+    return { ok: false, error: 'Invalid publication/school/exam identifier.' };
+  }
+  const ref = doc(db, 'result_publications', pubId);
+  try {
+    const existing = await getDoc(ref).catch(() => null);
+    const basePayload = {
+      publicationId: pubId,
+      schoolId,
+      examId,
+      examTitleBn: String(pub.examTitleBn || '').slice(0, 200),
+      examTitleEn: String(pub.examTitleEn || '').slice(0, 200),
+      className: String(pub.className || '').slice(0, 64),
+      academicYear: String(pub.academicYear || '').slice(0, 32),
+      status: pub.status,
+      currentVersion: Math.max(0, Math.trunc(Number(pub.currentVersion) || 0)),
+      ...(pub.currentVerificationId
+        ? { currentVerificationId: String(pub.currentVerificationId).slice(0, 80) }
+        : {}),
+      publicPortalEnabled: Boolean(options.publicPortalEnabled),
+      showMeritList: Boolean(options.showMeritList),
+      ...(pub.scheduledPublishAt
+        ? { scheduledPublishAt: String(pub.scheduledPublishAt).slice(0, 64) }
+        : {}),
+      ...(pub.publishedAt ? { publishedAt: String(pub.publishedAt).slice(0, 64) } : {}),
+      ...(pub.publishedBy ? { publishedBy: String(pub.publishedBy).slice(0, 120) } : {}),
+      updatedAt: serverTimestamp(),
+    };
+    if (existing?.exists()) {
+      await updateDoc(ref, basePayload);
+    } else {
+      await setDoc(ref, {
+        ...basePayload,
+        ownerUid: user.uid,
+        createdAt: serverTimestamp(),
+      });
+    }
+    return { ok: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Failed to sync result publication to Firestore.';
+    return { ok: false, error: msg };
+  }
+}
+
+export async function syncResultVersionToFirestore(
+  publicationId: string,
+  schoolId: string,
+  examId: string,
+  version: FirestoreResultVersionInput
+): Promise<{ ok: boolean; error?: string }> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    return { ok: false, error: 'Verified Firebase session required.' };
+  }
+  const pubId = sanitizeFirestoreId(publicationId);
+  const schId = sanitizeFirestoreId(schoolId);
+  const exId = sanitizeFirestoreId(examId);
+  const versionId = sanitizeFirestoreId(`v${Math.max(1, Math.trunc(version.versionNumber))}`);
+  if (!pubId || !schId || !exId || !versionId) {
+    return { ok: false, error: 'Invalid result version identifiers.' };
+  }
+  const ref = doc(db, 'result_publications', pubId, 'versions', versionId);
+  try {
+    const snap = await getDoc(ref).catch(() => null);
+    if (snap?.exists()) {
+      // Immutable snapshot already exists — never overwrite!
+      return { ok: true };
+    }
+    await setDoc(ref, {
+      versionId,
+      publicationId: pubId,
+      schoolId: schId,
+      examId: exId,
+      versionNumber: Math.max(1, Math.trunc(version.versionNumber)),
+      verificationId: String(version.verificationId || '').slice(0, 80),
+      status: version.status,
+      revisionReason: String(version.revisionReason || 'Result Publication').slice(0, 400),
+      publishedBy: String(version.publishedBy || 'Admin').slice(0, 120),
+      publishedAt: String(version.publishedAt || new Date().toISOString()).slice(0, 64),
+      changedCount: Math.max(0, Math.trunc(Number(version.changedCount) || 0)),
+      entries: Array.isArray(version.entries) ? version.entries.slice(0, 500) : [],
+      ownerUid: user.uid,
+      createdAt: serverTimestamp(),
+    });
+    return { ok: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Failed to write immutable result version.';
+    return { ok: false, error: msg };
+  }
+}
+
+export function subscribeFirestoreResultPublications(
+  onUpdate: (rows: FirestoreResultPublicationSummary[]) => void,
+  onError?: (err: unknown, path: string) => void,
+  scope?: { role?: Role; schoolId?: string }
+): () => void {
+  const path = 'result_publications';
+  const constraints: QueryConstraint[] = [];
+  if (scope?.role !== 'central_admin' && scope?.schoolId) {
+    constraints.push(where('schoolId', '==', sanitizeFirestoreId(scope.schoolId)));
+  }
+  if (scope?.role === 'guardian' || scope?.role === 'teacher') {
+    constraints.push(where('status', 'in', ['published', 'republished']));
+  }
+  constraints.push(limit(100));
+  const q = query(collection(db, path), ...constraints);
+  return onSnapshot(
+    q,
+    (snap) => {
+      const rows: FirestoreResultPublicationSummary[] = snap.docs.map((d) => {
+        const raw = d.data() as Record<string, unknown>;
+        return {
+          publicationId: String(raw.publicationId || d.id),
+          schoolId: String(raw.schoolId || ''),
+          examId: String(raw.examId || ''),
+          examTitleBn: String(raw.examTitleBn || ''),
+          examTitleEn: String(raw.examTitleEn || ''),
+          className: String(raw.className || ''),
+          academicYear: String(raw.academicYear || ''),
+          status: (raw.status as FirestoreResultPublicationSummary['status']) || 'draft',
+          currentVersion: Number(raw.currentVersion || 0),
+          currentVerificationId: raw.currentVerificationId ? String(raw.currentVerificationId) : undefined,
+          publicPortalEnabled: Boolean(raw.publicPortalEnabled),
+          showMeritList: raw.showMeritList !== false,
+          scheduledPublishAt: raw.scheduledPublishAt ? String(raw.scheduledPublishAt) : undefined,
+          publishedAt: raw.publishedAt ? String(raw.publishedAt) : undefined,
+          publishedBy: raw.publishedBy ? String(raw.publishedBy) : undefined,
+          ownerUid: String(raw.ownerUid || ''),
+        };
+      });
+      onUpdate(rows);
+    },
+    (err) => onError?.(err, path)
+  );
+}
+
+export async function fetchPublicResultPublicationFromFirestore(
+  schoolId: string,
+  examId: string
+): Promise<FirestoreResultPublicationSummary | null> {
+  const safeSch = String(schoolId || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 32);
+  const safeEx = String(examId || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48);
+  const pubId = sanitizeFirestoreId(`respub_${safeSch}_${safeEx}`.slice(0, 96));
+  if (!pubId) return null;
+  try {
+    const snap = await getDoc(doc(db, 'result_publications', pubId));
+    if (!snap.exists()) return null;
+    const raw = snap.data() as Record<string, unknown>;
+    if (
+      (raw.status !== 'published' && raw.status !== 'republished') ||
+      raw.publicPortalEnabled !== true
+    ) {
+      return null;
+    }
+    return {
+      publicationId: String(raw.publicationId || snap.id),
+      schoolId: String(raw.schoolId || ''),
+      examId: String(raw.examId || ''),
+      examTitleBn: String(raw.examTitleBn || ''),
+      examTitleEn: String(raw.examTitleEn || ''),
+      className: String(raw.className || ''),
+      academicYear: String(raw.academicYear || ''),
+      status: raw.status as FirestoreResultPublicationSummary['status'],
+      currentVersion: Number(raw.currentVersion || 0),
+      currentVerificationId: raw.currentVerificationId ? String(raw.currentVerificationId) : undefined,
+      publicPortalEnabled: true,
+      showMeritList: raw.showMeritList !== false,
+      publishedAt: raw.publishedAt ? String(raw.publishedAt) : undefined,
+      publishedBy: raw.publishedBy ? String(raw.publishedBy) : undefined,
+      ownerUid: String(raw.ownerUid || ''),
+    };
+  } catch {
+    return null;
+  }
+}
+
 

@@ -1,5 +1,6 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
+import { useAppUpdate } from './hooks/useAppUpdate';
 import { GraduationCap } from 'lucide-react';
 import type {
   AcademicCalendarEvent,
@@ -262,6 +263,19 @@ import { NewTeacherRegistrationModal } from './components/TeacherGovernanceModal
 import { ParentRegistrationModal } from './components/ParentRegistrationModal';
 import { UserProfileManagerModal } from './components/UserProfileManagerModal';
 import { ContactAdminModal } from './components/ContactAdminModal';
+import { ResultPublicationControlCenter } from './components/ResultPublicationControlCenter';
+import { ParentResultPortalPanel } from './components/ParentResultPortalPanel';
+import { PublicResultVerificationPortal } from './components/PublicResultVerificationPortal';
+import {
+  buildResultAnnouncementPayloads,
+  buildResultPublicationId,
+  buildStudentDigitalMarksheet,
+  createDefaultResultPublicationSettings,
+  createPublishedResultVersion,
+  type ResultPublicationRecord,
+  type ResultPublicationSettings,
+  type SpecialMarkStatus,
+} from './utils/resultPublicationEngine';
 import { TeacherStudentAdmissionModal } from './components/TeacherStudentAdmissionModal';
 import { ImageCropModal } from './components/ImageCropModal';
 import { CoverGalleryModal } from './components/CoverGalleryModal';
@@ -335,6 +349,7 @@ import {
   subscribeFirestoreMediaAssets,
   subscribeFirestoreNotices,
   subscribeFirestoreParents,
+  subscribeFirestoreResultPublications,
   subscribeFirestoreResultSubmissions,
   subscribeFirestoreResults,
   subscribeFirestoreRoutines,
@@ -361,8 +376,10 @@ import {
   syncLessonToFirestore,
   syncNoticeToFirestore,
   syncParentToFirestore,
+  syncResultPublicationToFirestore,
   syncResultSubmissionToFirestore,
   syncResultToFirestore,
+  syncResultVersionToFirestore,
   syncRoutineToFirestore,
   syncSchoolConfigToFirestore,
   syncSchoolHierarchyToFirestore,
@@ -556,8 +573,56 @@ function persistSchoolCoverOverride(schoolId: string, coverUrl: string): void {
   if (typeof window === 'undefined') return;
   try {
     const current = readStoredCoverOverrides();
-    current[schoolId] = coverUrl;
+    if (coverUrl) current[schoolId] = coverUrl;
+    else delete current[schoolId];
     window.localStorage.setItem(SCHOOL_COVER_STORAGE_KEY, JSON.stringify(current));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+const SCHOOL_LOGO_STORAGE_KEY = 'psms_school_logo_overrides_v1';
+const PROFILE_COVER_STORAGE_KEY = 'psms_profile_cover_overrides_v1';
+
+function readStoredLogoOverrides(): Record<string, string> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(SCHOOL_LOGO_STORAGE_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function persistSchoolLogoOverride(schoolId: string, logoUrl: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const current = readStoredLogoOverrides();
+    if (logoUrl) current[schoolId] = logoUrl;
+    else delete current[schoolId];
+    window.localStorage.setItem(SCHOOL_LOGO_STORAGE_KEY, JSON.stringify(current));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function readStoredProfileCoverOverrides(): Record<string, string> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(PROFILE_COVER_STORAGE_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function persistProfileCoverOverride(actorId: string, coverUrl: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const current = readStoredProfileCoverOverrides();
+    if (coverUrl) current[actorId] = coverUrl;
+    else delete current[actorId];
+    window.localStorage.setItem(PROFILE_COVER_STORAGE_KEY, JSON.stringify(current));
   } catch {
     // ignore storage quota errors
   }
@@ -693,6 +758,7 @@ export default function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [quickSearchOpen, setQuickSearchOpen] = useState(false);
+  const appUpdate = useAppUpdate();
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -736,14 +802,72 @@ export default function App() {
     deletedTeacherIdsRef.current = new Set(deletedTeacherIds);
   }, [deletedTeacherIds]);
 
+  const [profileCovers, setProfileCovers] = useState<Record<string, string>>(() =>
+    readStoredProfileCoverOverrides()
+  );
+  const [resultPublications, setResultPublications] = useState<ResultPublicationRecord[]>(() => {
+    if (typeof window === 'undefined') return [];
+    try {
+      const raw = window.localStorage.getItem('psms_result_publications_v1');
+      return raw ? (JSON.parse(raw) as ResultPublicationRecord[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [resultSettingsBySchool, setResultSettingsBySchool] = useState<
+    Record<string, ResultPublicationSettings>
+  >(() => {
+    if (typeof window === 'undefined') return {};
+    try {
+      const raw = window.localStorage.getItem('psms_result_settings_v1');
+      return raw ? (JSON.parse(raw) as Record<string, ResultPublicationSettings>) : {};
+    } catch {
+      return {};
+    }
+  });
+  const [publicResultPortalOpen, setPublicResultPortalOpen] = useState(false);
+  const [verifyResultQueryId, setVerifyResultQueryId] = useState('');
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      window.localStorage.setItem('psms_result_publications_v1', JSON.stringify(resultPublications));
+    } catch {
+      // ignore quota
+    }
+  }, [resultPublications]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      window.localStorage.setItem('psms_result_settings_v1', JSON.stringify(resultSettingsBySchool));
+    } catch {
+      // ignore quota
+    }
+  }, [resultSettingsBySchool]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const verId = params.get('verifyResult');
+    if (verId && verId.trim()) {
+      setVerifyResultQueryId(verId.trim());
+      setPublicResultPortalOpen(true);
+    }
+  }, []);
   const [schools, setSchools] = useState<SchoolRecord[]>(() => {
     const overrides = readStoredCoverOverrides();
+    const logoOverrides = readStoredLogoOverrides();
     const baseSchools = initialPersistedDomain?.schools ?? [];
-    return baseSchools.map((s) =>
-      Object.prototype.hasOwnProperty.call(overrides, s.id)
-        ? { ...s, coverImageUrl: overrides[s.id] }
-        : s
-    );
+    return baseSchools.map((s) => ({
+      ...s,
+      ...(Object.prototype.hasOwnProperty.call(overrides, s.id)
+        ? { coverImageUrl: overrides[s.id] }
+        : {}),
+      ...(Object.prototype.hasOwnProperty.call(logoOverrides, s.id)
+        ? { logoUrl: logoOverrides[s.id] }
+        : {}),
+    }));
   });
   const [locationDb, setLocationDb] = useState<BdLocationDatabase>(INITIAL_BD_LOCATIONS);
   const [locationPostcodes, setLocationPostcodes] = useState<BdPostcodeRecord[]>([]);
@@ -3198,13 +3322,18 @@ export default function App() {
 
             if (Array.isArray(remote.schools) && remote.schools.length > 0) {
               const overrides = readStoredCoverOverrides();
+              const logoOverrides = readStoredLogoOverrides();
               setSchools((prev) => {
                 const merged = mergeDomainArraysById(prev, remote.schools as SchoolRecord[]);
-                return merged.map((s) =>
-                  Object.prototype.hasOwnProperty.call(overrides, s.id) && !s.coverImageUrl
-                    ? { ...s, coverImageUrl: overrides[s.id] }
-                    : s
-                );
+                return merged.map((s) => ({
+                  ...s,
+                  ...(Object.prototype.hasOwnProperty.call(overrides, s.id) && !s.coverImageUrl
+                    ? { coverImageUrl: overrides[s.id] }
+                    : {}),
+                  ...(Object.prototype.hasOwnProperty.call(logoOverrides, s.id) && !s.logoUrl
+                    ? { logoUrl: logoOverrides[s.id] }
+                    : {}),
+                }));
               });
             }
             if (Array.isArray(remote.teachers) && remote.teachers.length > 0) {
@@ -3777,6 +3906,29 @@ export default function App() {
                   setSchools((prev) =>
                     prev.map((s) => (s.id === scopeId ? { ...s, coverImageUrl: dataUrl } : s))
                   );
+                } else if (category === 'school_logos' && scopeId) {
+                  persistSchoolLogoOverride(scopeId, dataUrl);
+                  setSchools((prev) =>
+                    prev.map((s) => (s.id === scopeId ? { ...s, logoUrl: dataUrl } : s))
+                  );
+                } else if (category === 'profile_covers' && scopeId) {
+                  persistProfileCoverOverride(scopeId, dataUrl);
+                  setProfileCovers((prev) => ({ ...prev, [scopeId]: dataUrl }));
+                  if (authenticatedSession.role === 'central_admin' && ownerUid === authenticatedSession.uid) {
+                    setAdminAccounts((prev) =>
+                      prev.map((adm) =>
+                        adm.id === scopeId || ownerUid === authenticatedSession.uid
+                          ? { ...adm, coverImageUrl: dataUrl }
+                          : adm
+                      )
+                    );
+                  }
+                  setTeachers((prev) =>
+                    prev.map((t) => (t.id === scopeId ? { ...t, coverImageUrl: dataUrl } : t))
+                  );
+                  setRegisteredParents((prev) =>
+                    prev.map((p) => (p.id === scopeId ? { ...p, coverImageUrl: dataUrl } : p))
+                  );
                 } else if (category === 'profile_photos') {
                   if (scopeId) {
                     setSchools((prev) =>
@@ -4000,6 +4152,29 @@ export default function App() {
             setSchools((prev) =>
               prev.map((s) => (s.id === asset.scopeId ? { ...s, coverImageUrl: asset.dataUrl } : s))
             );
+          } else if (asset.category === 'school_logos') {
+            persistSchoolLogoOverride(asset.scopeId, asset.dataUrl);
+            setSchools((prev) =>
+              prev.map((s) => (s.id === asset.scopeId ? { ...s, logoUrl: asset.dataUrl } : s))
+            );
+          } else if (asset.category === 'profile_covers') {
+            persistProfileCoverOverride(asset.scopeId, asset.dataUrl);
+            setProfileCovers((prev) => ({ ...prev, [asset.scopeId]: asset.dataUrl }));
+            if (authenticatedSession?.role === 'central_admin' && asset.ownerUid === authenticatedSession.uid) {
+              setAdminAccounts((prev) =>
+                prev.map((adm) =>
+                  adm.id === asset.scopeId || asset.ownerUid === authenticatedSession.uid
+                    ? { ...adm, coverImageUrl: asset.dataUrl }
+                    : adm
+                )
+              );
+            }
+            setTeachers((prev) =>
+              prev.map((t) => (t.id === asset.scopeId ? { ...t, coverImageUrl: asset.dataUrl } : t))
+            );
+            setRegisteredParents((prev) =>
+              prev.map((p) => (p.id === asset.scopeId ? { ...p, coverImageUrl: asset.dataUrl } : p))
+            );
           } else if (asset.category === 'profile_photos') {
             setSchools((prev) =>
               prev.map((s) =>
@@ -4036,7 +4211,69 @@ export default function App() {
         });
       },
       handleFirestoreListenerError,
-      fsScope
+      fsScope,
+      (removedAssets) => {
+        if (!removedAssets || removedAssets.length === 0) return;
+        removedAssets.forEach((asset) => {
+          if (asset.category === 'school_covers') {
+            persistSchoolCoverOverride(asset.scopeId, '');
+            setSchools((prev) =>
+              prev.map((s) => (s.id === asset.scopeId ? { ...s, coverImageUrl: '' } : s))
+            );
+          } else if (asset.category === 'school_logos') {
+            persistSchoolLogoOverride(asset.scopeId, '');
+            setSchools((prev) =>
+              prev.map((s) => (s.id === asset.scopeId ? { ...s, logoUrl: undefined } : s))
+            );
+          } else if (asset.category === 'profile_covers') {
+            persistProfileCoverOverride(asset.scopeId, '');
+            setProfileCovers((prev) => {
+              const next = { ...prev };
+              delete next[asset.scopeId];
+              return next;
+            });
+            setAdminAccounts((prev) =>
+              prev.map((adm) =>
+                adm.id === asset.scopeId ? { ...adm, coverImageUrl: undefined } : adm
+              )
+            );
+            setTeachers((prev) =>
+              prev.map((t) => (t.id === asset.scopeId ? { ...t, coverImageUrl: undefined } : t))
+            );
+            setRegisteredParents((prev) =>
+              prev.map((p) => (p.id === asset.scopeId ? { ...p, coverImageUrl: undefined } : p))
+            );
+          } else if (asset.category === 'profile_photos') {
+            setSchools((prev) =>
+              prev.map((s) =>
+                s.id === asset.scopeId ? { ...s, headTeacherPhotoUrl: undefined } : s
+              )
+            );
+            setTeachers((prev) =>
+              prev.map((t) => (t.id === asset.scopeId ? { ...t, photoUrl: undefined } : t))
+            );
+            setStudents((prev) =>
+              prev.map((st) => (st.id === asset.scopeId ? { ...st, photoUrl: undefined } : st))
+            );
+            setRegisteredParents((prev) =>
+              prev.map((p) => (p.id === asset.scopeId ? { ...p, photoUrl: undefined } : p))
+            );
+            setAdminAccounts((prev) =>
+              prev.map((adm) =>
+                adm.id === asset.scopeId ? { ...adm, photoUrl: undefined } : adm
+              )
+            );
+            if (
+              asset.ownerUid === authenticatedSession?.uid ||
+              asset.scopeId === activeParentId ||
+              asset.scopeId === 'guardian-1'
+            ) {
+              setGuardianPhotoUrl(undefined);
+              setGuardianProfile((prev) => ({ ...prev, photoUrl: undefined }));
+            }
+          }
+        });
+      }
     );
 
     const unsubParents = subscribeFirestoreParents(
@@ -4271,6 +4508,46 @@ export default function App() {
       fsScope
     );
 
+    const unsubResultPublications = subscribeFirestoreResultPublications(
+      (rows) => {
+        if (!rows || rows.length === 0) return;
+        setResultPublications((prev) => {
+          const byId = new Map<string, ResultPublicationRecord>();
+          prev.forEach((p) => byId.set(p.id, p));
+          rows.forEach((r) => {
+            const existing = byId.get(r.publicationId);
+            byId.set(r.publicationId, {
+              id: r.publicationId,
+              schoolId: r.schoolId,
+              examId: r.examId,
+              examTitleBn: r.examTitleBn || existing?.examTitleBn || '',
+              examTitleEn: r.examTitleEn || existing?.examTitleEn || '',
+              className: r.className || existing?.className || '',
+              academicYear: r.academicYear || existing?.academicYear || String(new Date().getFullYear()),
+              status: r.status,
+              approvedAt: existing?.approvedAt,
+              approvedBy: existing?.approvedBy,
+              scheduledPublishAt: r.scheduledPublishAt ?? existing?.scheduledPublishAt,
+              publishedAt: r.publishedAt ?? existing?.publishedAt,
+              publishedBy: r.publishedBy ?? existing?.publishedBy,
+              unpublishedAt: existing?.unpublishedAt,
+              unpublishedBy: existing?.unpublishedBy,
+              currentVersion: r.currentVersion,
+              currentVerificationId: r.currentVerificationId ?? existing?.currentVerificationId,
+              versions: existing?.versions ?? [],
+              updatedAt: r.publishedAt ?? existing?.updatedAt ?? new Date().toISOString(),
+            });
+          });
+          return Array.from(byId.values());
+        });
+      },
+      (err, path) =>
+        handleFirestoreListenerError(
+          err instanceof Error ? `${path}: ${err.message}` : `${path}: ${String(err)}`
+        ),
+      fsScope
+    );
+
     const unsubFees = subscribeFirestoreFees(
       (rows) => {
         if (!rows || rows.length === 0) return;
@@ -4464,6 +4741,7 @@ export default function App() {
       unsubExams();
       unsubResults();
       unsubResultSubmissions();
+      unsubResultPublications();
       unsubFees();
       unsubLeaveRequests();
       unsubGuardianMessages();
@@ -10661,7 +10939,10 @@ export default function App() {
     written: number,
     mcq?: number,
     oral?: number,
-    continuous?: number
+    continuous?: number,
+    absent?: boolean,
+    markStatus?: SpecialMarkStatus,
+    remarks?: string
   ) => {
     const guard = isCentralAdminActionBlocked(role, 'enter_marks');
     if (guard.blocked) {
@@ -10705,6 +10986,20 @@ export default function App() {
 
     const computeNextExam = (ex: ExamRecord): ExamRecord => {
       const normalizeEntry = (entry: (typeof ex.entries)[number]) => {
+        const effectiveStatus: SpecialMarkStatus | undefined =
+          markStatus ?? (absent === true ? 'absent' : absent === false ? 'present' : entry.markStatus);
+        if (effectiveStatus === 'absent' || effectiveStatus === 'exempted' || effectiveStatus === 'not_applicable') {
+          return {
+            ...entry,
+            written: 0,
+            mcq: 0,
+            oral: 0,
+            continuous: 0,
+            absent: effectiveStatus === 'absent',
+            markStatus: effectiveStatus,
+            ...(remarks !== undefined ? { remarks: remarks.slice(0, 160) } : {}),
+          };
+        }
         const safeFull = Math.max(1, Number.isFinite(entry.fullMarks) ? entry.fullMarks : 100);
         const nextOral =
           oral !== undefined
@@ -10727,6 +11022,9 @@ export default function App() {
           mcq: nextMcq,
           oral: nextOral,
           continuous: nextContinuous,
+          absent: false,
+          markStatus: effectiveStatus ?? 'present',
+          ...(remarks !== undefined ? { remarks: remarks.slice(0, 160) } : {}),
         };
       };
 
@@ -14205,6 +14503,7 @@ export default function App() {
       }
     >
       <SettingsCenterView
+        appUpdate={appUpdate}
       superAdminCloudMonitorPanel={
         role === 'central_admin' ? (
           <SuperAdminCloudMonitorPanel
@@ -14301,6 +14600,25 @@ export default function App() {
               ? activeTeacherRecord?.photoUrl
               : activeParentRecord?.photoUrl ?? guardianPhotoUrl
       }
+      actorCoverUrl={
+        (() => {
+          const scopeKey =
+            role === 'central_admin'
+              ? activeCentralAdmin?.username ?? 'main-owner'
+              : role === 'school_admin'
+                ? schoolAdminOwnSchool?.code ?? 'SCH'
+                : role === 'teacher'
+                  ? activeTeacherRecord?.teacherCode ?? 'TCH'
+                  : activeParentRecord?.uniqueIdCode ?? 'PAR-001';
+          if (Object.prototype.hasOwnProperty.call(profileCovers, scopeKey)) {
+            return profileCovers[scopeKey] || undefined;
+          }
+          if (role === 'central_admin') return activeCentralAdmin?.coverImageUrl;
+          if (role === 'teacher') return activeTeacherRecord?.coverImageUrl;
+          if (role === 'guardian') return activeParentRecord?.coverImageUrl;
+          return undefined;
+        })()
+      }
       activeSchool={schoolAdminOwnSchool}
       schools={schools}
       teachers={role === 'central_admin' ? teachers : schoolAdminTeachers}
@@ -14310,6 +14628,48 @@ export default function App() {
       onChangeTheme={handleChangeThemePersistent}
       onChangeLang={handleChangeLangPersistent}
       onOpenPhotoEditor={() => openProfilePhotoEditorForRole(role)}
+      onUpdateActorCoverUrl={(nextCoverUrl) => {
+        const scopeKey =
+          role === 'central_admin'
+            ? activeCentralAdmin?.username ?? 'main-owner'
+            : role === 'school_admin'
+              ? schoolAdminOwnSchool?.code ?? 'SCH'
+              : role === 'teacher'
+                ? activeTeacherRecord?.teacherCode ?? 'TCH'
+                : activeParentRecord?.uniqueIdCode ?? 'PAR-001';
+        persistProfileCoverOverride(scopeKey, nextCoverUrl);
+        setProfileCovers((prev) => {
+          const next = { ...prev };
+          if (nextCoverUrl) next[scopeKey] = nextCoverUrl;
+          else delete next[scopeKey];
+          return next;
+        });
+        if (role === 'central_admin' && activeCentralAdmin) {
+          setAdminAccounts((prev) =>
+            prev.map((adm) =>
+              adm.id === activeCentralAdmin.id
+                ? { ...adm, coverImageUrl: nextCoverUrl || undefined }
+                : adm
+            )
+          );
+        } else if (role === 'teacher' && activeTeacherRecord) {
+          setTeachers((prev) =>
+            prev.map((t) =>
+              t.id === activeTeacherRecord.id
+                ? { ...t, coverImageUrl: nextCoverUrl || undefined }
+                : t
+            )
+          );
+        } else if (role === 'guardian' && activeParentRecord) {
+          setRegisteredParents((prev) =>
+            prev.map((p) =>
+              p.id === activeParentRecord.id
+                ? { ...p, coverImageUrl: nextCoverUrl || undefined }
+                : p
+            )
+          );
+        }
+      }}
       onOpenContactAdmin={() => setContactAdminModalOpen(true)}
       onNavigateTab={(tab) => {
         setActiveTab(tab);
@@ -14330,9 +14690,16 @@ export default function App() {
         if (typeof patch.coverImageUrl === 'string') {
           persistSchoolCoverOverride(schoolId, patch.coverImageUrl);
         }
+        if (typeof patch.logoUrl === 'string') {
+          persistSchoolLogoOverride(schoolId, patch.logoUrl);
+        }
         const existingSchool = schools.find((s) => s.id === schoolId);
         if (!existingSchool) return;
-        const updatedSchool: SchoolRecord = { ...existingSchool, ...patch };
+        const updatedSchool: SchoolRecord = {
+          ...existingSchool,
+          ...patch,
+          ...(patch.logoUrl === '' ? { logoUrl: undefined } : {}),
+        };
         setSchools((prev) => prev.map((s) => (s.id === schoolId ? updatedSchool : s)));
         syncSchoolAndNotifyFailure(
           updatedSchool,
@@ -14702,6 +15069,7 @@ export default function App() {
                 }}
                 platform={previewPlatform}
                 rtdbSyncStatus={rtdbSyncStatus}
+                appUpdate={appUpdate}
                 onOpenHelpOrReplayTutorial={() => {
                   if (!authenticatedSession) {
                     setActiveTab('settings');
@@ -14737,6 +15105,7 @@ export default function App() {
                   onOpenContactAdmin={() => setContactAdminModalOpen(true)}
                   onOpenPhotoEditor={() => openProfilePhotoEditorForRole(protectedRole)}
                   previewViewMode="auto"
+                  showUpdateBadge={appUpdate.updateAvailable}
                 />
 
                 <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-7 pb-24 lg:pb-8 max-w-[1600px] mx-auto w-full">
@@ -14799,6 +15168,11 @@ export default function App() {
                       onSelectTab={setActiveTab}
                       navKey={centralNavVersion}
                       lang={lang}
+                      superAdminCoverUrl={
+                        activeCentralAdmin?.coverImageUrl ||
+                        profileCovers[activeCentralAdmin?.id || 'central_admin'] ||
+                        profileCovers['central_admin']
+                      }
               searchQuery={searchQuery}
               schools={schools}
               teachers={teachers}
@@ -15079,6 +15453,21 @@ export default function App() {
                 if (schoolAdminOwnSchool) openBannerCropEditor(schoolAdminOwnSchool);
               }}
               onOpenPhotoEditor={() => openProfilePhotoEditorForRole('school_admin')}
+              onUpdateSchoolLogo={(schoolId, logoUrl) => {
+                persistSchoolLogoOverride(schoolId, logoUrl);
+                const existingSchool = schools.find((s) => s.id === schoolId);
+                if (!existingSchool) return;
+                const updatedSchool: SchoolRecord = {
+                  ...existingSchool,
+                  logoUrl: logoUrl || undefined,
+                };
+                setSchools((prev) => prev.map((s) => (s.id === schoolId ? updatedSchool : s)));
+                syncSchoolAndNotifyFailure(
+                  updatedSchool,
+                  undefined,
+                  () => setSchools((prev) => prev.map((s) => (s.id === schoolId ? existingSchool : s)))
+                );
+              }}
               onEditStudentPhoto={openStudentPhotoEditor}
               onEditTeacherPhoto={openTeacherPhotoEditor}
               students={schoolAdminStudents}
@@ -15126,6 +15515,308 @@ export default function App() {
               onUpdateExamMark={handleUpdateExamMark}
               onCollectFee={handleCollectFee}
               onAddFeeRecord={handleAddFeeRecord}
+              resultPublicationElement={
+                schoolAdminOwnSchool ? (
+                  <ResultPublicationControlCenter
+                    lang={lang}
+                    school={schoolAdminOwnSchool}
+                    exams={schoolAdminExams}
+                    students={schoolAdminStudents}
+                    publications={resultPublications.filter((p) => p.schoolId === schoolAdminOwnSchool.id)}
+                    settings={
+                      resultSettingsBySchool[schoolAdminOwnSchool.id] ??
+                      createDefaultResultPublicationSettings(schoolAdminOwnSchool.id)
+                    }
+                    resultAuditLogs={resultAuditLogs.filter((l) => l.schoolId === schoolAdminOwnSchool.id)}
+                    gradingRules={gradingRules}
+                    actorName={schoolAdminOwnSchool.headTeacher || 'School Admin'}
+                    onUpdateSettings={(next) =>
+                      setResultSettingsBySchool((prev) => ({ ...prev, [schoolAdminOwnSchool.id]: next }))
+                    }
+                    onApproveResult={(examId) => {
+                      const ex = schoolAdminExams.find((e) => e.id === examId);
+                      if (!ex) return;
+                      const nowIso = new Date().toISOString();
+                      const pubId = buildResultPublicationId(schoolAdminOwnSchool.id, examId);
+                      const effSettings =
+                        resultSettingsBySchool[schoolAdminOwnSchool.id] ??
+                        createDefaultResultPublicationSettings(schoolAdminOwnSchool.id);
+                      const existing = resultPublications.find((p) => p.id === pubId);
+                      const nextRec: ResultPublicationRecord = existing
+                        ? { ...existing, status: 'approved', approvedAt: nowIso, approvedBy: schoolAdminOwnSchool.headTeacher || 'School Admin', updatedAt: nowIso }
+                        : {
+                            id: pubId,
+                            schoolId: schoolAdminOwnSchool.id,
+                            examId: ex.id,
+                            examTitleBn: ex.titleBn,
+                            examTitleEn: ex.titleEn,
+                            className: ex.className,
+                            academicYear: ex.academicYear ?? String(new Date().getFullYear()),
+                            status: 'approved',
+                            approvedAt: nowIso,
+                            approvedBy: schoolAdminOwnSchool.headTeacher || 'School Admin',
+                            currentVersion: 0,
+                            versions: [],
+                            updatedAt: nowIso,
+                          };
+                      setResultPublications((prev) => [...prev.filter((p) => p.id !== pubId), nextRec]);
+                      void syncResultPublicationToFirestore(nextRec, {
+                        publicPortalEnabled: effSettings.publicPortalEnabled,
+                        showMeritList: effSettings.showMeritList,
+                      }).then((res) => {
+                        if (!res.ok) {
+                          showToast(b(`ক্লাউড সিঙ্ক ব্যর্থ: ${res.error ?? ''}`, `Cloud sync failed: ${res.error ?? ''}`, lang));
+                        }
+                      });
+                    }}
+                    onSchedulePublish={(examId, scheduledIso) => {
+                      const ex = schoolAdminExams.find((e) => e.id === examId);
+                      if (!ex) return;
+                      const nowIso = new Date().toISOString();
+                      const pubId = buildResultPublicationId(schoolAdminOwnSchool.id, examId);
+                      const effSettings =
+                        resultSettingsBySchool[schoolAdminOwnSchool.id] ??
+                        createDefaultResultPublicationSettings(schoolAdminOwnSchool.id);
+                      const existing = resultPublications.find((p) => p.id === pubId);
+                      const nextRec: ResultPublicationRecord = existing
+                        ? { ...existing, status: 'scheduled', scheduledPublishAt: scheduledIso, updatedAt: nowIso }
+                        : {
+                            id: pubId,
+                            schoolId: schoolAdminOwnSchool.id,
+                            examId: ex.id,
+                            examTitleBn: ex.titleBn,
+                            examTitleEn: ex.titleEn,
+                            className: ex.className,
+                            academicYear: ex.academicYear ?? String(new Date().getFullYear()),
+                            status: 'scheduled',
+                            scheduledPublishAt: scheduledIso,
+                            currentVersion: 0,
+                            versions: [],
+                            updatedAt: nowIso,
+                          };
+                      setResultPublications((prev) => [...prev.filter((p) => p.id !== pubId), nextRec]);
+                      void syncResultPublicationToFirestore(nextRec, {
+                        publicPortalEnabled: effSettings.publicPortalEnabled,
+                        showMeritList: effSettings.showMeritList,
+                      }).then((res) => {
+                        if (!res.ok) {
+                          showToast(b(`শিডিউল ক্লাউড সিঙ্ক ব্যর্থ: ${res.error ?? ''}`, `Schedule cloud sync failed: ${res.error ?? ''}`, lang));
+                        }
+                      });
+                    }}
+                    onPublishResult={(examId, revisionReason) => {
+                      const ex = schoolAdminExams.find((e) => e.id === examId);
+                      if (!ex) return;
+                      const pubId = buildResultPublicationId(schoolAdminOwnSchool.id, examId);
+                      const existing = resultPublications.find((p) => p.id === pubId);
+                      const effSettings =
+                        resultSettingsBySchool[schoolAdminOwnSchool.id] ??
+                        createDefaultResultPublicationSettings(schoolAdminOwnSchool.id);
+                      const built = createPublishedResultVersion({
+                        existing,
+                        school: schoolAdminOwnSchool,
+                        exam: ex,
+                        settings: effSettings,
+                        actorName: schoolAdminOwnSchool.headTeacher || 'School Admin',
+                        actorRole: 'school_admin',
+                        revisionReason,
+                      });
+                      if (!built.ok || !built.record || !built.version) {
+                        showToast(b(built.errorBn || 'প্রকাশ ব্যর্থ হয়েছে', built.errorEn || 'Publication failed', lang));
+                        return;
+                      }
+                      const nextRec = built.record;
+                      const nextVer = built.version;
+                      setResultPublications((prev) => [...prev.filter((p) => p.id !== pubId), nextRec]);
+                      handleToggleExamStatus(examId, 'published', revisionReason || 'Published via Result Control Center');
+                      if (effSettings.publishAnnouncement) {
+                        const announce = buildResultAnnouncementPayloads({
+                          school: schoolAdminOwnSchool,
+                          exam: ex,
+                          publication: nextRec,
+                          settings: effSettings,
+                          actorName: schoolAdminOwnSchool.headTeacher || 'School Admin',
+                          baseUrl: typeof window !== 'undefined' ? window.location.origin : '',
+                        });
+                        setNotices((prev) => [announce.notice, ...prev]);
+                        setNotifications((prev) => [...announce.notifications, ...prev]);
+                        void syncNoticeToFirestore(announce.notice);
+                      }
+                      setResultAuditLogs((prev) => [
+                        {
+                          id: `raud-pub-${Date.now()}`,
+                          schoolId: schoolAdminOwnSchool.id,
+                          examId: ex.id,
+                          className: ex.className,
+                          subjectEn: 'ALL',
+                          actorName: schoolAdminOwnSchool.headTeacher || 'School Admin',
+                          actorRole: 'school_admin',
+                          action: 'published',
+                          timestamp: new Date().toISOString().replace('T', ' ').slice(0, 16),
+                          note: `Published v${nextRec.currentVersion} (${nextRec.currentVerificationId}): ${revisionReason || 'Initial publication'}`,
+                        },
+                        ...prev,
+                      ]);
+                      // Persist publication metadata + immutable version snapshot to Firestore
+                      void syncResultPublicationToFirestore(nextRec, {
+                        publicPortalEnabled: effSettings.publicPortalEnabled,
+                        showMeritList: effSettings.showMeritList,
+                      }).then(async (pubRes) => {
+                        if (!pubRes.ok) {
+                          showToast(b(`Firestore প্রকাশ সিঙ্ক ব্যর্থ: ${pubRes.error ?? ''}`, `Firestore publish sync failed: ${pubRes.error ?? ''}`, lang));
+                          return;
+                        }
+                        const verRes = await syncResultVersionToFirestore(
+                          pubId,
+                          schoolAdminOwnSchool.id,
+                          ex.id,
+                          {
+                            versionNumber: nextVer.versionNumber,
+                            verificationId: nextVer.verificationId,
+                            status: nextVer.status === 'republished' ? 'republished' : 'published',
+                            revisionReason: nextVer.revisionReason,
+                            publishedBy: nextVer.publishedBy,
+                            publishedAt: nextVer.publishedAt,
+                            changedCount: nextVer.changedCount,
+                            entries: nextVer.entries as unknown as Array<Record<string, unknown>>,
+                          }
+                        );
+                        if (!verRes.ok) {
+                          showToast(b(`ভার্সন আর্কাইভ সিঙ্ক ব্যর্থ: ${verRes.error ?? ''}`, `Version archive sync failed: ${verRes.error ?? ''}`, lang));
+                        }
+                      });
+                      // Push strictly PII-stripped snapshot to rate-limited public result API
+                      if (effSettings.publicPortalEnabled) {
+                        const examStudentIds = Array.from(new Set(ex.entries.map((e) => e.studentId)));
+                        const publicRecords = examStudentIds
+                          .map((sid) => {
+                            const stu = schoolAdminStudents.find((s) => s.id === sid);
+                            if (!stu) return null;
+                            const ms = buildStudentDigitalMarksheet({
+                              school: schoolAdminOwnSchool,
+                              exam: ex,
+                              student: stu,
+                              allStudents: schoolAdminStudents,
+                              publication: nextRec,
+                              settings: effSettings,
+                              gradingRules,
+                              originUrl: typeof window !== 'undefined' ? window.location.origin : '',
+                            });
+                            if (!ms) return null;
+                            return {
+                              verificationId: ms.verificationId,
+                              studentNameBn: ms.studentNameBn,
+                              studentNameEn: ms.studentNameEn,
+                              className: ms.className,
+                              section: ms.section,
+                              roll: ms.roll,
+                              subjects: ms.subjects.map((sub) => ({
+                                subjectEn: sub.subjectEn,
+                                subjectBn: sub.subjectBn,
+                                obtained: sub.obtained,
+                                fullMarks: sub.fullMarks,
+                                passMarks: sub.passMarks,
+                                letterGrade: sub.letterGrade,
+                                gpa: sub.gpa,
+                                passed: sub.passed,
+                                absent: sub.absent,
+                                markStatus: sub.markStatus,
+                                written: sub.written,
+                                mcq: sub.mcq,
+                                oral: sub.oral,
+                                continuous: sub.continuous,
+                              })),
+                              totalObtained: ms.totalObtained,
+                              totalFull: ms.totalFull,
+                              percentage: ms.percentage,
+                              gpa: ms.gpa,
+                              letterGrade: ms.letterGrade,
+                              passed: ms.passed,
+                              anyAbsent: ms.anyAbsent,
+                              position: ms.position,
+                            };
+                          })
+                          .filter((item): item is NonNullable<typeof item> => Boolean(item));
+                        void authorizedApiFetch('/api/public-results/sync', {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({
+                            publicationId: pubId,
+                            schoolId: schoolAdminOwnSchool.id,
+                            schoolCode: schoolAdminOwnSchool.code,
+                            schoolNameBn: schoolAdminOwnSchool.nameBn,
+                            schoolNameEn: schoolAdminOwnSchool.nameEn,
+                            schoolLogoUrl: schoolAdminOwnSchool.logoUrl,
+                            schoolAddress: schoolAdminOwnSchool.fullAddress,
+                            schoolEiin: schoolAdminOwnSchool.eiin,
+                            examId: ex.id,
+                            examTitleBn: ex.titleBn,
+                            examTitleEn: ex.titleEn,
+                            academicYear: nextRec.academicYear,
+                            className: ex.className,
+                            versionNumber: nextRec.currentVersion,
+                            publishedAt: nextRec.publishedAt,
+                            showMeritList: effSettings.showMeritList,
+                            headTeacherLabelBn: effSettings.headTeacherLabelBn,
+                            headTeacherLabelEn: effSettings.headTeacherLabelEn,
+                            classTeacherLabelBn: effSettings.classTeacherLabelBn,
+                            classTeacherLabelEn: effSettings.classTeacherLabelEn,
+                            publicPortalEnabled: true,
+                            status: nextRec.status === 'republished' ? 'republished' : 'published',
+                            records: publicRecords,
+                          }),
+                        })
+                          .then((resp) => {
+                            if (!resp.ok) {
+                              showToast(b('পাবলিক রেজাল্ট সার্ভার সিঙ্ক সম্পন্ন হয়নি।', 'Public result server sync did not succeed.', lang));
+                            }
+                          })
+                          .catch(() => {
+                            showToast(b('পাবলিক রেজাল্ট সার্ভারে সংযোগ করা যায়নি।', 'Could not reach public result server.', lang));
+                          });
+                      } else {
+                        void authorizedApiFetch(`/api/public-results/${encodeURIComponent(pubId)}`, {
+                          method: 'DELETE',
+                        }).catch(() => {});
+                      }
+                    }}
+                    onUnpublishResult={(examId, reason) => {
+                      const pubId = buildResultPublicationId(schoolAdminOwnSchool.id, examId);
+                      const nowIso = new Date().toISOString();
+                      const effSettings =
+                        resultSettingsBySchool[schoolAdminOwnSchool.id] ??
+                        createDefaultResultPublicationSettings(schoolAdminOwnSchool.id);
+                      const target = resultPublications.find((p) => p.id === pubId);
+                      if (target) {
+                        const updated: ResultPublicationRecord = {
+                          ...target,
+                          status: 'unpublished',
+                          unpublishedAt: nowIso,
+                          unpublishedBy: schoolAdminOwnSchool.headTeacher || 'School Admin',
+                          updatedAt: nowIso,
+                        };
+                        setResultPublications((prev) => prev.map((p) => (p.id === pubId ? updated : p)));
+                        void syncResultPublicationToFirestore(updated, {
+                          publicPortalEnabled: false,
+                          showMeritList: effSettings.showMeritList,
+                        }).then((res) => {
+                          if (!res.ok) {
+                            showToast(b(`প্রত্যাহার ক্লাউড সিঙ্ক ব্যর্থ: ${res.error ?? ''}`, `Unpublish cloud sync failed: ${res.error ?? ''}`, lang));
+                          }
+                        });
+                      }
+                      void authorizedApiFetch(`/api/public-results/${encodeURIComponent(pubId)}`, {
+                        method: 'DELETE',
+                      }).catch(() => {});
+                      handleToggleExamStatus(examId, 'held', reason || 'Unpublished from Result Control Center');
+                    }}
+                    onOpenPublicPortal={() => {
+                      setVerifyResultQueryId('');
+                      setPublicResultPortalOpen(true);
+                    }}
+                  />
+                ) : undefined
+              }
               onAddNotice={(n) => {
                 const prevNotices = notices;
                 setNotices((prev) => [n, ...prev]);
@@ -15640,6 +16331,20 @@ export default function App() {
               exams={guardianExams}
               fees={fees}
               notices={notices}
+              parentResultPortalElement={
+                <ParentResultPortalPanel
+                  lang={lang}
+                  linkedChildren={guardianChildren}
+                  activeChildId={activeGuardianChild?.id ?? ''}
+                  onSelectChild={(id) => setSelectedChildId(id)}
+                  allStudents={students}
+                  schools={schools}
+                  exams={exams}
+                  publications={resultPublications}
+                  settingsBySchool={resultSettingsBySchool}
+                  gradingRules={gradingRules}
+                />
+              }
               leaveRequests={leaveRequests}
               onSubmitLeaveRequest={(req) => {
                 const scopeSchoolId = activeGuardianChild?.schoolId ?? 'global';
@@ -15754,6 +16459,7 @@ export default function App() {
           setCentralNavVersion((v) => v + 1);
         }}
         unreadAlertsCount={notifications.filter((n) => !n.read && n.roleTarget === protectedRole).length}
+        showUpdateBadge={appUpdate.updateAvailable}
       />
         </>
       ) : !welcomeSplashDone ? (
@@ -15780,6 +16486,10 @@ export default function App() {
           requests={requests}
           onToggleLang={handleToggleLangPersistent}
           onToggleTheme={handleToggleThemePersistent}
+          onOpenPublicResultPortal={() => {
+            setVerifyResultQueryId('');
+            setPublicResultPortalOpen(true);
+          }}
           onUnifiedLoginSubmit={handleUnifiedLoginSubmit}
           onChangePasswordSubmit={handleChangePasswordSubmit}
           onForgotPasswordSubmit={handleForgotPasswordSubmit}
@@ -16810,6 +17520,18 @@ export default function App() {
           }}
         />
       )}
+      <PublicResultVerificationPortal
+        open={publicResultPortalOpen}
+        onClose={() => setPublicResultPortalOpen(false)}
+        lang={lang}
+        initialVerificationId={verifyResultQueryId}
+        schools={schools}
+        exams={exams}
+        students={students}
+        publications={resultPublications}
+        settingsBySchool={resultSettingsBySchool}
+        gradingRules={gradingRules}
+      />
     </div>
   );
 }

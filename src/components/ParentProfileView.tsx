@@ -540,7 +540,18 @@ export const ParentProfileView: React.FC<ParentProfileViewProps> = ({
   return (
     <div className="space-y-5" data-testid="parent-profile-view">
       {/* Top Header & Lifecycle Action Bar */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+        {parent.coverImageUrl && (
+          <div className="relative h-28 sm:h-36 w-full bg-slate-900 overflow-hidden">
+            <img
+              src={parent.coverImageUrl}
+              alt={b(`${parent.name} কভার ফটো`, `${parent.name} cover photo`, lang)}
+              className="w-full h-full object-cover object-center"
+            />
+            <div className="absolute inset-0 bg-gradient-to-t from-slate-950/55 via-transparent to-transparent pointer-events-none" />
+          </div>
+        )}
+        <div className="p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-2">
             <button
@@ -835,6 +846,7 @@ export const ParentProfileView: React.FC<ParentProfileViewProps> = ({
               {b(t.labelBn, t.labelEn, lang)}
             </button>
           ))}
+        </div>
         </div>
       </div>
 

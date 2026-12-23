@@ -33,6 +33,7 @@
         "permanentAddress": { "type": "string", "maxLength": 240 },
         "emergencyContact": { "type": "string", "maxLength": 64 },
         "photoUrl": { "type": "string", "maxLength": 2048 },
+        "coverImageUrl": { "type": "string", "maxLength": 2048 },
         "role": {
           "type": "string",
           "enum": ["central_admin", "school_admin", "teacher", "guardian", "pending"]
@@ -174,6 +175,7 @@
         "attendanceRate": { "type": "integer" },
         "documents": { "type": "array" },
         "coverImageUrl": { "type": "string", "maxLength": 2048 },
+        "logoUrl": { "type": "string", "maxLength": 2048 },
         "headTeacherPhotoUrl": { "type": "string", "maxLength": 2048 },
         "status": {
           "type": "string",
@@ -225,6 +227,7 @@
         "performanceScore": { "type": "integer" },
         "documents": { "type": "array" },
         "photoUrl": { "type": "string", "maxLength": 2048 },
+        "coverImageUrl": { "type": "string", "maxLength": 2048 },
         "status": { "type": "string", "enum": ["active", "pending", "under_review", "suspended", "rejected", "deactivated", "archived"] },
         "isActive": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -314,6 +317,7 @@
         "lastStatusUpdatedBy": { "type": "string", "maxLength": 120 },
         "lastStatusUpdatedAt": { "type": "string", "maxLength": 64 },
         "photoUrl": { "type": "string", "maxLength": 2048 },
+        "coverImageUrl": { "type": "string", "maxLength": 2048 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -847,7 +851,7 @@
       "properties": {
         "assetId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "category": { "type": "string", "enum": ["profile_photos", "school_covers", "documents", "notices"] },
+        "category": { "type": "string", "enum": ["profile_photos", "profile_covers", "school_covers", "school_logos", "documents", "notices"] },
         "scopeId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "schoolId": { "type": "string", "maxLength": 64 },
         "fileName": { "type": "string", "minLength": 1, "maxLength": 160 },
@@ -1277,6 +1281,51 @@
         "ownerUid": { "type": "string", "maxLength": 128 }
       },
       "required": ["messageId", "schoolId", "studentId", "sender", "senderName", "text", "time", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "ResultPublication": {
+      "title": "ResultPublication",
+      "description": "School-scoped exam result publication lifecycle state and settings snapshot.",
+      "type": "object",
+      "properties": {
+        "publicationId": { "type": "string", "maxLength": 96 },
+        "schoolId": { "type": "string", "maxLength": 64 },
+        "examId": { "type": "string", "maxLength": 64 },
+        "examTitleBn": { "type": "string", "maxLength": 200 },
+        "examTitleEn": { "type": "string", "maxLength": 200 },
+        "className": { "type": "string", "maxLength": 64 },
+        "academicYear": { "type": "string", "maxLength": 32 },
+        "status": { "type": "string", "enum": ["draft", "approved", "scheduled", "published", "unpublished", "republished"] },
+        "currentVersion": { "type": "integer", "minimum": 0, "maximum": 10000 },
+        "currentVerificationId": { "type": "string", "maxLength": 80 },
+        "publicPortalEnabled": { "type": "boolean" },
+        "showMeritList": { "type": "boolean" },
+        "scheduledPublishAt": { "type": "string", "maxLength": 64 },
+        "publishedAt": { "type": "string", "maxLength": 64 },
+        "publishedBy": { "type": "string", "maxLength": 120 },
+        "ownerUid": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["publicationId", "schoolId", "examId", "status", "currentVersion", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "ResultVersion": {
+      "title": "ResultVersion",
+      "description": "Immutable published result snapshot (v1, v2, v3...) with verification ID and revision reason.",
+      "type": "object",
+      "properties": {
+        "versionId": { "type": "string", "maxLength": 64 },
+        "publicationId": { "type": "string", "maxLength": 96 },
+        "schoolId": { "type": "string", "maxLength": 64 },
+        "examId": { "type": "string", "maxLength": 64 },
+        "versionNumber": { "type": "integer", "minimum": 1, "maximum": 10000 },
+        "verificationId": { "type": "string", "maxLength": 80 },
+        "status": { "type": "string", "enum": ["published", "republished"] },
+        "revisionReason": { "type": "string", "maxLength": 400 },
+        "publishedBy": { "type": "string", "maxLength": 120 },
+        "publishedAt": { "type": "string", "maxLength": 64 },
+        "changedCount": { "type": "integer", "minimum": 0, "maximum": 100000 },
+        "entries": { "type": "array", "maxItems": 500 },
+        "ownerUid": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["versionId", "publicationId", "schoolId", "examId", "versionNumber", "verificationId", "status", "revisionReason", "ownerUid", "createdAt"]
     }
   },
   "firestore": {
@@ -1487,6 +1536,14 @@
     "/guardian_messages/{messageId}": {
       "schema": { "$ref": "#/entities/GuardianMessage" },
       "description": "Immutable two-way guardian-teacher messages scoped strictly by school and student."
+    },
+    "/result_publications/{publicationId}": {
+      "schema": { "$ref": "#/entities/ResultPublication" },
+      "description": "School-scoped exam result publication lifecycle records (strict visibility gate)."
+    },
+    "/result_publications/{publicationId}/versions/{versionId}": {
+      "schema": { "$ref": "#/entities/ResultVersion" },
+      "description": "Immutable versioned snapshots (v1, v2, v3...) of published exam results."
     }
   }
 }

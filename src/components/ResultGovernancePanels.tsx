@@ -1,13 +1,17 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Award,
   Bell,
   CheckCircle2,
+  CloudOff,
   FileDown,
   Globe,
   History,
   Lock,
   Printer,
+  RefreshCw,
+  Save,
   Send,
   ShieldCheck,
   Unlock,
@@ -36,6 +40,16 @@ import {
 } from '../utils/academicEngine';
 import { b } from '../i18n/translations';
 import { pickPrimaryTermOrPublishedExam } from '../utils/examGovernanceEngine';
+import {
+  buildMarksDraftKey,
+  loadLocalMarksDraft,
+  removeLocalMarksDraft,
+  resolveEffectiveMarkStatus,
+  resolveExamSubjectMarkingScheme,
+  saveLocalMarksDraft,
+  validateMarkRowAgainstExamSettings,
+  type SpecialMarkStatus,
+} from '../utils/resultPublicationEngine';
 import { ProgressMeter } from './Charts';
 
 /* ============================================================================
@@ -52,7 +66,18 @@ interface TeacherMarksSubmissionPanelProps {
   students: StudentRecord[];
   gradingRules: GradingRuleItem[];
   subjectSubmissions: SubjectResultSubmission[];
-  onUpdateAssignedMark: (examId: string, studentId: string, subjectEn: string, written: number, mcq?: number) => void;
+  onUpdateAssignedMark: (
+    examId: string,
+    studentId: string,
+    subjectEn: string,
+    written: number,
+    mcq?: number,
+    oral?: number,
+    continuous?: number,
+    absent?: boolean,
+    markStatus?: SpecialMarkStatus,
+    remarks?: string
+  ) => void;
   onSubmitSubjectMarks: (examId: string, className: string, subjectBn: string, subjectEn: string) => void;
   onRequestResultCorrection: (examId: string, className: string, subjectEn: string, note: string) => void;
 }
@@ -119,6 +144,26 @@ export const TeacherMarksSubmissionPanel: React.FC<TeacherMarksSubmissionPanelPr
   const [confirmSubmitOpen, setConfirmSubmitOpen] = useState(false);
   const [correctionOpen, setCorrectionOpen] = useState(false);
   const [correctionNote, setCorrectionNote] = useState('');
+  const [absentMap, setAbsentMap] = useState<Record<string, boolean>>({});
+  const [statusMap, setStatusMap] = useState<Record<string, SpecialMarkStatus>>({});
+  const [remarksMap, setRemarksMap] = useState<Record<string, string>>({});
+  const [rollSearch, setRollSearch] = useState('');
+  const [draftSavedAt, setDraftSavedAt] = useState<string>('');
+  const [isOnline, setIsOnline] = useState<boolean>(typeof navigator !== 'undefined' ? navigator.onLine : true);
+  const [rawInputErrors, setRawInputErrors] = useState<Record<string, string>>({});
+  const [syncNotice, setSyncNotice] = useState<string>('');
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
 
   const activeSelection =
     allExamSubjects.find((s) => `${s.className}-${s.subjectEn}` === selectedSubjectKey) ??
@@ -170,6 +215,134 @@ export const TeacherMarksSubmissionPanel: React.FC<TeacherMarksSubmissionPanelPr
         : { isValid: false, errors: [], missingCount: 0, totalStudents: 0 },
     [teacher, teacherAssignments, exam, activeSelection, classStudents]
   );
+
+  const lockedScheme = useMemo(
+    () =>
+      exam && activeSelection
+        ? resolveExamSubjectMarkingScheme(exam, activeSelection.subjectEn, activeSelection.subjectBn)
+        : null,
+    [exam, activeSelection]
+  );
+
+  const draftKey =
+    exam && activeSelection
+      ? buildMarksDraftKey(teacher.schoolId, exam.id, activeSelection.className, activeSelection.subjectEn)
+      : '';
+
+  const isSubmittedLocked =
+    submissionRecord?.status === 'submitted' || submissionRecord?.status === 'verified';
+  const isExamLocked =
+    exam?.status === 'finalized' || exam?.status === 'published' || isSubmittedLocked;
+
+  // Load any saved local draft when switching exam/subject
+  useEffect(() => {
+    if (!draftKey) return;
+    const saved = loadLocalMarksDraft(draftKey);
+    if (saved) {
+      const nextAbs: Record<string, boolean> = {};
+      const nextSt: Record<string, SpecialMarkStatus> = {};
+      const nextRem: Record<string, string> = {};
+      Object.entries(saved.rows).forEach(([sid, row]) => {
+        if (row.absent) nextAbs[sid] = true;
+        if (row.markStatus) nextSt[sid] = row.markStatus;
+        if (row.remarks) nextRem[sid] = row.remarks;
+      });
+      setAbsentMap(nextAbs);
+      setStatusMap(nextSt);
+      setRemarksMap(nextRem);
+      setDraftSavedAt(saved.updatedAt.slice(11, 16));
+    } else {
+      setAbsentMap({});
+      setStatusMap({});
+      setRemarksMap({});
+      setDraftSavedAt('');
+    }
+    setRawInputErrors({});
+  }, [draftKey]);
+
+  const persistCurrentDraft = (
+    overrideAbsent?: Record<string, boolean>,
+    manual = false,
+    overrideStatus?: Record<string, SpecialMarkStatus>,
+    overrideRemarks?: Record<string, string>
+  ) => {
+    if (!exam || !activeSelection || !draftKey || !isAssigned || isExamLocked) return;
+    const absSource = overrideAbsent ?? absentMap;
+    const stSource = overrideStatus ?? statusMap;
+    const remSource = overrideRemarks ?? remarksMap;
+    const rows: Record<string, { studentId: string; written: number; mcq: number; oral: number; continuous: number; absent: boolean; markStatus: SpecialMarkStatus; remarks?: string; updatedAt: string }> = {};
+    const nowIso = new Date().toISOString();
+    classStudents.forEach((stu) => {
+      const entry = exam.entries.find(
+        (e) =>
+          e.studentId === stu.id &&
+          (e.subjectEn.toLowerCase() === activeSelection.subjectEn.toLowerCase() ||
+            e.subjectBn === activeSelection.subjectBn)
+      );
+      const effStatus: SpecialMarkStatus =
+        stSource[stu.id] ?? (absSource[stu.id] ? 'absent' : resolveEffectiveMarkStatus(entry));
+      const nonScored = effStatus === 'absent' || effStatus === 'exempted' || effStatus === 'not_applicable';
+      rows[stu.id] = {
+        studentId: stu.id,
+        written: nonScored ? 0 : Number(entry?.written ?? 0),
+        mcq: nonScored ? 0 : Number(entry?.mcq ?? 0),
+        oral: nonScored ? 0 : Number(entry?.oral ?? 0),
+        continuous: nonScored ? 0 : Number(entry?.continuous ?? 0),
+        absent: effStatus === 'absent',
+        markStatus: effStatus,
+        ...(remSource[stu.id] ? { remarks: remSource[stu.id] } : {}),
+        updatedAt: nowIso,
+      };
+    });
+    saveLocalMarksDraft({
+      key: draftKey,
+      schoolId: teacher.schoolId,
+      examId: exam.id,
+      className: activeSelection.className,
+      subjectBn: activeSelection.subjectBn,
+      subjectEn: activeSelection.subjectEn,
+      teacherId: teacher.id,
+      rows,
+      updatedAt: nowIso,
+      syncStatus: isOnline ? 'local_draft' : 'pending_sync',
+    });
+    setDraftSavedAt(nowIso.slice(11, 16));
+    if (manual) {
+      setSyncNotice(
+        isOnline
+          ? b('খসড়া নিরাপদে সংরক্ষিত হয়েছে।', 'Draft saved locally.', lang)
+          : b('অফলাইন খসড়া সংরক্ষিত — অনলাইনে ফিরলে সিঙ্ক করুন।', 'Offline draft saved — sync when online.', lang)
+      );
+      setTimeout(() => setSyncNotice(''), 2500);
+    }
+  };
+
+  const handleSyncOfflineDraft = () => {
+    if (!draftKey || !exam || !activeSelection || !isOnline) return;
+    const saved = loadLocalMarksDraft(draftKey);
+    if (!saved) return;
+    Object.values(saved.rows).forEach((row) => {
+      const effSt: SpecialMarkStatus = row.markStatus ?? (row.absent ? 'absent' : 'present');
+      const nonScored = effSt === 'absent' || effSt === 'exempted' || effSt === 'not_applicable';
+      onUpdateAssignedMark(
+        exam.id,
+        row.studentId,
+        activeSelection.subjectEn,
+        nonScored ? 0 : row.written,
+        nonScored ? 0 : row.mcq,
+        undefined,
+        undefined,
+        effSt === 'absent',
+        effSt,
+        row.remarks
+      );
+    });
+    saveLocalMarksDraft({ ...saved, syncStatus: 'synced', updatedAt: new Date().toISOString() });
+    setSyncNotice(b('অফলাইন খসড়া সফলভাবে সিঙ্ক হয়েছে।', 'Offline draft synced successfully.', lang));
+    setTimeout(() => setSyncNotice(''), 2500);
+  };
+
+  const hasOverMaxWarnings = Object.keys(rawInputErrors).length > 0;
 
   if (!exam) {
     return (
@@ -285,32 +458,111 @@ export const TeacherMarksSubmissionPanel: React.FC<TeacherMarksSubmissionPanelPr
               : ''}
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {submissionRecord?.status === 'submitted' && isAssigned && (
+            {!isOnline && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 font-bold text-[11px]">
+                <CloudOff className="w-3 h-3" />
+                {b('অফলাইন খসড়া', 'Offline Mode', lang)}
+              </span>
+            )}
+            {draftSavedAt && (
+              <span className="text-[11px] text-emerald-700 dark:text-emerald-400 font-semibold">
+                {b(`অটো-সেভ: ${draftSavedAt}`, `Auto-saved: ${draftSavedAt}`, lang)}
+              </span>
+            )}
+            {isAssigned && !isExamLocked && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => persistCurrentDraft(undefined, true)}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-semibold cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  {b('খসড়া সংরক্ষণ', 'Save Draft', lang)}
+                </button>
+                {isOnline && draftSavedAt && (
+                  <button
+                    type="button"
+                    onClick={handleSyncOfflineDraft}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-emerald-300 text-emerald-800 dark:text-emerald-300 font-semibold cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    {b('সিঙ্ক', 'Sync', lang)}
+                  </button>
+                )}
+              </>
+            )}
+            {isSubmittedLocked && isAssigned && (
               <button
                 type="button"
                 onClick={() => setCorrectionOpen(true)}
                 className="px-3 py-1.5 rounded-lg border border-amber-300 text-amber-800 dark:text-amber-300 font-semibold cursor-pointer"
               >
-                ✏️ {b('সংশোধন অনুরোধ (Correction)', 'Edit Result Correction', lang)}
+                {b('সংশোধন অনুরোধ (Admin Unlock)', 'Request Correction', lang)}
               </button>
             )}
             <button
               type="button"
-              disabled={!isAssigned || !validation.isValid || exam.status === 'finalized' || exam.status === 'published'}
+              disabled={!isAssigned || !validation.isValid || isExamLocked || hasOverMaxWarnings}
               onClick={() => setConfirmSubmitOpen(true)}
               className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg font-semibold whitespace-nowrap ${
-                isAssigned && validation.isValid && exam.status !== 'finalized' && exam.status !== 'published'
+                isAssigned && validation.isValid && !isExamLocked && !hasOverMaxWarnings
                   ? 'bg-blue-700 hover:bg-blue-800 text-white cursor-pointer'
                   : 'bg-slate-100 dark:bg-slate-800 text-slate-400 cursor-not-allowed'
               }`}
             >
               <Send className="w-3.5 h-3.5" />
-              {exam.status === 'finalized' || exam.status === 'published'
-                ? b('চূড়ান্ত / প্রকাশিত (লক)', 'Finalized / Locked', lang)
-                : b('📤 নম্বর জমা দিন', 'Submit Marks', lang)}
+              {isExamLocked
+                ? b('জমা/প্রকাশিত (লক)', 'Submitted / Locked', lang)
+                : b('প্রিভিউ ও জমা দিন', 'Preview & Submit', lang)}
             </button>
           </div>
         </div>
+
+        {/* Locked Exam Settings Info Strip + Roll Search */}
+        {lockedScheme && (
+          <div className="px-5 py-2 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-300">
+            <span className="inline-flex items-center gap-1.5 font-semibold">
+              <Lock className="w-3 h-3 text-slate-500" />
+              {b(
+                `পরীক্ষা সেটিংস থেকে লককৃত: পূর্ণমান ${lockedScheme.fullMarks} • পাস নম্বর ${lockedScheme.passMarks} (Enter/Arrow দিয়ে পরের সারিতে যান)`,
+                `Locked from Exam Settings: Full Marks ${lockedScheme.fullMarks} • Pass Marks ${lockedScheme.passMarks} (Use Enter/Arrow keys)`,
+                lang
+              )}
+            </span>
+            <div className="flex items-center gap-2">
+              <input
+                type="search"
+                value={rollSearch}
+                onChange={(e) => setRollSearch(e.target.value)}
+                placeholder={b('রোল / নাম খুঁজুন...', 'Filter roll / name...', lang)}
+                className="h-7 px-2.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-[11px]"
+              />
+              {syncNotice && <span className="font-bold text-emerald-700 dark:text-emerald-400">{syncNotice}</span>}
+            </div>
+          </div>
+        )}
+
+        {hasOverMaxWarnings && (
+          <div className="px-5 py-2.5 bg-red-50 dark:bg-red-950/40 border-b border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 font-bold flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            {b(
+              'সতর্কতা: এক বা একাধিক শিক্ষার্থীর নম্বর পূর্ণমান অতিক্রম করেছে বা ঋণাত্মক। ঠিক না করা পর্যন্ত Submit বন্ধ থাকবে।',
+              'Warning: One or more rows exceed full marks or are negative. Fix them before submitting.',
+              lang
+            )}
+          </div>
+        )}
+
+        {isSubmittedLocked && isAssigned && (
+          <div className="px-5 py-2.5 bg-emerald-50 dark:bg-emerald-950/30 border-b border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 font-semibold flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            {b(
+              'এই বিষয়ের নম্বর জমা দেওয়া হয়েছে এবং লক রয়েছে। পরিবর্তন করতে অ্যাডমিনের আনলক প্রয়োজন।',
+              'Marks have been submitted and locked. Admin unlock is required for further edits.',
+              lang
+            )}
+          </div>
+        )}
 
         {!isAssigned && (
           <div className="px-5 py-3 bg-red-50 dark:bg-red-950/30 border-b border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 font-semibold flex items-center gap-2">
@@ -329,103 +581,316 @@ export const TeacherMarksSubmissionPanel: React.FC<TeacherMarksSubmissionPanelPr
               <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 text-slate-500">
                 <th className="py-3 px-4 font-semibold w-16">Roll</th>
                 <th className="py-3 px-3 font-semibold">{b('শিক্ষার্থীর নাম', 'Student Name', lang)}</th>
+                <th className="py-3 px-3 font-semibold text-center w-32">{b('অবস্থা (Status)', 'Status', lang)}</th>
                 <th className="py-3 px-3 font-semibold text-right">{b('লিখিত (Written)', 'Written', lang)}</th>
                 <th className="py-3 px-3 font-semibold text-right">MCQ / Oral / CA</th>
+                <th className="py-3 px-3 font-semibold">{b('মন্তব্য', 'Remarks', lang)}</th>
                 <th className="py-3 px-4 font-semibold text-right">{b('মোট ও গ্রেড', 'Total & Grade', lang)}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
               {classStudents.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="py-6 px-4 text-center text-slate-500">
+                  <td colSpan={7} className="py-6 px-4 text-center text-slate-500">
                     {b('এই শ্রেণিতে কোনো সক্রিয় শিক্ষার্থী নেই।', 'No enrolled students in this class.', lang)}
                   </td>
                 </tr>
               ) : (
-                classStudents.map((stu) => {
-                  const entry = exam.entries.find(
-                    (e) =>
-                      e.studentId === stu.id &&
-                      activeSelection &&
-                      (e.subjectEn.toLowerCase() === activeSelection.subjectEn.toLowerCase() ||
-                        e.subjectBn === activeSelection.subjectBn)
-                  );
-                  const entryFullMarks = entry?.fullMarks ?? exam.fullMarks ?? 100;
-                  const written = entry?.written ?? 0;
-                  const mcq = entry?.mcq ?? 0;
-                  const oralCa = (entry?.oral ?? 0) + (entry?.continuous ?? 0);
-                  const maxWritten = Math.max(0, entryFullMarks - mcq - oralCa);
-                  const total = entry ? computeEntryTotalMarks(entry) : 0;
-                  const grade = calculateCustomGradeAndGPA(
-                    total,
-                    entryFullMarks,
-                    entry?.passMarks ?? Math.round(entryFullMarks * 0.33),
-                    gradingRules
-                  );
-                  const isMarksLocked = !isAssigned || exam.status === 'finalized' || exam.status === 'published';
+                classStudents
+                  .filter((stu) => {
+                    const q = rollSearch.trim().toLowerCase();
+                    if (!q) return true;
+                    return (
+                      String(stu.roll).includes(q) ||
+                      stu.nameBn.toLowerCase().includes(q) ||
+                      (stu.nameEn ?? '').toLowerCase().includes(q)
+                    );
+                  })
+                  .map((stu, rowIdx, filteredArr) => {
+                    const entry = exam.entries.find(
+                      (e) =>
+                        e.studentId === stu.id &&
+                        activeSelection &&
+                        (e.subjectEn.toLowerCase() === activeSelection.subjectEn.toLowerCase() ||
+                          e.subjectBn === activeSelection.subjectBn)
+                    );
+                    const entryFullMarks = lockedScheme?.fullMarks ?? entry?.fullMarks ?? exam.fullMarks ?? 100;
+                    const entryPassMarks = lockedScheme?.passMarks ?? entry?.passMarks ?? Math.round(entryFullMarks * 0.33);
+                    const rowStatus: SpecialMarkStatus =
+                      statusMap[stu.id] ??
+                      (absentMap[stu.id] ? 'absent' : entry ? resolveEffectiveMarkStatus(entry) : 'present');
+                    const isAbsent = rowStatus === 'absent';
+                    const isNonScored = isAbsent || rowStatus === 'exempted' || rowStatus === 'not_applicable';
+                    const written = isNonScored ? 0 : entry?.written ?? 0;
+                    const mcq = isNonScored ? 0 : entry?.mcq ?? 0;
+                    const oralCa = isNonScored ? 0 : (entry?.oral ?? 0) + (entry?.continuous ?? 0);
+                    const maxWritten = Math.max(0, entryFullMarks - mcq - oralCa);
+                    const total = isNonScored ? 0 : entry ? computeEntryTotalMarks(entry) : 0;
+                    const grade =
+                      rowStatus === 'exempted'
+                        ? { letterGrade: 'EX', gpa: 0, passed: true }
+                        : rowStatus === 'not_applicable'
+                          ? { letterGrade: 'N/A', gpa: 0, passed: true }
+                          : isAbsent
+                            ? { letterGrade: 'Abs', gpa: 0, passed: false }
+                            : calculateCustomGradeAndGPA(total, entryFullMarks, entryPassMarks, gradingRules);
+                    const isMarksLocked = !isAssigned || isExamLocked;
+                    const rowError = rawInputErrors[stu.id];
+                    const rowRemark = remarksMap[stu.id] ?? entry?.remarks ?? '';
 
-                  return (
-                    <tr key={stu.id}>
-                      <td className="py-3 px-4 font-mono font-bold tabular-nums">
-                        {String(stu.roll).padStart(2, '0')}
-                      </td>
-                      <td className="py-3 px-3 font-semibold text-slate-900 dark:text-white">
-                        {stu.nameBn}
-                      </td>
-                      <td className="py-3 px-3 text-right">
-                        <input
-                          type="number"
-                          min={0}
-                          max={maxWritten}
-                          disabled={isMarksLocked}
-                          aria-label={`${stu.nameBn} written marks`}
-                          value={written}
-                          onChange={(e) =>
-                            activeSelection &&
-                            onUpdateAssignedMark(
-                              exam.id,
-                              stu.id,
-                              activeSelection.subjectEn,
-                              Math.max(0, Math.min(maxWritten, Number(e.target.value))),
-                              entry?.mcq
-                            )
-                          }
-                          className={`w-20 h-8 px-2 text-right tabular-nums rounded-lg border ${
-                            !isMarksLocked
-                              ? 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800'
-                              : 'border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900 text-slate-400 cursor-not-allowed'
-                          }`}
-                        />
-                      </td>
-                      <td className="py-3 px-3 text-right tabular-nums text-slate-500">
-                        {mcq + oralCa}
-                      </td>
-                      <td className="py-3 px-4 text-right tabular-nums font-bold">
-                        {total}/{entryFullMarks} · <span className="text-blue-700 dark:text-blue-400">{grade.letterGrade}</span>
-                      </td>
-                    </tr>
-                  );
-                })
+                    const focusRow = (targetIdx: number) => {
+                      if (targetIdx < 0 || targetIdx >= filteredArr.length) return;
+                      const nextStu = filteredArr[targetIdx];
+                      const el = document.querySelector<HTMLInputElement>(
+                        `[data-marks-row="${nextStu.id}"]`
+                      );
+                      if (el && !el.disabled) {
+                        el.focus();
+                        el.select();
+                      }
+                    };
+
+                    return (
+                      <tr
+                        key={stu.id}
+                        className={
+                          rowError
+                            ? 'bg-red-50/50 dark:bg-red-950/20'
+                            : isAbsent
+                              ? 'bg-amber-50/40 dark:bg-amber-950/15'
+                              : rowStatus === 'exempted' || rowStatus === 'not_applicable'
+                                ? 'bg-slate-50/70 dark:bg-slate-800/30'
+                                : ''
+                        }
+                      >
+                        <td className="py-3 px-4 font-mono font-bold tabular-nums">
+                          {String(stu.roll).padStart(2, '0')}
+                        </td>
+                        <td className="py-3 px-3 font-semibold text-slate-900 dark:text-white">
+                          {stu.nameBn}
+                          {rowError && (
+                            <span className="block text-[10px] text-red-600 font-bold mt-0.5">{rowError}</span>
+                          )}
+                        </td>
+                        <td className="py-3 px-3 text-center">
+                          <select
+                            disabled={isMarksLocked}
+                            aria-label={`${stu.nameBn} status`}
+                            value={rowStatus}
+                            onChange={(e) => {
+                              const nextSt = e.target.value as SpecialMarkStatus;
+                              const nextStMap = { ...statusMap, [stu.id]: nextSt };
+                              const nextAbsMap = { ...absentMap, [stu.id]: nextSt === 'absent' };
+                              const nonScored =
+                                nextSt === 'absent' || nextSt === 'exempted' || nextSt === 'not_applicable';
+                              setStatusMap(nextStMap);
+                              setAbsentMap(nextAbsMap);
+                              if (activeSelection) {
+                                onUpdateAssignedMark(
+                                  exam.id,
+                                  stu.id,
+                                  activeSelection.subjectEn,
+                                  nonScored ? 0 : Number(entry?.written ?? 0),
+                                  nonScored ? 0 : entry?.mcq,
+                                  undefined,
+                                  undefined,
+                                  nextSt === 'absent',
+                                  nextSt,
+                                  rowRemark
+                                );
+                              }
+                              if (nonScored && rawInputErrors[stu.id]) {
+                                const nextErrs = { ...rawInputErrors };
+                                delete nextErrs[stu.id];
+                                setRawInputErrors(nextErrs);
+                              }
+                              persistCurrentDraft(nextAbsMap, false, nextStMap);
+                            }}
+                            className="h-8 px-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-[11px] font-semibold disabled:opacity-60"
+                          >
+                            <option value="present">{b('উপস্থিত', 'Present', lang)}</option>
+                            <option value="absent">{b('অনুপস্থিত', 'Absent', lang)}</option>
+                            <option value="exempted">{b('অব্যাহতি', 'Exempted', lang)}</option>
+                            <option value="not_applicable">{b('প্রযোজ্য নয়', 'N/A', lang)}</option>
+                          </select>
+                        </td>
+                        <td className="py-3 px-3 text-right">
+                          <input
+                            type="number"
+                            min={0}
+                            max={maxWritten}
+                            data-marks-row={stu.id}
+                            disabled={isMarksLocked || isNonScored}
+                            aria-label={`${stu.nameBn} written marks`}
+                            value={written}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === 'ArrowDown') {
+                                e.preventDefault();
+                                focusRow(rowIdx + 1);
+                              } else if (e.key === 'ArrowUp') {
+                                e.preventDefault();
+                                focusRow(rowIdx - 1);
+                              }
+                            }}
+                            onChange={(e) => {
+                              const rawVal = Number(e.target.value);
+                              if (lockedScheme) {
+                                const issues = validateMarkRowAgainstExamSettings(
+                                  {
+                                    studentId: stu.id,
+                                    written: rawVal,
+                                    mcq,
+                                    oral: entry?.oral ?? 0,
+                                    continuous: entry?.continuous ?? 0,
+                                    absent: isAbsent,
+                                    markStatus: rowStatus,
+                                  },
+                                  lockedScheme
+                                );
+                                setRawInputErrors((prev) => {
+                                  const next = { ...prev };
+                                  if (issues.length > 0) {
+                                    next[stu.id] = b(issues[0].messageBn, issues[0].messageEn, lang);
+                                  } else {
+                                    delete next[stu.id];
+                                  }
+                                  return next;
+                                });
+                              }
+                              if (activeSelection && Number.isFinite(rawVal) && rawVal >= 0 && rawVal <= maxWritten) {
+                                onUpdateAssignedMark(
+                                  exam.id,
+                                  stu.id,
+                                  activeSelection.subjectEn,
+                                  rawVal,
+                                  entry?.mcq,
+                                  undefined,
+                                  undefined,
+                                  false,
+                                  'present',
+                                  rowRemark
+                                );
+                                persistCurrentDraft();
+                              }
+                            }}
+                            className={`w-20 h-8 px-2 text-right tabular-nums rounded-lg border ${
+                              rowError
+                                ? 'border-red-500 bg-red-50 dark:bg-red-950/30 text-red-700'
+                                : !isMarksLocked && !isNonScored
+                                  ? 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800'
+                                  : 'border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900 text-slate-400 cursor-not-allowed'
+                            }`}
+                          />
+                        </td>
+                        <td className="py-3 px-3 text-right tabular-nums text-slate-500">
+                          {rowStatus === 'exempted' ? 'EX' : rowStatus === 'not_applicable' ? 'N/A' : isAbsent ? 'ABS' : mcq + oralCa}
+                        </td>
+                        <td className="py-3 px-3">
+                          <input
+                            type="text"
+                            maxLength={120}
+                            disabled={isMarksLocked}
+                            value={rowRemark}
+                            placeholder={b('মন্তব্য...', 'Note...', lang)}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              const nextRem = { ...remarksMap, [stu.id]: val };
+                              setRemarksMap(nextRem);
+                              if (activeSelection) {
+                                onUpdateAssignedMark(
+                                  exam.id,
+                                  stu.id,
+                                  activeSelection.subjectEn,
+                                  written,
+                                  isNonScored ? 0 : entry?.mcq,
+                                  undefined,
+                                  undefined,
+                                  isAbsent,
+                                  rowStatus,
+                                  val
+                                );
+                              }
+                              persistCurrentDraft(undefined, false, undefined, nextRem);
+                            }}
+                            className="w-28 h-8 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[11px] disabled:opacity-60"
+                          />
+                        </td>
+                        <td className="py-3 px-4 text-right tabular-nums font-bold">
+                          {rowStatus === 'exempted' ? (
+                            <span className="text-slate-600 dark:text-slate-400">{b('অব্যাহতি (EX)', 'Exempted (EX)', lang)}</span>
+                          ) : rowStatus === 'not_applicable' ? (
+                            <span className="text-slate-500">N/A</span>
+                          ) : isAbsent ? (
+                            <span className="text-amber-700 dark:text-amber-400">{b('অনুপস্থিত (ABS)', 'Absent (ABS)', lang)}</span>
+                          ) : (
+                            <>
+                              {total}/{entryFullMarks} · <span className="text-blue-700 dark:text-blue-400">{grade.letterGrade}</span>
+                            </>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })
               )}
             </tbody>
           </table>
         </div>
       </div>
 
-      {/* Confirmation Dialog before Final Marks Submission */}
+      {/* Full-List Preview & Confirmation Dialog before Final Marks Submission */}
       {confirmSubmitOpen && activeSelection && (
-        <div className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 shadow-xl space-y-4">
-            <h3 className="text-base font-bold text-slate-900 dark:text-white">
-              {b('নম্বর জমা নিশ্চিতকরণ', 'Confirm Result Marks Submission', lang)}
-            </h3>
-            <p className="text-slate-600 dark:text-slate-300">
-              {b(
-                `আপনি কি ${activeSelection.className} শ্রেণির ${activeSelection.subjectBn} বিষয়ের ${classStudents.length} জন শিক্ষার্থীর নম্বর চূড়ান্তভাবে জমা দিতে চান?`,
-                `Are you sure you want to finalize and submit ${activeSelection.className} · ${activeSelection.subjectEn} marks for ${classStudents.length} students?`,
-                lang
-              )}
-            </p>
+        <div className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-xl space-y-4 max-h-[85vh] flex flex-col">
+            <div>
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                {b('জমা দেওয়ার আগে পূর্ণাঙ্গ তালিকা প্রিভিউ', 'Full Marks List Preview Before Submit', lang)}
+              </h3>
+              <p className="text-slate-600 dark:text-slate-300 mt-0.5">
+                {b(
+                  `${activeSelection.className} · ${activeSelection.subjectBn} (${classStudents.length} জন শিক্ষার্থী)। জমা দেওয়ার পর নম্বর লক হয়ে যাবে।`,
+                  `${activeSelection.className} · ${activeSelection.subjectEn} (${classStudents.length} students). Marks will be locked after submission.`,
+                  lang
+                )}
+              </p>
+            </div>
+            <div className="overflow-y-auto border border-slate-200 dark:border-slate-700 rounded-xl flex-1">
+              <table className="w-full text-xs border-collapse">
+                <thead className="sticky top-0 bg-slate-100 dark:bg-slate-800">
+                  <tr>
+                    <th className="px-3 py-2 text-left">Roll</th>
+                    <th className="px-3 py-2 text-left">{b('শিক্ষার্থী', 'Student', lang)}</th>
+                    <th className="px-3 py-2 text-right">{b('মোট নম্বর', 'Total', lang)}</th>
+                    <th className="px-3 py-2 text-center">{b('অবস্থা', 'Status', lang)}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {classStudents.map((stu) => {
+                    const entry = exam.entries.find(
+                      (e) =>
+                        e.studentId === stu.id &&
+                        (e.subjectEn.toLowerCase() === activeSelection.subjectEn.toLowerCase() ||
+                          e.subjectBn === activeSelection.subjectBn)
+                    );
+                    const abs = Boolean(absentMap[stu.id] ?? (entry as { absent?: boolean } | undefined)?.absent);
+                    const tot = abs ? 0 : entry ? computeEntryTotalMarks(entry) : 0;
+                    return (
+                      <tr key={stu.id}>
+                        <td className="px-3 py-1.5 font-mono font-bold">{String(stu.roll).padStart(2, '0')}</td>
+                        <td className="px-3 py-1.5 font-semibold">{stu.nameBn}</td>
+                        <td className="px-3 py-1.5 text-right font-bold">{abs ? '—' : tot}</td>
+                        <td className="px-3 py-1.5 text-center">
+                          {abs ? (
+                            <span className="text-amber-700 font-bold">ABS</span>
+                          ) : (
+                            <span className="text-emerald-700 font-bold">{b('উপস্থিত', 'Present', lang)}</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
             {validation.missingCount > 0 && (
               <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 font-semibold">
                 {b(
@@ -441,7 +906,7 @@ export const TeacherMarksSubmissionPanel: React.FC<TeacherMarksSubmissionPanelPr
                 onClick={() => setConfirmSubmitOpen(false)}
                 className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 font-semibold cursor-pointer"
               >
-                {b('বাতিল', 'Cancel', lang)}
+                {b('ফিরে যান ও সংশোধন করুন', 'Back to Edit', lang)}
               </button>
               <button
                 type="button"
@@ -452,11 +917,12 @@ export const TeacherMarksSubmissionPanel: React.FC<TeacherMarksSubmissionPanelPr
                     activeSelection.subjectBn,
                     activeSelection.subjectEn
                   );
+                  if (draftKey) removeLocalMarksDraft(draftKey);
                   setConfirmSubmitOpen(false);
                 }}
                 className="px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold cursor-pointer"
               >
-                {b('Confirm & Submit', 'Confirm & Submit', lang)}
+                {b('নিশ্চিত ও চূড়ান্ত জমা দিন', 'Confirm & Final Submit', lang)}
               </button>
             </div>
           </div>

@@ -41,6 +41,18 @@ export interface StorageUploadResult {
   errorEn?: string;
 }
 
+export type MediaStorageBackendMode = 'spark_firestore_vault' | 'blaze_cloud_storage';
+
+/**
+ * Clean feature-flag switch for future Spark ($0) -> Blaze Cloud Storage upgrades.
+ * Defaults strictly to Spark Free Firestore vault with zero billing requirement.
+ */
+export const MEDIA_STORAGE_BACKEND: MediaStorageBackendMode =
+  (typeof import.meta !== 'undefined' &&
+    (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_MEDIA_STORAGE_BACKEND === 'blaze_cloud_storage')
+    ? 'blaze_cloud_storage'
+    : 'spark_firestore_vault';
+
 const SPARK_MEDIA_CACHE_KEY = 'psms_spark_media_cache_v1';
 
 interface CachedSparkAsset {
@@ -155,7 +167,14 @@ async function compressImageDataUrlForSpark(
   return new Promise((resolve) => {
     const img = new Image();
     img.onload = () => {
-      const maxDim = category === 'profile_photos' ? 480 : 1024;
+      const maxDim =
+        category === 'profile_photos'
+          ? 480
+          : category === 'school_logos'
+            ? 512
+            : category === 'profile_covers'
+              ? 1280
+              : 1024;
       const ratio = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
       const targetW = Math.max(1, Math.round((img.width || 320) * ratio));
       const targetH = Math.max(1, Math.round((img.height || 320) * ratio));
@@ -175,10 +194,20 @@ async function compressImageDataUrlForSpark(
       }
       ctx.drawImage(img, 0, 0, targetW, targetH);
 
-      const targetBytes = category === 'profile_photos' ? 180 * 1024 : 320 * 1024;
-      let outUrl = canvas.toDataURL('image/webp', 0.82);
+      const sourceMeta = parseDataUrlMeta(sourceDataUrl);
+      const isTransparentLogo =
+        category === 'school_logos' &&
+        (sourceMeta.mimeType === 'image/png' || sourceMeta.mimeType === 'image/webp');
+      const targetBytes =
+        category === 'profile_photos' || category === 'school_logos' ? 180 * 1024 : 320 * 1024;
+
+      let outUrl = isTransparentLogo
+        ? canvas.toDataURL('image/webp', 0.88)
+        : canvas.toDataURL('image/webp', 0.82);
       if (!outUrl.startsWith('data:image/webp')) {
-        outUrl = canvas.toDataURL('image/jpeg', 0.82);
+        outUrl = isTransparentLogo
+          ? canvas.toDataURL('image/png')
+          : canvas.toDataURL('image/jpeg', 0.82);
       }
 
       let meta = parseDataUrlMeta(outUrl);
@@ -187,7 +216,9 @@ async function compressImageDataUrlForSpark(
         if (meta.approxBytes <= targetBytes && outUrl.length <= MAX_SPARK_DATAURL_CHARS) {
           break;
         }
-        const candidate = canvas.toDataURL('image/jpeg', q);
+        const candidate = isTransparentLogo
+          ? canvas.toDataURL('image/webp', q)
+          : canvas.toDataURL('image/jpeg', q);
         const cMeta = parseDataUrlMeta(candidate);
         if (cMeta.approxBytes < meta.approxBytes || candidate.length <= MAX_SPARK_DATAURL_CHARS) {
           outUrl = candidate;
@@ -195,9 +226,23 @@ async function compressImageDataUrlForSpark(
         }
       }
 
+      // Final fallback if transparent PNG/WebP still exceeds Firestore inline limit
+      if (outUrl.length > MAX_SPARK_DATAURL_CHARS || meta.approxBytes > MAX_SPARK_INLINE_BYTES) {
+        const jpgCandidate = canvas.toDataURL('image/jpeg', 0.62);
+        const jpgMeta = parseDataUrlMeta(jpgCandidate);
+        if (jpgMeta.approxBytes < meta.approxBytes) {
+          outUrl = jpgCandidate;
+          meta = jpgMeta;
+        }
+      }
+
       resolve({
         dataUrl: outUrl,
-        mimeType: outUrl.startsWith('data:image/webp') ? 'image/webp' : 'image/jpeg',
+        mimeType: outUrl.startsWith('data:image/webp')
+          ? 'image/webp'
+          : outUrl.startsWith('data:image/png')
+            ? 'image/png'
+            : 'image/jpeg',
         sizeBytes: Math.max(1, meta.approxBytes),
       });
     };
@@ -213,10 +258,20 @@ async function compressImageDataUrlForSpark(
   });
 }
 
+export function resolveSingletonAssetId(category: StorageAssetCategory, scopeId: string): string {
+  const safeScope = sanitizeFirestoreId(scopeId, 'shared').slice(0, 64);
+  return sanitizeFirestoreId(`${category}_${safeScope}`, 'asset').slice(0, 128);
+}
+
 function resolveSparkAssetId(category: StorageAssetCategory, scopeId: string): string {
   const safeScope = sanitizeFirestoreId(scopeId, 'shared').slice(0, 64);
-  if (category === 'profile_photos' || category === 'school_covers') {
-    return sanitizeFirestoreId(`${category}_${safeScope}`, 'asset').slice(0, 128);
+  if (
+    category === 'profile_photos' ||
+    category === 'profile_covers' ||
+    category === 'school_covers' ||
+    category === 'school_logos'
+  ) {
+    return resolveSingletonAssetId(category, safeScope);
   }
   return sanitizeFirestoreId(`${category}_${safeScope}_${Date.now().toString(36)}`, 'doc').slice(0, 128);
 }

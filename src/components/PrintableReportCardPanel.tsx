@@ -10,6 +10,7 @@ import type {
 } from '../types';
 import { b } from '../i18n/translations';
 import { evaluateGradeWithRules } from '../utils/rbacAndGrading';
+import { SchoolLogoBadge } from './SchoolLogoBadge';
 
 export interface PrintableReportCardPanelProps {
   lang: Language;
@@ -95,9 +96,26 @@ export const PrintableReportCardPanel: React.FC<PrintableReportCardPanelProps> =
       return (
         <div
           key={stu.id}
-          className="border-2 border-slate-300 dark:border-slate-700 rounded-xl p-5 sm:p-6 space-y-4 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-xs break-after-page last:break-after-auto"
+          className="relative overflow-hidden border-2 border-slate-300 dark:border-slate-700 rounded-xl p-5 sm:p-6 space-y-4 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-xs break-after-page last:break-after-auto"
         >
-          <div className="text-center border-b border-slate-200 dark:border-slate-800 pb-3 space-y-1">
+          {school?.logoUrl && (
+            <img
+              src={school.logoUrl}
+              alt=""
+              aria-hidden="true"
+              className="pointer-events-none select-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-56 h-56 object-contain opacity-[0.045]"
+            />
+          )}
+          <div className="relative text-center border-b border-slate-200 dark:border-slate-800 pb-3 space-y-1">
+            <div className="flex justify-center mb-1.5">
+              <SchoolLogoBadge
+                school={school}
+                expectedSchoolId={school?.id}
+                sizeClass="w-12 h-12"
+                iconClass="w-6 h-6"
+                printFriendly
+              />
+            </div>
             <div className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white">
               {b(school?.nameBn || 'বিদ্যালয়ের নাম', school?.nameEn || 'School Name', lang)}
             </div>

@@ -403,6 +403,7 @@ export interface SchoolRecord {
   previousApplications?: SchoolApplicationRecord[];
   resultPublishAllowed?: boolean;
   coverImageUrl?: string;
+  logoUrl?: string;
   loginPassword?: string;
   headTeacherPhotoUrl?: string;
   headTeacherGender?: 'Male' | 'Female' | 'Other';
@@ -474,6 +475,7 @@ export interface AdminAccount {
   lastLogin: string;
   twoFactorEnabled: boolean;
   photoUrl?: string;
+  coverImageUrl?: string;
   uniqueIdCode?: string;
   gender?: 'Male' | 'Female' | 'Other';
 }
@@ -757,6 +759,7 @@ export interface TeacherRecord {
   verificationNote?: string;
   approvalStatus?: ApprovalStatus;
   photoUrl?: string;
+  coverImageUrl?: string;
   reissuedIdCount?: number;
   lastIdIssuedAt?: string;
   performanceScore: number;
@@ -928,6 +931,9 @@ export interface ExamMarkEntry {
   fullMarks: number;
   passMarks: number;
   previousTotal?: number;
+  absent?: boolean;
+  markStatus?: 'present' | 'absent' | 'exempted' | 'not_applicable';
+  remarks?: string;
 }
 
 export interface ExamRecord {
@@ -1828,6 +1834,7 @@ export interface UserProfileRecord {
   permanentAddress?: string;
   emergencyContact?: string;
   photoUrl?: string;
+  coverImageUrl?: string;
   avatarPresetId?: string;
   verificationStatus: ProfileVerificationStatus;
   verifiedAt?: string;
@@ -1853,6 +1860,7 @@ export interface ParentAccountRecord {
   address?: string;
   gender: 'Male' | 'Female' | 'Other';
   photoUrl?: string;
+  coverImageUrl?: string;
   password: string;
   linkedChildIds: string[];
   schoolId?: string;

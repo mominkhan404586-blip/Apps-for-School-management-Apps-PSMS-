@@ -20,6 +20,7 @@ import {
   type StickerSheetLayout,
   type StudentQrStickerData,
 } from '../utils/attendanceExportAndStickers';
+import { SchoolLogoBadge } from './SchoolLogoBadge';
 
 export interface QrStickerPrintModalProps {
   isOpen: boolean;
@@ -309,9 +310,12 @@ export const QrStickerPrintModal: React.FC<QrStickerPrintModalProps> = ({
           {/* Header */}
           <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-gradient-to-r from-emerald-50 to-blue-50/60 dark:from-slate-900 dark:to-slate-900">
             <div className="flex items-center gap-2.5">
-              <div className="w-10 h-10 rounded-xl bg-emerald-700 text-white flex items-center justify-center shadow-xs">
-                <QrCode className="w-5 h-5" />
-              </div>
+              <SchoolLogoBadge
+                school={school && school.id ? { id: school.id, nameBn: school.nameBn ?? schoolNameBn, nameEn: school.nameEn ?? schoolNameBn, logoUrl: school.logoUrl } : undefined}
+                expectedSchoolId={school?.id ?? schoolId}
+                sizeClass="w-10 h-10"
+                iconClass="w-5 h-5"
+              />
               <div>
                 <h2 className="text-base font-extrabold text-slate-900 dark:text-white">
                   {b('প্রিন্টযোগ্য স্টিকার QR কোড শীট (Adhesive QR Stickers)', 'Printable Student QR Adhesive Stickers', lang)}

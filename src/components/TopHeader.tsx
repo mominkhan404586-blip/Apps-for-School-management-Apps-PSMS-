@@ -26,6 +26,7 @@ import {
   HelpCircle,
 } from 'lucide-react';
 import { OfficialAppLogo } from './OfficialAppLogo';
+import { SchoolLogoBadge } from './SchoolLogoBadge';
 import { OfflineIndicator } from './PWAInstallBanner';
 import type { PlatformTarget } from '../utils/devicePreviewEngine';
 import type {
@@ -47,6 +48,8 @@ import {
   filterNotifications,
   inferNotificationCategory,
 } from '../utils/notificationAndNoticeEngine';
+import { formatUpdateTimestamp } from '../utils/appUpdateEngine';
+import type { AppUpdateController } from '../hooks/useAppUpdate';
 
 interface TopHeaderProps {
   role: Role;
@@ -98,6 +101,7 @@ interface TopHeaderProps {
   rtdbSyncStatus?: 'idle' | 'syncing' | 'synced' | 'error';
   onOpenUserProfileManager?: () => void;
   onOpenHelpOrReplayTutorial?: () => void;
+  appUpdate?: AppUpdateController;
 }
 
 export const TopHeader: React.FC<TopHeaderProps> = ({
@@ -150,6 +154,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   rtdbSyncStatus = 'synced',
   onOpenUserProfileManager,
   onOpenHelpOrReplayTutorial,
+  appUpdate,
 }) => {
   const [notifOpen, setNotifOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
@@ -170,7 +175,8 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
       preferences: notificationPreferences,
     }
   );
-  const unreadCount = roleNotifications.filter((n) => !n.read).length;
+  const hasAppUpdate = Boolean(appUpdate?.updateAvailable);
+  const unreadCount = roleNotifications.filter((n) => !n.read).length + (hasAppUpdate ? 1 : 0);
 
   const brandTitle =
     role === 'central_admin'
@@ -259,11 +265,21 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
 
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="shrink-0">
-            <OfficialAppLogo
-              sizeClass="w-9 h-9"
-              roundedClass="rounded-lg"
-              alt={b('অফিশিয়াল অ্যাপ লোগো', 'Official School Management System Logo', lang)}
-            />
+            {role !== 'central_admin' && activeSchool?.logoUrl ? (
+              <SchoolLogoBadge
+                school={activeSchool}
+                expectedSchoolId={activeSchool.id}
+                sizeClass="w-9 h-9"
+                roundedClass="rounded-lg"
+                iconClass="w-4 h-4"
+              />
+            ) : (
+              <OfficialAppLogo
+                sizeClass="w-9 h-9"
+                roundedClass="rounded-lg"
+                alt={b('অফিশিয়াল অ্যাপ লোগো', 'Official School Management System Logo', lang)}
+              />
+            )}
           </div>
           <div className="min-w-0 hidden sm:block">
             <div className="text-sm font-bold text-slate-900 dark:text-white truncate max-w-[155px] sm:max-w-[180px] md:max-w-[150px] lg:max-w-[195px] xl:max-w-[235px]">
@@ -586,6 +602,87 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   {tr('markAllRead', lang)}
                 </button>
               </div>
+              {appUpdate && (
+                <div
+                  data-testid="header-notif-app-update-card"
+                  className={`px-4 py-3 border-b border-slate-200 dark:border-slate-800 ${
+                    appUpdate.updateAvailable
+                      ? 'bg-emerald-50/90 dark:bg-emerald-950/40'
+                      : 'bg-slate-50/80 dark:bg-slate-800/40'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-white">
+                        <RefreshCw
+                          className={`w-3.5 h-3.5 shrink-0 ${
+                            appUpdate.status === 'checking' || appUpdate.status === 'updating'
+                              ? 'animate-spin text-emerald-600'
+                              : appUpdate.updateAvailable
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-slate-400'
+                          }`}
+                        />
+                        <span>
+                          {appUpdate.updateAvailable
+                            ? b('নতুন অ্যাপ আপডেট এসেছে!', 'New App Update Available!', lang)
+                            : b('অ্যাপ সংস্করণ ও আপডেট', 'App Version & Updates', lang)}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-600 dark:text-slate-300 mt-1 tabular-nums">
+                        v{appUpdate.installedVersion} · {b('সর্বশেষ আপডেট:', 'Last updated:', lang)}{' '}
+                        {formatUpdateTimestamp(appUpdate.lastUpdatedAtIso, lang)}
+                      </div>
+                      {appUpdate.updateAvailable && appUpdate.remoteManifest && (
+                        <div className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 mt-0.5 tabular-nums">
+                          {b('নতুন:', 'New:', lang)} v{appUpdate.remoteManifest.version} ·{' '}
+                          {formatUpdateTimestamp(appUpdate.remoteManifest.releasedAtIso, lang)}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 mt-2">
+                    {appUpdate.updateAvailable && (
+                      <button
+                        type="button"
+                        disabled={appUpdate.status === 'updating'}
+                        data-testid="header-notif-apply-update-btn"
+                        onClick={() => void appUpdate.applyUpdateNow()}
+                        className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-[11px] font-bold cursor-pointer"
+                      >
+                        <RefreshCw
+                          className={`w-3 h-3 ${appUpdate.status === 'updating' ? 'animate-spin' : ''}`}
+                        />
+                        <span>
+                          {appUpdate.status === 'updating'
+                            ? b('আপডেট হচ্ছে...', 'Updating...', lang)
+                            : b('এখনই আপডেট করুন', 'Update Now', lang)}
+                        </span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={appUpdate.status === 'checking' || appUpdate.status === 'updating'}
+                      onClick={() => void appUpdate.checkForUpdates()}
+                      className="inline-flex items-center gap-1 h-7 px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-[11px] font-semibold cursor-pointer"
+                    >
+                      {appUpdate.status === 'checking'
+                        ? b('চেক হচ্ছে...', 'Checking...', lang)
+                        : b('চেক করুন', 'Check', lang)}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onNavigateTab('settings');
+                        setNotifOpen(false);
+                      }}
+                      className="text-[11px] font-bold text-blue-700 dark:text-blue-400 hover:underline cursor-pointer ml-auto"
+                    >
+                      {b('সেটিংস →', 'Settings →', lang)}
+                    </button>
+                  </div>
+                </div>
+              )}
               <div className="max-h-80 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
                 {roleNotifications.slice(0, 8).map((n) => {
                   const catMeta = NOTIFICATION_CATEGORY_META[inferNotificationCategory(n)];
@@ -657,12 +754,20 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
             aria-label="Open user profile menu"
             className="flex items-center gap-2 h-9 pl-1.5 pr-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
           >
-            <img
-              src={profileInfo.avatar}
-              alt={profileInfo.name}
-              referrerPolicy="no-referrer"
-              className="w-7 h-7 rounded-full object-cover border border-slate-200 dark:border-slate-700 shrink-0"
-            />
+            <div className="relative shrink-0">
+              <img
+                src={profileInfo.avatar}
+                alt={profileInfo.name}
+                referrerPolicy="no-referrer"
+                className="w-7 h-7 rounded-full object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+              />
+              {hasAppUpdate && (
+                <span
+                  aria-label={b('নতুন আপডেট পাওয়া গেছে', 'Update available', lang)}
+                  className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-slate-900 animate-pulse"
+                />
+              )}
+            </div>
             <div className="hidden lg:block text-left leading-tight">
               <div className="text-xs font-semibold text-slate-900 dark:text-white max-w-[120px] truncate">
                 {profileInfo.name}
@@ -789,8 +894,13 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                 }}
                 className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
               >
-                <Settings className="w-4 h-4 text-emerald-600" />
-                {b('সেটিংস (Settings)', 'Settings', lang)}
+                <Settings className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span className="flex-1 text-left">{b('সেটিংস (Settings)', 'Settings', lang)}</span>
+                {hasAppUpdate && (
+                  <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-bold">
+                    {b('আপডেট', 'Update', lang)}
+                  </span>
+                )}
               </button>
 
               {onOpenHelpOrReplayTutorial && (

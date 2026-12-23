@@ -49,6 +49,7 @@ interface BottomNavBarProps {
   lang: Language;
   onSelectTab: (tab: string) => void;
   unreadAlertsCount?: number;
+  showUpdateBadge?: boolean;
 }
 
 const renderNavIcon = (icon: BottomNavIconKey, className = 'w-4 h-4') => {
@@ -144,6 +145,7 @@ export const BottomNavBar: React.FC<BottomNavBarProps> = ({
   lang,
   onSelectTab,
   unreadAlertsCount = 0,
+  showUpdateBadge = false,
 }) => {
   const [moreOpen, setMoreOpen] = useState(false);
   const config = getBottomNavConfig(role);
@@ -201,6 +203,7 @@ export const BottomNavBar: React.FC<BottomNavBarProps> = ({
               {config.moreTabs.map((item) => {
                 const active = activeTab === item.id;
                 const showBadge = item.id === 'notifications' && unreadAlertsCount > 0;
+                const showUpdatePill = item.id === 'settings' && showUpdateBadge;
                 return (
                   <button
                     key={item.id}
@@ -220,6 +223,11 @@ export const BottomNavBar: React.FC<BottomNavBarProps> = ({
                     {showBadge && (
                       <span className="ml-auto shrink-0 px-1.5 py-0.5 rounded bg-red-600 text-white text-[10px] font-bold">
                         {unreadAlertsCount}
+                      </span>
+                    )}
+                    {showUpdatePill && (
+                      <span className="ml-auto shrink-0 px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[9px] font-bold">
+                        {b('আপডেট', 'New', lang)}
                       </span>
                     )}
                   </button>
@@ -268,10 +276,12 @@ export const BottomNavBar: React.FC<BottomNavBarProps> = ({
         >
           <Menu className="w-4 h-4 shrink-0" />
           <span className="truncate max-w-full">{b('More', 'More', lang)}</span>
-          {unreadAlertsCount > 0 && (
+          {(unreadAlertsCount > 0 || showUpdateBadge) && (
             <span
               aria-hidden="true"
-              className="absolute top-1.5 right-3 w-2 h-2 rounded-full bg-red-600"
+              className={`absolute top-1.5 right-3 w-2 h-2 rounded-full ${
+                unreadAlertsCount > 0 ? 'bg-red-600' : 'bg-emerald-500 animate-pulse'
+              }`}
             />
           )}
         </button>

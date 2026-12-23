@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
+  Award,
   BookOpen,
   Building2,
   CheckCircle2,
@@ -81,6 +82,7 @@ interface PortalLandingHubProps {
   onOpenTeacherRegistration: () => void;
   onOpenParentRegistration: () => void;
   onOpenStatusTracker: () => void;
+  onOpenPublicResultPortal?: () => void;
   onOpenContactAdmin?: () => void;
   onOpenAppDownloadAndShare?: () => void;
   onGoogleSignIn?: () => Promise<void> | void;
@@ -129,6 +131,7 @@ export const PortalLandingHub: React.FC<PortalLandingHubProps> = ({
   onOpenTeacherRegistration,
   onOpenParentRegistration,
   onOpenStatusTracker,
+  onOpenPublicResultPortal,
   onOpenContactAdmin,
   onOpenAppDownloadAndShare,
   onGoogleSignIn,
@@ -1321,6 +1324,31 @@ export const PortalLandingHub: React.FC<PortalLandingHubProps> = ({
                 </div>
                 <ArrowRight className="w-4 h-4 text-slate-400 shrink-0" />
               </button>
+
+              {onOpenPublicResultPortal && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAccountHelpOpen(false);
+                    onOpenPublicResultPortal();
+                  }}
+                  className="w-full p-3.5 flex items-center justify-between gap-2 text-left hover:bg-slate-50 dark:hover:bg-slate-800/60 cursor-pointer"
+                  data-testid="landing-public-result-btn"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <Award className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <div>
+                      <div className="font-bold text-slate-900 dark:text-white">
+                        {b('পাবলিক ফলাফল ও QR যাচাই', 'Public Result & QR Verify', lang)}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {b('রোল নম্বর বা ভেরিফিকেশন আইডি দিয়ে প্রকাশিত ফলাফল দেখুন', 'Verify published marksheets by roll or QR code ID', lang)}
+                      </div>
+                    </div>
+                  </div>
+                  <ArrowRight className="w-4 h-4 text-slate-400 shrink-0" />
+                </button>
+              )}
 
               {onOpenContactAdmin && (
                 <button
