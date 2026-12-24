@@ -234,5 +234,57 @@
     width: 100% !important;
     page: monthly-register-landscape;
   }
+
+  /* Official Reference School Document & Certificate Print Engine */
+  @page doc-a4-portrait {
+    size: A4 portrait;
+    margin: 5mm;
+  }
+  @page doc-a4-landscape {
+    size: A4 landscape;
+    margin: 5mm;
+  }
+  body.printing-official-ref-doc {
+    color-scheme: light !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  body.printing-official-ref-doc #root {
+    display: none !important;
+  }
+  body.printing-official-ref-doc .official-ref-doc-print-portal {
+    display: block !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+  }
+  body.printing-official-ref-doc.doc-orient-portrait .official-ref-doc-print-portal {
+    page: doc-a4-portrait;
+  }
+  body.printing-official-ref-doc.doc-orient-landscape .official-ref-doc-print-portal {
+    page: doc-a4-landscape;
+  }
+  body.printing-official-ref-doc .official-ref-doc-sheet {
+    box-shadow: none !important;
+    margin: 0 auto !important;
+    break-after: page;
+    page-break-after: always;
+    break-inside: avoid;
+    page-break-inside: avoid;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  body.printing-official-ref-doc .official-ref-doc-sheet:last-child {
+    break-after: auto;
+    page-break-after: auto;
+  }
 }
 
+.official-ref-doc-font {
+  font-family: 'Noto Sans Bengali', 'Hind Siliguri', 'Plus Jakarta Sans', sans-serif !important;
+}

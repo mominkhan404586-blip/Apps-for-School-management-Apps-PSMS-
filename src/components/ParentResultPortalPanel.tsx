@@ -64,6 +64,15 @@ export const ParentResultPortalPanel: React.FC<ParentResultPortalPanelProps> = (
     linkedChildren.find((c) => c.id === activeChildId) ??
     linkedChildren[0];
 
+  const effectiveSchoolSettings = useMemo(() => {
+    if (!effectiveChild) return null;
+    return {
+      ...createDefaultResultPublicationSettings(effectiveChild.schoolId),
+      ...(settingsBySchool[effectiveChild.schoolId] ?? {}),
+    };
+  }, [effectiveChild, settingsBySchool]);
+  const allowIndividualMarksheet = effectiveSchoolSettings?.publishIndividualMarksheet !== false;
+
   const bundle = useMemo(() => {
     if (!effectiveChild) return null;
     return computeParentChildResultBundle({
@@ -177,14 +186,20 @@ export const ParentResultPortalPanel: React.FC<ParentResultPortalPanelProps> = (
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => openMarksheet(bundle.latestResult!.examId)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold cursor-pointer"
-          >
-            <Printer className="w-3.5 h-3.5" />
-            {b('মার্কশিট ও PDF ডাউনলোড', 'Marksheet & PDF', lang)}
-          </button>
+          {allowIndividualMarksheet ? (
+            <button
+              type="button"
+              onClick={() => openMarksheet(bundle.latestResult!.examId)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold cursor-pointer"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              {b('মার্কশিট ও PDF ডাউনলোড', 'Marksheet & PDF', lang)}
+            </button>
+          ) : (
+            <span className="text-[11px] font-semibold text-amber-800 dark:text-amber-300">
+              {b('মার্কশিট ডাউনলোড সাময়িকভাবে বন্ধ', 'Marksheet download disabled by school', lang)}
+            </span>
+          )}
         </div>
       )}
 
@@ -294,7 +309,7 @@ export const ParentResultPortalPanel: React.FC<ParentResultPortalPanelProps> = (
                 <h3 className="text-sm font-bold text-slate-900 dark:text-white">
                   {b('বিষয়ভিত্তিক পারফরম্যান্স', 'Subject-wise Performance', lang)}
                 </h3>
-                {activeExamResult && (
+                {activeExamResult && allowIndividualMarksheet && (
                   <button
                     type="button"
                     onClick={() => openMarksheet(activeExamResult.examId)}

@@ -209,6 +209,7 @@ import {
 import { NoticeCommunicationCenter } from './NoticeCommunicationCenter';
 import { ExaminationManagementPanel } from './ExaminationManagementPanel';
 import { OfficialDocumentSystem } from './OfficialDocumentSystem';
+import { createDocumentSystemHooks } from '../utils/documentSyncClient';
 import { ExamRoutineSystem } from './ExamRoutineSystem';
 import { isMainCentralAdmin } from '../utils/adminAndTeacherIdentityEngine';
 import { CentralRealtimeDataPanel } from './CentralRealtimeDataPanel';
@@ -4416,10 +4417,17 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
             students={students}
             teachers={teachers}
             exams={exams}
+            gradingRules={gradingRules}
             documents={officialDocuments}
             templates={documentTemplates}
             onUpdateDocuments={onUpdateOfficialDocuments ?? (() => {})}
             canGenerate={true}
+            {...createDocumentSystemHooks({
+              schoolId: selectedDocSchool.id,
+              schoolNameBn: selectedDocSchool.nameBn,
+              actorName: CENTRAL_ADMIN_CREDENTIALS.displayNameBn,
+              role: 'central_admin',
+            })}
           />
         )}
       </div>

@@ -175,6 +175,7 @@ export type CloudSyncErrorCode =
   | 'PERMISSION_DENIED'
   | 'VALIDATION_ERROR'
   | 'NETWORK_ERROR'
+  | 'MIRROR_UNAVAILABLE'
   | 'CONFLICT'
   | 'WRITE_FAILED';
 
@@ -502,6 +503,29 @@ export async function recordActivityLogInFirestore(input: {
   }
 }
 
+async function runRtdbMirrorWriteBestEffort(
+  path: string,
+  payload: Record<string, unknown>
+): Promise<void> {
+  const timeoutMs = 3500;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      rtdbUpdate(rtdbRef(rtdb, path), payload),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('RTDB_MIRROR_TIMEOUT')), timeoutMs);
+      }),
+    ]);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (!msg.toLowerCase().includes('permission')) {
+      console.warn(`[PSMS] Firestore saved; optional RTDB mirror warning (${path}):`, msg);
+    }
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export async function syncSchoolToFirestore(school: SchoolRecord): Promise<CloudSyncOutcome> {
   const user = auth.currentUser;
   if (!user || !user.emailVerified) {
@@ -513,9 +537,11 @@ export async function syncSchoolToFirestore(school: SchoolRecord): Promise<Cloud
   }
   const payload = buildFirestoreSchoolPayload(school, school.ownerUid || user.uid);
   const fsOutcome = await upsertFirestoreDocStrict('schools', payload.schoolId, payload);
+  if (!fsOutcome.ok) {
+    return fsOutcome;
+  }
 
-  let rtdbError: string | undefined;
-  await rtdbUpdate(rtdbRef(rtdb, `schools/${payload.schoolId}/profile`), {
+  void runRtdbMirrorWriteBestEffort(`schools/${payload.schoolId}/profile`, {
     schoolId: payload.schoolId,
     nameBn: payload.nameBn,
     nameEn: payload.nameEn,
@@ -527,16 +553,7 @@ export async function syncSchoolToFirestore(school: SchoolRecord): Promise<Cloud
     status: payload.status,
     updatedByUid: user.uid,
     updatedAt: rtdbServerTimestamp(),
-  }).catch((err) => {
-    rtdbError = err instanceof Error ? err.message : String(err);
   });
-
-  if (!fsOutcome.ok) {
-    return fsOutcome;
-  }
-  if (rtdbError && !rtdbError.toLowerCase().includes('permission')) {
-    return { ok: false, errorCode: 'WRITE_FAILED', errorMessage: rtdbError };
-  }
   return { ok: true };
 }
 
@@ -547,9 +564,11 @@ export async function syncTeacherToFirestore(teacher: TeacherRecord): Promise<Cl
   }
   const payload = buildFirestoreTeacherPayload(teacher, teacher.ownerUid || user.uid);
   const fsOutcome = await upsertFirestoreDocStrict('teachers', payload.teacherId, payload);
+  if (!fsOutcome.ok) {
+    return fsOutcome;
+  }
 
-  let rtdbError: string | undefined;
-  await rtdbUpdate(rtdbRef(rtdb, `schools/${payload.schoolId}/teachers/${payload.teacherId}`), {
+  void runRtdbMirrorWriteBestEffort(`schools/${payload.schoolId}/teachers/${payload.teacherId}`, {
     teacherId: payload.teacherId,
     schoolId: payload.schoolId,
     nameBn: payload.nameBn,
@@ -560,16 +579,7 @@ export async function syncTeacherToFirestore(teacher: TeacherRecord): Promise<Cl
     status: payload.status,
     updatedByUid: user.uid,
     updatedAt: rtdbServerTimestamp(),
-  }).catch((err) => {
-    rtdbError = err instanceof Error ? err.message : String(err);
   });
-
-  if (!fsOutcome.ok) {
-    return fsOutcome;
-  }
-  if (rtdbError && !rtdbError.toLowerCase().includes('permission')) {
-    return { ok: false, errorCode: 'WRITE_FAILED', errorMessage: rtdbError };
-  }
   return { ok: true };
 }
 
@@ -580,9 +590,11 @@ export async function syncStudentToFirestore(student: StudentRecord): Promise<Cl
   }
   const payload = buildFirestoreStudentPayload(student, user.uid);
   const fsOutcome = await upsertFirestoreDocStrict('students', payload.studentId, payload);
+  if (!fsOutcome.ok) {
+    return fsOutcome;
+  }
 
-  let rtdbError: string | undefined;
-  await rtdbUpdate(rtdbRef(rtdb, `schools/${payload.schoolId}/students/${payload.studentId}`), {
+  void runRtdbMirrorWriteBestEffort(`schools/${payload.schoolId}/students/${payload.studentId}`, {
     studentId: payload.studentId,
     schoolId: payload.schoolId,
     nameBn: payload.nameBn,
@@ -594,16 +606,7 @@ export async function syncStudentToFirestore(student: StudentRecord): Promise<Cl
     status: payload.status,
     updatedByUid: user.uid,
     updatedAt: rtdbServerTimestamp(),
-  }).catch((err) => {
-    rtdbError = err instanceof Error ? err.message : String(err);
   });
-
-  if (!fsOutcome.ok) {
-    return fsOutcome;
-  }
-  if (rtdbError && !rtdbError.toLowerCase().includes('permission')) {
-    return { ok: false, errorCode: 'WRITE_FAILED', errorMessage: rtdbError };
-  }
   return { ok: true };
 }
 
@@ -3204,4 +3207,577 @@ export async function fetchPublicResultPublicationFromFirestore(
   }
 }
 
+export interface FirestoreResultVersionDoc {
+  versionId: string;
+  versionNumber: number;
+  verificationId: string;
+  status: 'published' | 'republished';
+  revisionReason: string;
+  publishedBy: string;
+  publishedAt: string;
+  changedCount: number;
+  entries: Array<Record<string, unknown>>;
+}
+
+export async function fetchResultVersionsFromFirestore(
+  publicationId: string
+): Promise<{ ok: boolean; versions: FirestoreResultVersionDoc[]; error?: string }> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    return { ok: false, versions: [], error: 'Verified Firebase session required.' };
+  }
+  const pubId = sanitizeFirestoreId(publicationId);
+  if (!pubId) return { ok: false, versions: [], error: 'Invalid publication ID.' };
+  try {
+    const q = query(collection(db, 'result_publications', pubId, 'versions'), limit(50));
+    const snap = await getDocs(q);
+    const versions: FirestoreResultVersionDoc[] = snap.docs
+      .map((d) => {
+        const raw = d.data() as Record<string, unknown>;
+        return {
+          versionId: String(raw.versionId || d.id),
+          versionNumber: Math.max(1, Number(raw.versionNumber || 1)),
+          verificationId: String(raw.verificationId || ''),
+          status: (raw.status === 'republished' ? 'republished' : 'published') as
+            | 'published'
+            | 'republished',
+          revisionReason: String(raw.revisionReason || 'Result Publication'),
+          publishedBy: String(raw.publishedBy || 'Admin'),
+          publishedAt: String(raw.publishedAt || ''),
+          changedCount: Math.max(0, Number(raw.changedCount || 0)),
+          entries: Array.isArray(raw.entries)
+            ? (raw.entries as Array<Record<string, unknown>>)
+            : [],
+        };
+      })
+      .sort((a, b) => a.versionNumber - b.versionNumber);
+    return { ok: true, versions };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Failed to fetch result versions.';
+    return { ok: false, versions: [], error: msg };
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/*  School Document & Certificate Management (6 hardened collections)         */
+/* -------------------------------------------------------------------------- */
+
+export async function allocateDocumentSerialTransaction(
+  schoolId: string,
+  academicYear: string,
+  docTypeCode: string
+): Promise<number | null> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return null;
+  const safeSchool = sanitizeFirestoreId(schoolId);
+  const safeYear = String(academicYear || new Date().getFullYear()).replace(/[^0-9]/g, '').slice(0, 8) || String(new Date().getFullYear());
+  const safeType = String(docTypeCode || 'DOC').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12) || 'DOC';
+  const counterId = sanitizeFirestoreId(`${safeSchool}_${safeYear}_${safeType}`.slice(0, 96));
+  if (!safeSchool || !counterId) return null;
+
+  const counterRef = doc(db, 'documentSerialCounters', counterId);
+  try {
+    const nextSeq = await runTransaction(db, async (tx) => {
+      const snap = await tx.get(counterRef);
+      if (!snap.exists()) {
+        tx.set(counterRef, {
+          counterId,
+          schoolId: safeSchool,
+          academicYear: safeYear,
+          docTypeCode: safeType,
+          lastSequence: 1,
+          ownerUid: user.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        return 1;
+      }
+      const raw = snap.data() as Record<string, unknown>;
+      const prev = Math.max(0, Math.trunc(Number(raw.lastSequence) || 0));
+      const updated = prev + 1;
+      tx.update(counterRef, {
+        counterId,
+        schoolId: safeSchool,
+        academicYear: safeYear,
+        docTypeCode: safeType,
+        lastSequence: updated,
+        ownerUid: String(raw.ownerUid || user.uid),
+        createdAt: raw.createdAt || serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      return updated;
+    });
+    return nextSeq;
+  } catch (err) {
+    recordDiagnosticEvent({
+      category: 'transaction_conflict',
+      severity: 'warning',
+      code: 'document_serial_tx_fallback',
+      message: err instanceof Error ? err.message : String(err),
+      path: `documentSerialCounters/${counterId}`,
+    });
+    return null;
+  }
+}
+
+function mapTemplateIdToDocCategory(templateIdOrCat?: string):
+  | 'certificate'
+  | 'marksheet'
+  | 'promotion_testimonial'
+  | 'transfer_certificate'
+  | 'preprimary_certificate' {
+  const v = String(templateIdOrCat || '').toLowerCase();
+  if (v.includes('marksheet')) return 'marksheet';
+  if (v.includes('promo') || v.includes('testimonial')) return 'promotion_testimonial';
+  if (v.includes('transfer') || v === 'tc') return 'transfer_certificate';
+  if (v.includes('preprimary') || v.includes('pre_primary')) return 'preprimary_certificate';
+  return 'certificate';
+}
+
+export async function syncDocumentSettingsToFirestore(settings: {
+  schoolId: string;
+  schoolCode?: string;
+  schoolNameBn: string;
+  schoolNameEn?: string;
+  headerLine1Bn?: string;
+  headerLine2Bn?: string;
+  headerLine3Bn?: string;
+  headerSubtitleBn?: string;
+  headerAuthorityBn?: string;
+  headerDirectorateBn?: string;
+  villageBn?: string;
+  postOfficeBn?: string;
+  upazilaBn?: string;
+  districtBn?: string;
+  fullAddressBn?: string;
+  addressLineBn?: string;
+  establishedYear?: string;
+  emisCode?: string;
+  ipemisCode?: string;
+  eiinCode?: string;
+  contactMobile?: string;
+  headTeacherName?: string;
+  headTeacherTitleBn?: string;
+  headTeacherNameBn?: string;
+  headTeacherDesignationBn?: string;
+  classTeacherLabelBn?: string;
+  guardianLabelBn?: string;
+  guardianSignatureLabelBn?: string;
+  logoUrl?: string;
+  authorizedEmblemUrl?: string;
+  headTeacherSignatureUrl?: string;
+  classTeacherSignatureUrl?: string;
+  officialSealUrl?: string;
+  defaultCertificateTemplate?: string;
+  defaultPromotionTitle?: string;
+  languageMode?: string;
+  fontFamily?: string;
+  layoutLocked?: boolean;
+  updatedBy?: string;
+  [key: string]: unknown;
+}): Promise<{ ok: boolean; error?: string }> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    return { ok: false, error: 'Verified Firebase session required.' };
+  }
+  const schoolId = sanitizeFirestoreId(settings.schoolId);
+  if (!schoolId) return { ok: false, error: 'Invalid schoolId.' };
+  const ref = doc(db, 'documentSettings', schoolId);
+  const clipAsset = (val?: string) => (typeof val === 'string' && val.length <= 219000 ? val : '');
+  try {
+    const existing = await getDoc(ref).catch(() => null);
+    const payload = {
+      schoolId,
+      schoolCode: String(settings.schoolCode || '').slice(0, 32),
+      schoolNameBn: String(settings.schoolNameBn || 'বিদ্যালয়').slice(0, 200),
+      schoolNameEn: String(settings.schoolNameEn || '').slice(0, 200),
+      headerAuthorityBn: String(settings.headerLine1Bn ?? settings.headerAuthorityBn ?? '').slice(0, 200),
+      headerSubtitleBn: String(settings.headerLine2Bn ?? settings.headerSubtitleBn ?? '').slice(0, 200),
+      headerDirectorateBn: String(settings.headerLine3Bn ?? settings.headerDirectorateBn ?? '').slice(0, 200),
+      villageBn: String(settings.villageBn || '').slice(0, 120),
+      postOfficeBn: String(settings.postOfficeBn || '').slice(0, 120),
+      upazilaBn: String(settings.upazilaBn || '').slice(0, 120),
+      districtBn: String(settings.districtBn || '').slice(0, 120),
+      addressLineBn: String(settings.fullAddressBn ?? settings.addressLineBn ?? '').slice(0, 300),
+      establishedYear: String(settings.establishedYear || '').slice(0, 24),
+      emisCode: String(settings.emisCode || '').slice(0, 48),
+      ipemisCode: String(settings.ipemisCode || '').slice(0, 48),
+      eiinCode: String(settings.eiinCode || '').slice(0, 48),
+      headTeacherNameBn: String(settings.headTeacherName ?? settings.headTeacherNameBn ?? '').slice(0, 140),
+      headTeacherDesignationBn: String(settings.headTeacherTitleBn ?? settings.headTeacherDesignationBn ?? '').slice(0, 140),
+      classTeacherLabelBn: String(settings.classTeacherLabelBn || '').slice(0, 140),
+      guardianSignatureLabelBn: String(settings.guardianLabelBn ?? settings.guardianSignatureLabelBn ?? '').slice(0, 140),
+      logoUrl: clipAsset(settings.logoUrl),
+      authorizedEmblemUrl: clipAsset(settings.authorizedEmblemUrl),
+      headTeacherSignatureUrl: clipAsset(settings.headTeacherSignatureUrl),
+      classTeacherSignatureUrl: clipAsset(settings.classTeacherSignatureUrl),
+      officialSealUrl: clipAsset(settings.officialSealUrl),
+      defaultCertificateTemplate: String(settings.defaultCertificateTemplate || 'cert_v1_green_pill').slice(0, 64),
+      layoutLocked: true,
+      settingsJson: JSON.stringify({
+        contactMobile: settings.contactMobile ?? '',
+        defaultPromotionTitle: settings.defaultPromotionTitle ?? 'প্রশংসা পত্র',
+        languageMode: settings.languageMode ?? 'bn',
+        fontFamily: settings.fontFamily ?? 'noto_sans_bengali',
+        showWatermark: settings.showWatermark !== false,
+        showQrCode: settings.showQrCode !== false,
+        showGradeTable: settings.showGradeTable !== false,
+        showAuthorizedEmblemSlot: Boolean(settings.showAuthorizedEmblemSlot),
+        showOfficialSealSlot: settings.showOfficialSealSlot !== false,
+        showBirthDateInWords: settings.showBirthDateInWords !== false,
+        showOptionalTcFields: settings.showOptionalTcFields !== false,
+        showContactInFooter: Boolean(settings.showContactInFooter),
+      }).slice(0, 7900),
+      updatedBy: String(settings.updatedBy || user.email || 'Admin').slice(0, 120),
+      updatedAt: serverTimestamp(),
+    };
+    if (existing?.exists()) {
+      await updateDoc(ref, payload);
+    } else {
+      await setDoc(ref, {
+        ...payload,
+        ownerUid: user.uid,
+        createdAt: serverTimestamp(),
+      });
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to save document settings.',
+    };
+  }
+}
+
+export async function fetchDocumentSettingsFromFirestore(
+  schoolId: string
+): Promise<Record<string, unknown> | null> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return null;
+  const safeId = sanitizeFirestoreId(schoolId);
+  if (!safeId) return null;
+  try {
+    const snap = await getDoc(doc(db, 'documentSettings', safeId));
+    if (!snap.exists()) return null;
+    const raw = snap.data() as Record<string, unknown>;
+    let extra: Record<string, unknown> = {};
+    if (typeof raw.settingsJson === 'string' && raw.settingsJson.trim()) {
+      try {
+        extra = JSON.parse(raw.settingsJson) as Record<string, unknown>;
+      } catch {
+        extra = {};
+      }
+    }
+    return {
+      schoolId: String(raw.schoolId || safeId),
+      schoolNameBn: String(raw.schoolNameBn || ''),
+      schoolNameEn: String(raw.schoolNameEn || ''),
+      headerLine1Bn: String(raw.headerAuthorityBn || ''),
+      headerLine2Bn: String(raw.headerSubtitleBn || ''),
+      headerLine3Bn: String(raw.headerDirectorateBn || ''),
+      villageBn: String(raw.villageBn || ''),
+      postOfficeBn: String(raw.postOfficeBn || ''),
+      upazilaBn: String(raw.upazilaBn || ''),
+      districtBn: String(raw.districtBn || ''),
+      fullAddressBn: String(raw.addressLineBn || ''),
+      establishedYear: String(raw.establishedYear || ''),
+      emisCode: String(raw.emisCode || ''),
+      ipemisCode: String(raw.ipemisCode || ''),
+      eiinCode: String(raw.eiinCode || ''),
+      headTeacherName: String(raw.headTeacherNameBn || ''),
+      headTeacherTitleBn: String(raw.headTeacherDesignationBn || 'প্রধান শিক্ষক'),
+      classTeacherLabelBn: String(raw.classTeacherLabelBn || 'শ্রেণি শিক্ষক'),
+      guardianLabelBn: String(raw.guardianSignatureLabelBn || 'অভিভাবকের স্বাক্ষর'),
+      logoUrl: String(raw.logoUrl || ''),
+      authorizedEmblemUrl: String(raw.authorizedEmblemUrl || ''),
+      headTeacherSignatureUrl: String(raw.headTeacherSignatureUrl || ''),
+      classTeacherSignatureUrl: String(raw.classTeacherSignatureUrl || ''),
+      officialSealUrl: String(raw.officialSealUrl || ''),
+      defaultCertificateTemplate: String(raw.defaultCertificateTemplate || 'cert_v1_green_pill'),
+      layoutLocked: true,
+      updatedBy: String(raw.updatedBy || ''),
+      ...extra,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function syncIssuedDocumentToFirestore(docRecord: {
+  id: string;
+  documentNumber: string;
+  schoolId: string;
+  targetEntityId?: string;
+  templateId?: string;
+  category?: string;
+  docType?: string;
+  academicYear?: string;
+  reissueCount?: number;
+  version?: number;
+  status?: string;
+  docTitleBn?: string;
+  docTitleEn?: string;
+  titleBn?: string;
+  titleEn?: string;
+  targetNameBn?: string;
+  issueDate?: string;
+  issuedBy?: string;
+  reissueOfDocNumber?: string;
+  previousDocumentId?: string;
+  cancelReason?: string;
+  cancelledBy?: string;
+  cancelledAt?: string;
+  lockedSystemSnapshot?: Record<string, unknown>;
+  dataFields?: Record<string, unknown>;
+  [key: string]: unknown;
+}): Promise<{ ok: boolean; error?: string }> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    return { ok: false, error: 'Verified Firebase session required.' };
+  }
+  const snapMap = (docRecord.lockedSystemSnapshot ?? docRecord.dataFields ?? {}) as Record<string, unknown>;
+  const resolvedTemplateId = String(
+    docRecord.templateId || snapMap.template_id || snapMap.referenceTemplateId || docRecord.docType || 'cert_v1_green_pill'
+  );
+  const documentId = sanitizeFirestoreId(docRecord.id);
+  const schoolId = sanitizeFirestoreId(docRecord.schoolId);
+  const studentId = sanitizeFirestoreId(docRecord.targetEntityId || 'general');
+  const templateId = sanitizeFirestoreId(resolvedTemplateId) || 'cert_v1_green_pill';
+  if (!documentId || !schoolId || !studentId) {
+    return { ok: false, error: 'Invalid issued document identifiers.' };
+  }
+  const ref = doc(db, 'issuedDocuments', documentId);
+  const rawStatus = String(docRecord.status || '').toLowerCase();
+  const normalizedStatus: 'issued' | 'cancelled' | 'reissued' =
+    rawStatus.includes('cancel') || rawStatus.includes('reject')
+      ? 'cancelled'
+      : rawStatus.includes('reissue')
+        ? 'reissued'
+        : 'issued';
+  try {
+    const existing = await getDoc(ref).catch(() => null);
+    if (existing?.exists()) {
+      // Immutable snapshot fields MUST remain untouched; only cancel/reissue transitions allowed
+      if (normalizedStatus === 'issued') return { ok: true };
+      await updateDoc(ref, {
+        status: normalizedStatus,
+        ...(docRecord.cancelReason ? { cancelReason: String(docRecord.cancelReason).slice(0, 400) } : {}),
+        ...(docRecord.cancelledBy ? { cancelledBy: String(docRecord.cancelledBy).slice(0, 120) } : {}),
+        ...(docRecord.cancelledAt ? { cancelledAt: String(docRecord.cancelledAt).slice(0, 64) } : {}),
+        updatedAt: serverTimestamp(),
+      });
+      return { ok: true };
+    }
+    const rawSnapshot =
+      typeof snapMap.__ref_snapshot_json === 'string' && snapMap.__ref_snapshot_json
+        ? snapMap.__ref_snapshot_json
+        : typeof snapMap.referenceSnapshotJson === 'string' && snapMap.referenceSnapshotJson
+          ? snapMap.referenceSnapshotJson
+          : JSON.stringify(snapMap);
+    const resolvedVersion = Math.max(
+      1,
+      Math.min(1000, Math.trunc(Number(docRecord.version ?? (Number(docRecord.reissueCount || 0) + 1)) || 1))
+    );
+    await setDoc(ref, {
+      documentId,
+      serialNumber: String(docRecord.documentNumber || documentId).slice(0, 96),
+      schoolId,
+      studentId,
+      templateId,
+      category: mapTemplateIdToDocCategory(resolvedTemplateId || docRecord.category),
+      academicYear: String(docRecord.academicYear || snapMap.academicYear || new Date().getFullYear()).slice(0, 32),
+      version: resolvedVersion,
+      status: normalizedStatus,
+      docTitleBn: String(docRecord.docTitleBn || docRecord.titleBn || 'বিদ্যালয় সনদপত্র').slice(0, 160),
+      docTitleEn: String(docRecord.docTitleEn || docRecord.titleEn || 'School Document').slice(0, 160),
+      studentNameBn: String(docRecord.targetNameBn || '').slice(0, 160),
+      issueDate: String(docRecord.issueDate || new Date().toISOString().slice(0, 10)).slice(0, 32),
+      issuedBy: String(docRecord.issuedBy || 'Admin').slice(0, 120),
+      ...(docRecord.previousDocumentId || docRecord.reissueOfDocNumber
+        ? { previousDocumentId: String(docRecord.previousDocumentId || docRecord.reissueOfDocNumber).slice(0, 96) }
+        : {}),
+      ...(docRecord.cancelReason ? { cancelReason: String(docRecord.cancelReason).slice(0, 400) } : {}),
+      snapshotJson: rawSnapshot.slice(0, 840000),
+      ownerUid: user.uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to sync issued document.',
+    };
+  }
+}
+
+export async function fetchDocumentApplicationsFromFirestore(
+  schoolId: string,
+  role: Role
+): Promise<Array<Record<string, unknown>>> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return [];
+  const safeSchool = sanitizeFirestoreId(schoolId);
+  if (!safeSchool) return [];
+  try {
+    const constraints: QueryConstraint[] = [where('schoolId', '==', safeSchool)];
+    if (role === 'guardian') {
+      constraints.push(where('requestedByUid', '==', user.uid));
+    }
+    constraints.push(limit(100));
+    const snap = await getDocs(query(collection(db, 'documentApplications'), ...constraints));
+    return snap.docs.map((d) => {
+      const raw = d.data() as Record<string, unknown>;
+      const cat = String(raw.category || 'certificate');
+      const titleMap: Record<string, string> = {
+        certificate: 'প্রত্যয়নপত্র',
+        marksheet: 'মার্কশিট',
+        promotion_testimonial: 'প্রশংসা পত্র / শ্রেণি উত্তীর্ণের সনদ',
+        transfer_certificate: 'ছাড়পত্র (Transfer Certificate)',
+        preprimary_certificate: 'প্রাক-প্রাথমিক সমাপ্তি প্রত্যয়নপত্র',
+      };
+      const toIso = (val: unknown): string => {
+        if (val && typeof (val as { toDate?: () => Date }).toDate === 'function') {
+          try {
+            return (val as { toDate: () => Date }).toDate().toISOString();
+          } catch {
+            // fallback
+          }
+        }
+        return typeof val === 'string' && val ? val : new Date().toISOString();
+      };
+      return {
+        id: String(raw.applicationId || d.id),
+        schoolId: String(raw.schoolId || safeSchool),
+        studentId: String(raw.studentId || ''),
+        studentPermanentId: String(raw.studentId || ''),
+        studentNameBn: String(raw.studentNameBn || ''),
+        studentClassName: String(raw.className || ''),
+        parentUid: String(raw.requestedByUid || ''),
+        parentName: String(raw.requestedByName || ''),
+        requestedCategory: cat,
+        requestedTemplateId: String(raw.templateId || 'cert_v1_green_pill'),
+        requestedTitleBn: titleMap[cat] || 'প্রত্যয়নপত্র',
+        reason: String(raw.reason || ''),
+        status: String(raw.status || 'pending'),
+        reviewNote: raw.reviewNote ? String(raw.reviewNote) : undefined,
+        reviewedBy: raw.reviewedBy ? String(raw.reviewedBy) : undefined,
+        issuedDocumentId: raw.issuedDocumentId ? String(raw.issuedDocumentId) : undefined,
+        createdAt: toIso(raw.createdAt),
+        updatedAt: toIso(raw.updatedAt),
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function syncDocumentApplicationToFirestore(app: {
+  id: string;
+  schoolId: string;
+  studentId: string;
+  studentNameBn: string;
+  className?: string;
+  roll?: number;
+  requestedByName: string;
+  category: string;
+  templateId?: string;
+  reason: string;
+  status: 'pending' | 'approved' | 'rejected' | 'issued';
+  reviewNote?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  issuedDocumentId?: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    return { ok: false, error: 'Verified Firebase session required.' };
+  }
+  const applicationId = sanitizeFirestoreId(app.id);
+  const schoolId = sanitizeFirestoreId(app.schoolId);
+  const studentId = sanitizeFirestoreId(app.studentId);
+  if (!applicationId || !schoolId || !studentId) {
+    return { ok: false, error: 'Invalid application identifiers.' };
+  }
+  const ref = doc(db, 'documentApplications', applicationId);
+  try {
+    const existing = await getDoc(ref).catch(() => null);
+    if (existing?.exists()) {
+      await updateDoc(ref, {
+        status: app.status,
+        ...(app.reviewNote ? { reviewNote: String(app.reviewNote).slice(0, 400) } : {}),
+        ...(app.reviewedBy ? { reviewedBy: String(app.reviewedBy).slice(0, 120) } : {}),
+        ...(app.reviewedAt ? { reviewedAt: String(app.reviewedAt).slice(0, 64) } : {}),
+        ...(app.issuedDocumentId
+          ? { issuedDocumentId: String(app.issuedDocumentId).slice(0, 96) }
+          : {}),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        applicationId,
+        schoolId,
+        studentId,
+        studentNameBn: String(app.studentNameBn || '').slice(0, 160),
+        className: String(app.className || '').slice(0, 64),
+        roll: Math.max(0, Math.min(99999, Math.trunc(Number(app.roll) || 0))),
+        requestedByUid: user.uid,
+        requestedByName: String(app.requestedByName || 'Guardian').slice(0, 120),
+        category: mapTemplateIdToDocCategory(app.templateId || app.category),
+        ...(app.templateId ? { templateId: String(app.templateId).slice(0, 64) } : {}),
+        reason: String(app.reason || 'Document request').slice(0, 600),
+        status: 'pending',
+        ownerUid: user.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to sync document application.',
+    };
+  }
+}
+
+export async function appendDocumentAuditLogToFirestore(entry: {
+  schoolId: string;
+  documentId: string;
+  serialNumber: string;
+  action: string;
+  actorName: string;
+  actorRole: string;
+  note: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    return { ok: false, error: 'Verified Firebase session required.' };
+  }
+  const schoolId = sanitizeFirestoreId(entry.schoolId);
+  const documentId = sanitizeFirestoreId(entry.documentId || 'general');
+  const logId = sanitizeFirestoreId(`dlog_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
+  if (!schoolId || !logId) return { ok: false, error: 'Invalid audit log identifiers.' };
+  try {
+    await setDoc(doc(db, 'documentAuditLogs', logId), {
+      logId,
+      schoolId,
+      documentId,
+      serialNumber: String(entry.serialNumber || documentId).slice(0, 96),
+      action: String(entry.action || 'UPDATED').slice(0, 64),
+      actorName: String(entry.actorName || 'User').slice(0, 120),
+      actorRole: String(entry.actorRole || 'staff').slice(0, 32),
+      note: String(entry.note || '-').slice(0, 500),
+      timestampIso: new Date().toISOString(),
+      ownerUid: user.uid,
+      createdAt: serverTimestamp(),
+    });
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to append document audit log.',
+    };
+  }
+}
 

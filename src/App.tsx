@@ -263,17 +263,22 @@ import { NewTeacherRegistrationModal } from './components/TeacherGovernanceModal
 import { ParentRegistrationModal } from './components/ParentRegistrationModal';
 import { UserProfileManagerModal } from './components/UserProfileManagerModal';
 import { ContactAdminModal } from './components/ContactAdminModal';
-import { ResultPublicationControlCenter } from './components/ResultPublicationControlCenter';
+import { ResultPublicationControlCenter, type ControlSubTab } from './components/ResultPublicationControlCenter';
 import { ParentResultPortalPanel } from './components/ParentResultPortalPanel';
 import { PublicResultVerificationPortal } from './components/PublicResultVerificationPortal';
+import { PublicDocumentVerificationModal } from './components/PublicDocumentVerificationModal';
+import { syncPublicDocumentVerificationSummary } from './utils/documentSyncClient';
+import { syncIssuedDocumentToFirestore } from './firebaseCollections';
 import {
   buildResultAnnouncementPayloads,
   buildResultPublicationId,
   buildStudentDigitalMarksheet,
   createDefaultResultPublicationSettings,
   createPublishedResultVersion,
+  type ResultMarkSnapshotEntry,
   type ResultPublicationRecord,
   type ResultPublicationSettings,
+  type ResultVersionSnapshot,
   type SpecialMarkStatus,
 } from './utils/resultPublicationEngine';
 import { TeacherStudentAdmissionModal } from './components/TeacherStudentAdmissionModal';
@@ -331,6 +336,7 @@ import {
   deleteInstitutionClassFromFirestore,
   deleteSchoolSubjectFromFirestore,
   executeClientCascadeDelete,
+  fetchResultVersionsFromFirestore,
   hydrateFirestoreCollections,
   loadFirestoreUserPreferences,
   recordActivityLogInFirestore,
@@ -439,8 +445,10 @@ import {
 } from './utils/unifiedLoginEngine';
 import {
   authorizedApiFetch,
+  clearMirrorUnavailableCooldown,
   clearPortalApiToken,
   hasVerifiedFirebaseAuthSession,
+  isMirrorUnavailableResponse,
   loadPortalApiToken,
   savePortalApiToken,
 } from './utils/apiAuthClient';
@@ -827,6 +835,8 @@ export default function App() {
   });
   const [publicResultPortalOpen, setPublicResultPortalOpen] = useState(false);
   const [verifyResultQueryId, setVerifyResultQueryId] = useState('');
+  const [publicDocPortalOpen, setPublicDocPortalOpen] = useState(false);
+  const [verifyDocSerial, setVerifyDocSerial] = useState('');
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -853,6 +863,11 @@ export default function App() {
     if (verId && verId.trim()) {
       setVerifyResultQueryId(verId.trim());
       setPublicResultPortalOpen(true);
+    }
+    const docSerial = params.get('verifyDoc');
+    if (docSerial && docSerial.trim()) {
+      setVerifyDocSerial(docSerial.trim());
+      setPublicDocPortalOpen(true);
     }
   }, []);
   const [schools, setSchools] = useState<SchoolRecord[]>(() => {
@@ -1954,6 +1969,7 @@ export default function App() {
               duplicate?: boolean;
               errorCode?: string;
               error?: string;
+              mirrorUnavailable?: boolean;
               serverItem?: Record<string, unknown>;
             })
           : ({} as {
@@ -1961,8 +1977,24 @@ export default function App() {
               duplicate?: boolean;
               errorCode?: string;
               error?: string;
+              mirrorUnavailable?: boolean;
               serverItem?: Record<string, unknown>;
             });
+        const isMirrorUnavailable =
+          isMirrorUnavailableResponse(resp) ||
+          data.mirrorUnavailable === true ||
+          (!isJsonResp && (resp.status === 200 || resp.status === 302)) ||
+          (resp.status === 503 &&
+            (data.error === 'STATIC_HOST_NO_BACKEND' || data.error === 'PREVIEW_AUTH_GATE'));
+        if (isMirrorUnavailable) {
+          return {
+            ok: false,
+            errorCode: 'MIRROR_UNAVAILABLE',
+            errorMessage:
+              data.error ||
+              'Backend mirror unavailable or auth-gated; Cloud Firestore is authoritative.',
+          };
+        }
         if (resp.status === 409 && data.errorCode === 'SYNC_CONFLICT') {
           return {
             ok: false,
@@ -2174,7 +2206,11 @@ export default function App() {
       }
 
       if (decision.returnOk) {
-        if (decision.status === 'synced_firestore_authoritative' && srvOutcome.errorMessage) {
+        if (
+          decision.status === 'synced_firestore_authoritative' &&
+          srvOutcome.errorMessage &&
+          srvOutcome.errorCode !== 'MIRROR_UNAVAILABLE'
+        ) {
           console.warn(
             `[PSMS] Firestore saved "${options.collection}"; backend mirror warning: ${srvOutcome.errorMessage}`
           );
@@ -2253,7 +2289,24 @@ export default function App() {
       if (authStatus !== 'authenticated') return;
       if (isOffline || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
 
+      if (force) {
+        clearMirrorUnavailableCooldown();
+      }
       const isCentral = authenticatedSession?.role === 'central_admin';
+      const hasVerifiedAuthAtStart = Boolean(auth.currentUser?.emailVerified);
+      const isStaleMirrorTrap = (q: QueuedCloudMutation): boolean => {
+        if (!hasVerifiedAuthAtStart || q.needsFirestoreSync !== false) return false;
+        const err = (q.lastError || '').toLowerCase();
+        return (
+          err.includes('failed to fetch') ||
+          err.includes('http 200') ||
+          err.includes('http 302') ||
+          err.includes('http 503') ||
+          err.includes('preview_auth_gate') ||
+          err.includes('static_host_no_backend') ||
+          err.includes('mirror unavailable')
+        );
+      };
       const currentQueue = [...offlineSyncQueueRef.current];
       const otherScopeItems = currentQueue.filter(
         (q) => !isCentral && q.schoolScopeKey && q.schoolScopeKey !== activeSchoolScopeKey
@@ -2263,8 +2316,8 @@ export default function App() {
       );
       if (scopedPending.length === 0) return;
 
-      const eligibleExists = scopedPending.some((q) =>
-        isOperationEligibleForRetry(q, Date.now(), force)
+      const eligibleExists = scopedPending.some(
+        (q) => isOperationEligibleForRetry(q, Date.now(), force) || isStaleMirrorTrap(q)
       );
       if (!eligibleExists) return;
 
@@ -2278,7 +2331,7 @@ export default function App() {
 
       try {
         for (const q of scopedPending) {
-          if (!isOperationEligibleForRetry(q, Date.now(), force)) {
+          if (!isOperationEligibleForRetry(q, Date.now(), force) && !isStaleMirrorTrap(q)) {
             remainingScoped.push(q);
             continue;
           }
@@ -2574,15 +2627,27 @@ export default function App() {
     if (typeof window === 'undefined' || authStatus !== 'authenticated') return;
     const intervalId = window.setInterval(() => {
       if (isOffline || navigator.onLine === false) return;
-      const hasRetryable = offlineSyncQueueRef.current.some(
-        (q) =>
-          q.status !== 'conflict' &&
-          (q.attempts ?? 0) < 6 &&
-          (authenticatedSession?.role === 'central_admin' ||
-            !q.schoolScopeKey ||
-            q.schoolScopeKey === activeSchoolScopeKey) &&
-          isOperationEligibleForRetry(q, Date.now(), false)
-      );
+      const hasVerifiedAuth = Boolean(auth.currentUser?.emailVerified);
+      const hasRetryable = offlineSyncQueueRef.current.some((q) => {
+        if (q.status === 'conflict') return false;
+        const inScope =
+          authenticatedSession?.role === 'central_admin' ||
+          !q.schoolScopeKey ||
+          q.schoolScopeKey === activeSchoolScopeKey;
+        if (!inScope) return false;
+        const err = (q.lastError || '').toLowerCase();
+        const staleMirrorTrap =
+          hasVerifiedAuth &&
+          q.needsFirestoreSync === false &&
+          (err.includes('failed to fetch') ||
+            err.includes('http 200') ||
+            err.includes('http 302') ||
+            err.includes('http 503') ||
+            err.includes('preview_auth_gate') ||
+            err.includes('static_host_no_backend') ||
+            err.includes('mirror unavailable'));
+        return staleMirrorTrap || ((q.attempts ?? 0) < 6 && isOperationEligibleForRetry(q, Date.now(), false));
+      });
       if (hasRetryable) {
         void flushOfflineSyncQueue(false);
       }
@@ -3288,7 +3353,7 @@ export default function App() {
       let fsFailed = false;
       try {
         const resp = await authorizedApiFetch('/api/data/bootstrap');
-        if (!cancelled && resp.ok) {
+        if (!cancelled && resp.ok && !isMirrorUnavailableResponse(resp)) {
           const payload = (await resp.json().catch(() => null)) as {
             ok?: boolean;
             data?: Record<string, unknown>;
@@ -3462,11 +3527,17 @@ export default function App() {
             return;
           }
           apiFailed = true;
+        } else if (!resp.ok && isMirrorUnavailableResponse(resp)) {
+          if (!auth.currentUser?.emailVerified) {
+            apiFailed = true;
+          }
         } else if (!resp.ok && resp.status >= 500) {
           apiFailed = true;
         }
       } catch {
-        apiFailed = true;
+        if (!auth.currentUser?.emailVerified) {
+          apiFailed = true;
+        }
       }
 
       if (!cancelled && auth.currentUser?.emailVerified) {
@@ -6758,6 +6829,54 @@ export default function App() {
         errorEn?: string;
       };
       if (!resp.ok || !data.ok) {
+        const mirrorUnavailable = isMirrorUnavailableResponse(resp);
+        if (!firebaseSaved && auth.currentUser?.emailVerified && mirrorUnavailable) {
+          const [fsSchoolRes, fsAppRes] = await Promise.all([
+            syncSchoolToFirestore(schoolWithUid),
+            submitApplicationToFirestore(newSchoolReq, 'school_admin'),
+          ]);
+          if (fsSchoolRes.ok && fsAppRes.ok) {
+            setRtdbSyncStatus('synced');
+            setRtdbSyncTick((v) => v + 1);
+            appendAuditLog({
+              who:
+                schoolWithUid.registrationMethod === 'MANUAL'
+                  ? `${CENTRAL_ADMIN_CREDENTIALS.displayNameBn} (Central Admin)`
+                  : `${schoolWithUid.headTeacher} (Online Applicant)`,
+              role: 'central_admin',
+              what: `নতুন বিদ্যালয় নিবন্ধন (${schoolWithUid.registrationMethod} · ${schoolWithUid.schoolType})`,
+              targetName: `${schoolWithUid.nameBn} (${schoolWithUid.code})`,
+              schoolId: schoolWithUid.id,
+              requestId: `REG-${schoolWithUid.code}`,
+              oldValue: 'None',
+              newValue: `${schoolWithUid.status} (${schoolWithUid.addressSource})`,
+            });
+            showToast(
+              b(
+                `${schoolWithUid.nameBn} সরাসরি ক্লাউড Firestore-এ নিবন্ধিত হয়েছে।`,
+                `${schoolWithUid.nameEn} saved directly to Cloud Firestore.`,
+                lang
+              )
+            );
+            return {
+              ok: true,
+              verificationEmailSent,
+              verificationErrorMessage,
+              verificationEmail: cleanEmail || undefined,
+            };
+          }
+          setSchools((prev) => prev.filter((s) => s.id !== schoolWithUid.id));
+          setRequests((prev) => prev.filter((r) => r.id !== newSchoolReq.id));
+          setRtdbSyncStatus('error');
+          setRtdbSyncTick((v) => v + 1);
+          const fsErrMsg = mapFirebaseAuthErrorMessage(
+            (!fsSchoolRes.ok ? fsSchoolRes.errorMessage : fsAppRes.errorMessage) ||
+              'Cloud Firestore save failed.',
+            lang
+          );
+          showToast(fsErrMsg);
+          return { ok: false, error: fsErrMsg };
+        }
         if (firebaseSaved && resp.status !== 409) {
           setRtdbSyncStatus('synced');
           setRtdbSyncTick((v) => v + 1);
@@ -6826,6 +6945,42 @@ export default function App() {
         verificationEmail: cleanEmail || undefined,
       };
     } catch {
+      if (!firebaseSaved && auth.currentUser?.emailVerified) {
+        const [fsSchoolRes, fsAppRes] = await Promise.all([
+          syncSchoolToFirestore(schoolWithUid),
+          submitApplicationToFirestore(newSchoolReq, 'school_admin'),
+        ]);
+        if (fsSchoolRes.ok && fsAppRes.ok) {
+          setRtdbSyncStatus('synced');
+          setRtdbSyncTick((v) => v + 1);
+          appendAuditLog({
+            who:
+              schoolWithUid.registrationMethod === 'MANUAL'
+                ? `${CENTRAL_ADMIN_CREDENTIALS.displayNameBn} (Central Admin)`
+                : `${schoolWithUid.headTeacher} (Online Applicant)`,
+            role: 'central_admin',
+            what: `নতুন বিদ্যালয় নিবন্ধন (${schoolWithUid.registrationMethod} · ${schoolWithUid.schoolType})`,
+            targetName: `${schoolWithUid.nameBn} (${schoolWithUid.code})`,
+            schoolId: schoolWithUid.id,
+            requestId: `REG-${schoolWithUid.code}`,
+            oldValue: 'None',
+            newValue: `${schoolWithUid.status} (${schoolWithUid.addressSource})`,
+          });
+          showToast(
+            b(
+              `${schoolWithUid.nameBn} সরাসরি ক্লাউড Firestore-এ নিবন্ধিত হয়েছে।`,
+              `${schoolWithUid.nameEn} saved directly to Cloud Firestore.`,
+              lang
+            )
+          );
+          return {
+            ok: true,
+            verificationEmailSent,
+            verificationErrorMessage,
+            verificationEmail: cleanEmail || undefined,
+          };
+        }
+      }
       if (firebaseSaved) {
         setRtdbSyncStatus('synced');
         setRtdbSyncTick((v) => v + 1);
@@ -13799,14 +13954,21 @@ export default function App() {
       collection: 'officialDocuments',
       prevList: prevDocs,
       nextList: nextDocs,
-      firestoreSyncItem: (docItem) =>
-        syncSchoolConfigToFirestore(
+      firestoreSyncItem: (docItem) => {
+        const sc = schools.find((s) => s.id === docItem.schoolId);
+        const lowerStatus = String(docItem.status || '').toLowerCase();
+        if (lowerStatus !== 'draft' && lowerStatus !== 'pending approval') {
+          void syncIssuedDocumentToFirestore(docItem as unknown as Parameters<typeof syncIssuedDocumentToFirestore>[0]);
+          void syncPublicDocumentVerificationSummary(docItem, sc?.nameBn ?? '');
+        }
+        return syncSchoolConfigToFirestore(
           'official_doc',
           docItem.id,
           docItem.schoolId || 'global',
           docItem as unknown as Record<string, unknown>
-        ),
-      firestoreDeleteItem: (docItem) => deleteFirestoreDocStrict('school_configs', docItem.id),
+        );
+      },
+      // Strictly NO deletion of issued official documents (cancel with reason + reissue only)
       successToast: toastMessage,
       onRollback: () => setOfficialDocuments(prevDocs),
     });
@@ -14494,6 +14656,42 @@ export default function App() {
     await flushOfflineSyncQueue(true);
   };
 
+  const handleClearStaleMirrorQueue = () => {
+    if (!auth.currentUser?.emailVerified) return;
+    const isCentral = authenticatedSession?.role === 'central_admin';
+    const removedItems: QueuedCloudMutation[] = [];
+    offlineSyncQueueRef.current = offlineSyncQueueRef.current.filter((q) => {
+      const inScope = isCentral || !q.schoolScopeKey || q.schoolScopeKey === activeSchoolScopeKey;
+      if (inScope && q.needsFirestoreSync === false) {
+        removedItems.push(q);
+        return false;
+      }
+      return true;
+    });
+    if (removedItems.length === 0) return;
+    persistQueueSnapshot();
+    removedItems.forEach((item) => {
+      recordSyncHistory({
+        operationId: item.operationId || generateOperationId(),
+        schoolScopeKey: item.schoolScopeKey || activeSchoolScopeKey,
+        collection: item.collection,
+        action: item.action,
+        outcome: 'duplicate_ignored',
+        detail: 'Cleared stale server-mirror-only item (Firestore authoritative)',
+      });
+    });
+    if (offlineSyncQueueRef.current.length === 0) {
+      setRtdbSyncStatus('synced');
+    }
+    showToast(
+      b(
+        `${removedItems.length}টি পুরোনো সার্ভার-মিরর কিউ এন্ট্রি পরিষ্কার করা হয়েছে (ক্লাউড Firestore অক্ষুণ্ণ রয়েছে)।`,
+        `Cleared ${removedItems.length} stale server-mirror queue item(s) (Cloud Firestore unchanged).`,
+        lang
+      )
+    );
+  };
+
   const settingsCenterElement = (
     <Suspense
       fallback={
@@ -14548,6 +14746,8 @@ export default function App() {
           onResolveConflictKeepLocal={handleResolveConflictKeepLocal}
           onResolveConflictAcceptCloud={handleResolveConflictAcceptCloud}
           onRetryFailedItem={handleRetryFailedQueueItem}
+          hasVerifiedFirebaseAuth={Boolean(auth.currentUser?.emailVerified)}
+          onClearMirrorOnlyItems={handleClearStaleMirrorQueue}
         />
       }
       role={role}
@@ -15028,6 +15228,13 @@ export default function App() {
                 isOffline={isOffline}
                 pendingSyncCount={pendingSyncCount}
                 onToggleOffline={handleToggleOffline}
+                onOpenSyncCenter={() => {
+                  setActiveTab('settings');
+                  setCentralNavVersion((v) => v + 1);
+                  if (!isOffline && pendingSyncCount > 0) {
+                    void flushOfflineSyncQueue(true);
+                  }
+                }}
                 guardianChildren={guardianChildren}
                 selectedChildId={activeGuardianChild?.id ?? ''}
                 onSelectChild={(id) => setSelectedChildId(id)}
@@ -15516,306 +15723,836 @@ export default function App() {
               onCollectFee={handleCollectFee}
               onAddFeeRecord={handleAddFeeRecord}
               resultPublicationElement={
-                schoolAdminOwnSchool ? (
-                  <ResultPublicationControlCenter
-                    lang={lang}
-                    school={schoolAdminOwnSchool}
-                    exams={schoolAdminExams}
-                    students={schoolAdminStudents}
-                    publications={resultPublications.filter((p) => p.schoolId === schoolAdminOwnSchool.id)}
-                    settings={
-                      resultSettingsBySchool[schoolAdminOwnSchool.id] ??
-                      createDefaultResultPublicationSettings(schoolAdminOwnSchool.id)
-                    }
-                    resultAuditLogs={resultAuditLogs.filter((l) => l.schoolId === schoolAdminOwnSchool.id)}
-                    gradingRules={gradingRules}
-                    actorName={schoolAdminOwnSchool.headTeacher || 'School Admin'}
-                    onUpdateSettings={(next) =>
-                      setResultSettingsBySchool((prev) => ({ ...prev, [schoolAdminOwnSchool.id]: next }))
-                    }
-                    onApproveResult={(examId) => {
-                      const ex = schoolAdminExams.find((e) => e.id === examId);
-                      if (!ex) return;
-                      const nowIso = new Date().toISOString();
-                      const pubId = buildResultPublicationId(schoolAdminOwnSchool.id, examId);
-                      const effSettings =
-                        resultSettingsBySchool[schoolAdminOwnSchool.id] ??
-                        createDefaultResultPublicationSettings(schoolAdminOwnSchool.id);
-                      const existing = resultPublications.find((p) => p.id === pubId);
-                      const nextRec: ResultPublicationRecord = existing
-                        ? { ...existing, status: 'approved', approvedAt: nowIso, approvedBy: schoolAdminOwnSchool.headTeacher || 'School Admin', updatedAt: nowIso }
-                        : {
-                            id: pubId,
-                            schoolId: schoolAdminOwnSchool.id,
-                            examId: ex.id,
-                            examTitleBn: ex.titleBn,
-                            examTitleEn: ex.titleEn,
-                            className: ex.className,
-                            academicYear: ex.academicYear ?? String(new Date().getFullYear()),
-                            status: 'approved',
-                            approvedAt: nowIso,
-                            approvedBy: schoolAdminOwnSchool.headTeacher || 'School Admin',
-                            currentVersion: 0,
-                            versions: [],
-                            updatedAt: nowIso,
-                          };
-                      setResultPublications((prev) => [...prev.filter((p) => p.id !== pubId), nextRec]);
-                      void syncResultPublicationToFirestore(nextRec, {
-                        publicPortalEnabled: effSettings.publicPortalEnabled,
-                        showMeritList: effSettings.showMeritList,
-                      }).then((res) => {
-                        if (!res.ok) {
-                          showToast(b(`ক্লাউড সিঙ্ক ব্যর্থ: ${res.error ?? ''}`, `Cloud sync failed: ${res.error ?? ''}`, lang));
-                        }
-                      });
-                    }}
-                    onSchedulePublish={(examId, scheduledIso) => {
-                      const ex = schoolAdminExams.find((e) => e.id === examId);
-                      if (!ex) return;
-                      const nowIso = new Date().toISOString();
-                      const pubId = buildResultPublicationId(schoolAdminOwnSchool.id, examId);
-                      const effSettings =
-                        resultSettingsBySchool[schoolAdminOwnSchool.id] ??
-                        createDefaultResultPublicationSettings(schoolAdminOwnSchool.id);
-                      const existing = resultPublications.find((p) => p.id === pubId);
-                      const nextRec: ResultPublicationRecord = existing
-                        ? { ...existing, status: 'scheduled', scheduledPublishAt: scheduledIso, updatedAt: nowIso }
-                        : {
-                            id: pubId,
-                            schoolId: schoolAdminOwnSchool.id,
-                            examId: ex.id,
-                            examTitleBn: ex.titleBn,
-                            examTitleEn: ex.titleEn,
-                            className: ex.className,
-                            academicYear: ex.academicYear ?? String(new Date().getFullYear()),
-                            status: 'scheduled',
-                            scheduledPublishAt: scheduledIso,
-                            currentVersion: 0,
-                            versions: [],
-                            updatedAt: nowIso,
-                          };
-                      setResultPublications((prev) => [...prev.filter((p) => p.id !== pubId), nextRec]);
-                      void syncResultPublicationToFirestore(nextRec, {
-                        publicPortalEnabled: effSettings.publicPortalEnabled,
-                        showMeritList: effSettings.showMeritList,
-                      }).then((res) => {
-                        if (!res.ok) {
-                          showToast(b(`শিডিউল ক্লাউড সিঙ্ক ব্যর্থ: ${res.error ?? ''}`, `Schedule cloud sync failed: ${res.error ?? ''}`, lang));
-                        }
-                      });
-                    }}
-                    onPublishResult={(examId, revisionReason) => {
-                      const ex = schoolAdminExams.find((e) => e.id === examId);
-                      if (!ex) return;
-                      const pubId = buildResultPublicationId(schoolAdminOwnSchool.id, examId);
-                      const existing = resultPublications.find((p) => p.id === pubId);
-                      const effSettings =
-                        resultSettingsBySchool[schoolAdminOwnSchool.id] ??
-                        createDefaultResultPublicationSettings(schoolAdminOwnSchool.id);
-                      const built = createPublishedResultVersion({
-                        existing,
-                        school: schoolAdminOwnSchool,
-                        exam: ex,
-                        settings: effSettings,
-                        actorName: schoolAdminOwnSchool.headTeacher || 'School Admin',
-                        actorRole: 'school_admin',
-                        revisionReason,
-                      });
-                      if (!built.ok || !built.record || !built.version) {
-                        showToast(b(built.errorBn || 'প্রকাশ ব্যর্থ হয়েছে', built.errorEn || 'Publication failed', lang));
-                        return;
-                      }
-                      const nextRec = built.record;
-                      const nextVer = built.version;
-                      setResultPublications((prev) => [...prev.filter((p) => p.id !== pubId), nextRec]);
-                      handleToggleExamStatus(examId, 'published', revisionReason || 'Published via Result Control Center');
-                      if (effSettings.publishAnnouncement) {
-                        const announce = buildResultAnnouncementPayloads({
-                          school: schoolAdminOwnSchool,
-                          exam: ex,
-                          publication: nextRec,
-                          settings: effSettings,
-                          actorName: schoolAdminOwnSchool.headTeacher || 'School Admin',
-                          baseUrl: typeof window !== 'undefined' ? window.location.origin : '',
-                        });
-                        setNotices((prev) => [announce.notice, ...prev]);
-                        setNotifications((prev) => [...announce.notifications, ...prev]);
-                        void syncNoticeToFirestore(announce.notice);
-                      }
-                      setResultAuditLogs((prev) => [
-                        {
-                          id: `raud-pub-${Date.now()}`,
-                          schoolId: schoolAdminOwnSchool.id,
-                          examId: ex.id,
-                          className: ex.className,
-                          subjectEn: 'ALL',
-                          actorName: schoolAdminOwnSchool.headTeacher || 'School Admin',
-                          actorRole: 'school_admin',
-                          action: 'published',
-                          timestamp: new Date().toISOString().replace('T', ' ').slice(0, 16),
-                          note: `Published v${nextRec.currentVersion} (${nextRec.currentVerificationId}): ${revisionReason || 'Initial publication'}`,
-                        },
-                        ...prev,
-                      ]);
-                      // Persist publication metadata + immutable version snapshot to Firestore
-                      void syncResultPublicationToFirestore(nextRec, {
-                        publicPortalEnabled: effSettings.publicPortalEnabled,
-                        showMeritList: effSettings.showMeritList,
-                      }).then(async (pubRes) => {
-                        if (!pubRes.ok) {
-                          showToast(b(`Firestore প্রকাশ সিঙ্ক ব্যর্থ: ${pubRes.error ?? ''}`, `Firestore publish sync failed: ${pubRes.error ?? ''}`, lang));
-                          return;
-                        }
-                        const verRes = await syncResultVersionToFirestore(
-                          pubId,
-                          schoolAdminOwnSchool.id,
-                          ex.id,
-                          {
-                            versionNumber: nextVer.versionNumber,
-                            verificationId: nextVer.verificationId,
-                            status: nextVer.status === 'republished' ? 'republished' : 'published',
-                            revisionReason: nextVer.revisionReason,
-                            publishedBy: nextVer.publishedBy,
-                            publishedAt: nextVer.publishedAt,
-                            changedCount: nextVer.changedCount,
-                            entries: nextVer.entries as unknown as Array<Record<string, unknown>>,
-                          }
-                        );
-                        if (!verRes.ok) {
-                          showToast(b(`ভার্সন আর্কাইভ সিঙ্ক ব্যর্থ: ${verRes.error ?? ''}`, `Version archive sync failed: ${verRes.error ?? ''}`, lang));
-                        }
-                      });
-                      // Push strictly PII-stripped snapshot to rate-limited public result API
-                      if (effSettings.publicPortalEnabled) {
-                        const examStudentIds = Array.from(new Set(ex.entries.map((e) => e.studentId)));
-                        const publicRecords = examStudentIds
-                          .map((sid) => {
-                            const stu = schoolAdminStudents.find((s) => s.id === sid);
-                            if (!stu) return null;
-                            const ms = buildStudentDigitalMarksheet({
-                              school: schoolAdminOwnSchool,
-                              exam: ex,
-                              student: stu,
-                              allStudents: schoolAdminStudents,
-                              publication: nextRec,
-                              settings: effSettings,
-                              gradingRules,
-                              originUrl: typeof window !== 'undefined' ? window.location.origin : '',
-                            });
-                            if (!ms) return null;
-                            return {
-                              verificationId: ms.verificationId,
-                              studentNameBn: ms.studentNameBn,
-                              studentNameEn: ms.studentNameEn,
-                              className: ms.className,
-                              section: ms.section,
-                              roll: ms.roll,
-                              subjects: ms.subjects.map((sub) => ({
-                                subjectEn: sub.subjectEn,
-                                subjectBn: sub.subjectBn,
-                                obtained: sub.obtained,
-                                fullMarks: sub.fullMarks,
-                                passMarks: sub.passMarks,
-                                letterGrade: sub.letterGrade,
-                                gpa: sub.gpa,
-                                passed: sub.passed,
-                                absent: sub.absent,
-                                markStatus: sub.markStatus,
-                                written: sub.written,
-                                mcq: sub.mcq,
-                                oral: sub.oral,
-                                continuous: sub.continuous,
-                              })),
-                              totalObtained: ms.totalObtained,
-                              totalFull: ms.totalFull,
-                              percentage: ms.percentage,
-                              gpa: ms.gpa,
-                              letterGrade: ms.letterGrade,
-                              passed: ms.passed,
-                              anyAbsent: ms.anyAbsent,
-                              position: ms.position,
-                            };
-                          })
-                          .filter((item): item is NonNullable<typeof item> => Boolean(item));
-                        void authorizedApiFetch('/api/public-results/sync', {
-                          method: 'POST',
-                          headers: { 'Content-Type': 'application/json' },
-                          body: JSON.stringify({
-                            publicationId: pubId,
-                            schoolId: schoolAdminOwnSchool.id,
-                            schoolCode: schoolAdminOwnSchool.code,
-                            schoolNameBn: schoolAdminOwnSchool.nameBn,
-                            schoolNameEn: schoolAdminOwnSchool.nameEn,
-                            schoolLogoUrl: schoolAdminOwnSchool.logoUrl,
-                            schoolAddress: schoolAdminOwnSchool.fullAddress,
-                            schoolEiin: schoolAdminOwnSchool.eiin,
-                            examId: ex.id,
-                            examTitleBn: ex.titleBn,
-                            examTitleEn: ex.titleEn,
-                            academicYear: nextRec.academicYear,
-                            className: ex.className,
-                            versionNumber: nextRec.currentVersion,
-                            publishedAt: nextRec.publishedAt,
-                            showMeritList: effSettings.showMeritList,
-                            headTeacherLabelBn: effSettings.headTeacherLabelBn,
-                            headTeacherLabelEn: effSettings.headTeacherLabelEn,
-                            classTeacherLabelBn: effSettings.classTeacherLabelBn,
-                            classTeacherLabelEn: effSettings.classTeacherLabelEn,
-                            publicPortalEnabled: true,
-                            status: nextRec.status === 'republished' ? 'republished' : 'published',
-                            records: publicRecords,
-                          }),
-                        })
-                          .then((resp) => {
-                            if (!resp.ok) {
-                              showToast(b('পাবলিক রেজাল্ট সার্ভার সিঙ্ক সম্পন্ন হয়নি।', 'Public result server sync did not succeed.', lang));
-                            }
-                          })
-                          .catch(() => {
-                            showToast(b('পাবলিক রেজাল্ট সার্ভারে সংযোগ করা যায়নি।', 'Could not reach public result server.', lang));
-                          });
-                      } else {
-                        void authorizedApiFetch(`/api/public-results/${encodeURIComponent(pubId)}`, {
-                          method: 'DELETE',
-                        }).catch(() => {});
-                      }
-                    }}
-                    onUnpublishResult={(examId, reason) => {
-                      const pubId = buildResultPublicationId(schoolAdminOwnSchool.id, examId);
-                      const nowIso = new Date().toISOString();
-                      const effSettings =
-                        resultSettingsBySchool[schoolAdminOwnSchool.id] ??
-                        createDefaultResultPublicationSettings(schoolAdminOwnSchool.id);
-                      const target = resultPublications.find((p) => p.id === pubId);
-                      if (target) {
-                        const updated: ResultPublicationRecord = {
-                          ...target,
-                          status: 'unpublished',
-                          unpublishedAt: nowIso,
-                          unpublishedBy: schoolAdminOwnSchool.headTeacher || 'School Admin',
-                          updatedAt: nowIso,
-                        };
-                        setResultPublications((prev) => prev.map((p) => (p.id === pubId ? updated : p)));
-                        void syncResultPublicationToFirestore(updated, {
-                          publicPortalEnabled: false,
-                          showMeritList: effSettings.showMeritList,
-                        }).then((res) => {
-                          if (!res.ok) {
-                            showToast(b(`প্রত্যাহার ক্লাউড সিঙ্ক ব্যর্থ: ${res.error ?? ''}`, `Unpublish cloud sync failed: ${res.error ?? ''}`, lang));
-                          }
-                        });
-                      }
+                schoolAdminOwnSchool ? (() => {
+                  const pushPublicSnapshot = (
+                    ex: ExamRecord,
+                    nextRec: ResultPublicationRecord,
+                    effSettings: ResultPublicationSettings
+                  ) => {
+                    const pubId = nextRec.id;
+                    if (!effSettings.publicPortalEnabled) {
                       void authorizedApiFetch(`/api/public-results/${encodeURIComponent(pubId)}`, {
                         method: 'DELETE',
                       }).catch(() => {});
-                      handleToggleExamStatus(examId, 'held', reason || 'Unpublished from Result Control Center');
-                    }}
-                    onOpenPublicPortal={() => {
-                      setVerifyResultQueryId('');
-                      setPublicResultPortalOpen(true);
-                    }}
-                  />
-                ) : undefined
+                      return;
+                    }
+                    const examStudentIds = Array.from(new Set(ex.entries.map((e) => e.studentId)));
+                    const publicRecords = examStudentIds
+                      .map((sid) => {
+                        const stu = schoolAdminStudents.find((s) => s.id === sid);
+                        if (!stu) return null;
+                        const ms = buildStudentDigitalMarksheet({
+                          school: schoolAdminOwnSchool,
+                          exam: ex,
+                          student: stu,
+                          allStudents: schoolAdminStudents,
+                          publication: nextRec,
+                          settings: effSettings,
+                          gradingRules,
+                          originUrl: typeof window !== 'undefined' ? window.location.origin : '',
+                        });
+                        if (!ms) return null;
+                        return {
+                          verificationId: ms.verificationId,
+                          studentNameBn: ms.studentNameBn,
+                          studentNameEn: ms.studentNameEn,
+                          className: ms.className,
+                          section: ms.section,
+                          roll: ms.roll,
+                          subjects: ms.subjects.map((sub) => ({
+                            subjectEn: sub.subjectEn,
+                            subjectBn: sub.subjectBn,
+                            obtained: sub.obtained,
+                            fullMarks: sub.fullMarks,
+                            passMarks: sub.passMarks,
+                            letterGrade: sub.letterGrade,
+                            gpa: sub.gpa,
+                            passed: sub.passed,
+                            absent: sub.absent,
+                            markStatus: sub.markStatus,
+                            written: sub.written,
+                            mcq: sub.mcq,
+                            oral: sub.oral,
+                            continuous: sub.continuous,
+                          })),
+                          totalObtained: ms.totalObtained,
+                          totalFull: ms.totalFull,
+                          percentage: ms.percentage,
+                          gpa: ms.gpa,
+                          letterGrade: ms.letterGrade,
+                          passed: ms.passed,
+                          anyAbsent: ms.anyAbsent,
+                          position: ms.position,
+                        };
+                      })
+                      .filter((item): item is NonNullable<typeof item> => Boolean(item));
+                    void authorizedApiFetch('/api/public-results/sync', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({
+                        publicationId: pubId,
+                        schoolId: schoolAdminOwnSchool.id,
+                        schoolCode: schoolAdminOwnSchool.code,
+                        schoolNameBn: schoolAdminOwnSchool.nameBn,
+                        schoolNameEn: schoolAdminOwnSchool.nameEn,
+                        schoolLogoUrl: schoolAdminOwnSchool.logoUrl,
+                        schoolAddress: schoolAdminOwnSchool.fullAddress,
+                        schoolEiin: schoolAdminOwnSchool.eiin,
+                        examId: ex.id,
+                        examTitleBn: ex.titleBn,
+                        examTitleEn: ex.titleEn,
+                        academicYear: nextRec.academicYear,
+                        className: ex.className,
+                        versionNumber: nextRec.currentVersion,
+                        publishedAt: nextRec.publishedAt,
+                        showMeritList: effSettings.showMeritList,
+                        headTeacherLabelBn: effSettings.headTeacherLabelBn,
+                        headTeacherLabelEn: effSettings.headTeacherLabelEn,
+                        classTeacherLabelBn: effSettings.classTeacherLabelBn,
+                        classTeacherLabelEn: effSettings.classTeacherLabelEn,
+                        publicPortalEnabled: true,
+                        status: nextRec.status === 'republished' ? 'republished' : 'published',
+                        records: publicRecords,
+                      }),
+                    })
+                      .then((resp) => {
+                        if (!resp.ok) {
+                          showToast(b('পাবলিক রেজাল্ট সার্ভার সিঙ্ক সম্পন্ন হয়নি।', 'Public result server sync did not succeed.', lang));
+                        }
+                      })
+                      .catch(() => {
+                        showToast(b('পাবলিক রেজাল্ট সার্ভারে সংযোগ করা যায়নি।', 'Could not reach public result server.', lang));
+                      });
+                  };
+                  const renderControl = (initialSubTab: ControlSubTab) => (
+                    <ResultPublicationControlCenter
+                      initialSubTab={initialSubTab}
+                      lang={lang}
+                      school={schoolAdminOwnSchool}
+                      exams={schoolAdminExams}
+                      students={schoolAdminStudents}
+                      publications={resultPublications.filter((p) => p.schoolId === schoolAdminOwnSchool.id)}
+                      settings={
+                        resultSettingsBySchool[schoolAdminOwnSchool.id] ??
+                        createDefaultResultPublicationSettings(schoolAdminOwnSchool.id)
+                      }
+                      resultAuditLogs={resultAuditLogs.filter((l) => l.schoolId === schoolAdminOwnSchool.id)}
+                      gradingRules={gradingRules}
+                      actorName={schoolAdminOwnSchool.headTeacher || 'School Admin'}
+                      onRequestLoadVersions={(pubId) => {
+                        void fetchResultVersionsFromFirestore(pubId).then((res) => {
+                          if (!res.ok || res.versions.length === 0) return;
+                          setResultPublications((prev) =>
+                            prev.map((p) => {
+                              if (p.id !== pubId) return p;
+                              const existingNums = new Set(p.versions.map((v) => v.versionNumber));
+                              const hydrated: ResultVersionSnapshot[] = res.versions
+                                .filter((rv) => !existingNums.has(rv.versionNumber))
+                                .map((rv) => ({
+                                  versionNumber: rv.versionNumber,
+                                  verificationId: rv.verificationId,
+                                  status: rv.status,
+                                  publishedAt: rv.publishedAt,
+                                  publishedBy: rv.publishedBy,
+                                  publishedByRole: 'school_admin' as Role,
+                                  revisionReason: rv.revisionReason,
+                                  entries: rv.entries as unknown as ResultMarkSnapshotEntry[],
+                                  settingsSnapshot: {
+                                    showMeritList: true,
+                                    publishStatistics: true,
+                                    publicPortalEnabled: true,
+                                    showSubjectPosition: true,
+                                    headTeacherLabelBn: 'প্রধান শিক্ষক',
+                                    headTeacherLabelEn: 'Head Teacher',
+                                    classTeacherLabelBn: 'শ্রেণিশিক্ষক',
+                                    classTeacherLabelEn: 'Class Teacher',
+                                  },
+                                  changedCount: rv.changedCount,
+                                }));
+                              if (hydrated.length === 0) return p;
+                              const merged = [...p.versions, ...hydrated].sort(
+                                (a, b) => a.versionNumber - b.versionNumber
+                              );
+                              return { ...p, versions: merged };
+                            })
+                          );
+                        });
+                      }}
+                      onUpdateSettings={(next) => {
+                        const prevSettings =
+                          resultSettingsBySchool[schoolAdminOwnSchool.id] ??
+                          createDefaultResultPublicationSettings(schoolAdminOwnSchool.id);
+                        setResultSettingsBySchool((prev) => ({ ...prev, [schoolAdminOwnSchool.id]: next }));
+                        const portalChanged = prevSettings.publicPortalEnabled !== next.publicPortalEnabled;
+                        const meritChanged = prevSettings.showMeritList !== next.showMeritList;
+                        if (portalChanged || meritChanged) {
+                          const publishedForSchool = resultPublications.filter(
+                            (p) =>
+                              p.schoolId === schoolAdminOwnSchool.id &&
+                              (p.status === 'published' || p.status === 'republished')
+                          );
+                          publishedForSchool.forEach((pub) => {
+                            void syncResultPublicationToFirestore(pub, {
+                              publicPortalEnabled: next.publicPortalEnabled,
+                              showMeritList: next.showMeritList,
+                            }).then((res) => {
+                              if (!res.ok) {
+                                showToast(b(`সেটিংস ক্লাউড সিঙ্ক ব্যর্থ: ${res.error ?? ''}`, `Settings cloud sync failed: ${res.error ?? ''}`, lang));
+                              }
+                            });
+                            const ex = schoolAdminExams.find((e) => e.id === pub.examId);
+                            if (!next.publicPortalEnabled) {
+                              void authorizedApiFetch(`/api/public-results/${encodeURIComponent(pub.id)}`, {
+                                method: 'DELETE',
+                              }).catch(() => {});
+                            } else if (ex) {
+                              pushPublicSnapshot(ex, pub, next);
+                            }
+                          });
+                        }
+                      }}
+                      onApproveResult={(examId) => {
+                        const ex = schoolAdminExams.find((e) => e.id === examId);
+                        if (!ex) return;
+                        const nowIso = new Date().toISOString();
+                        const pubId = buildResultPublicationId(schoolAdminOwnSchool.id, examId);
+                        const effSettings =
+                          resultSettingsBySchool[schoolAdminOwnSchool.id] ??
+                          createDefaultResultPublicationSettings(schoolAdminOwnSchool.id);
+                        const existing = resultPublications.find((p) => p.id === pubId);
+                        const nextRec: ResultPublicationRecord = existing
+                          ? { ...existing, status: 'approved', approvedAt: nowIso, approvedBy: schoolAdminOwnSchool.headTeacher || 'School Admin', updatedAt: nowIso }
+                          : {
+                              id: pubId,
+                              schoolId: schoolAdminOwnSchool.id,
+                              examId: ex.id,
+                              examTitleBn: ex.titleBn,
+                              examTitleEn: ex.titleEn,
+                              className: ex.className,
+                              academicYear: ex.academicYear ?? String(new Date().getFullYear()),
+                              status: 'approved',
+                              approvedAt: nowIso,
+                              approvedBy: schoolAdminOwnSchool.headTeacher || 'School Admin',
+                              currentVersion: 0,
+                              versions: [],
+                              updatedAt: nowIso,
+                            };
+                        setResultPublications((prev) => [...prev.filter((p) => p.id !== pubId), nextRec]);
+                        void syncResultPublicationToFirestore(nextRec, {
+                          publicPortalEnabled: effSettings.publicPortalEnabled,
+                          showMeritList: effSettings.showMeritList,
+                        }).then((res) => {
+                          if (!res.ok) {
+                            showToast(b(`ক্লাউড সিঙ্ক ব্যর্থ: ${res.error ?? ''}`, `Cloud sync failed: ${res.error ?? ''}`, lang));
+                          }
+                        });
+                      }}
+                      onSchedulePublish={(examId, scheduledIso) => {
+                        const ex = schoolAdminExams.find((e) => e.id === examId);
+                        if (!ex) return;
+                        const nowIso = new Date().toISOString();
+                        const pubId = buildResultPublicationId(schoolAdminOwnSchool.id, examId);
+                        const effSettings =
+                          resultSettingsBySchool[schoolAdminOwnSchool.id] ??
+                          createDefaultResultPublicationSettings(schoolAdminOwnSchool.id);
+                        const existing = resultPublications.find((p) => p.id === pubId);
+                        const nextRec: ResultPublicationRecord = existing
+                          ? { ...existing, status: 'scheduled', scheduledPublishAt: scheduledIso, updatedAt: nowIso }
+                          : {
+                              id: pubId,
+                              schoolId: schoolAdminOwnSchool.id,
+                              examId: ex.id,
+                              examTitleBn: ex.titleBn,
+                              examTitleEn: ex.titleEn,
+                              className: ex.className,
+                              academicYear: ex.academicYear ?? String(new Date().getFullYear()),
+                              status: 'scheduled',
+                              scheduledPublishAt: scheduledIso,
+                              currentVersion: 0,
+                              versions: [],
+                              updatedAt: nowIso,
+                            };
+                        setResultPublications((prev) => [...prev.filter((p) => p.id !== pubId), nextRec]);
+                        void syncResultPublicationToFirestore(nextRec, {
+                          publicPortalEnabled: effSettings.publicPortalEnabled,
+                          showMeritList: effSettings.showMeritList,
+                        }).then((res) => {
+                          if (!res.ok) {
+                            showToast(b(`শিডিউল ক্লাউড সিঙ্ক ব্যর্থ: ${res.error ?? ''}`, `Schedule cloud sync failed: ${res.error ?? ''}`, lang));
+                          }
+                        });
+                      }}
+                      onPublishResult={(examId, revisionReason) => {
+                        const ex = schoolAdminExams.find((e) => e.id === examId);
+                        if (!ex) return;
+                        const pubId = buildResultPublicationId(schoolAdminOwnSchool.id, examId);
+                        const existing = resultPublications.find((p) => p.id === pubId);
+                        const effSettings =
+                          resultSettingsBySchool[schoolAdminOwnSchool.id] ??
+                          createDefaultResultPublicationSettings(schoolAdminOwnSchool.id);
+                        const built = createPublishedResultVersion({
+                          existing,
+                          school: schoolAdminOwnSchool,
+                          exam: ex,
+                          settings: effSettings,
+                          actorName: schoolAdminOwnSchool.headTeacher || 'School Admin',
+                          actorRole: 'school_admin',
+                          revisionReason,
+                        });
+                        if (!built.ok || !built.record || !built.version) {
+                          showToast(b(built.errorBn || 'প্রকাশ ব্যর্থ হয়েছে', built.errorEn || 'Publication failed', lang));
+                          return;
+                        }
+                        const nextRec = built.record;
+                        const nextVer = built.version;
+                        setResultPublications((prev) => [...prev.filter((p) => p.id !== pubId), nextRec]);
+                        handleToggleExamStatus(examId, 'published', revisionReason || 'Published via Result Control Center');
+                        if (effSettings.publishAnnouncement) {
+                          const announce = buildResultAnnouncementPayloads({
+                            school: schoolAdminOwnSchool,
+                            exam: ex,
+                            publication: nextRec,
+                            settings: effSettings,
+                            actorName: schoolAdminOwnSchool.headTeacher || 'School Admin',
+                            baseUrl: typeof window !== 'undefined' ? window.location.origin : '',
+                          });
+                          setNotices((prev) => [announce.notice, ...prev]);
+                          setNotifications((prev) => [...announce.notifications, ...prev]);
+                          void syncNoticeToFirestore(announce.notice);
+                        }
+                        setResultAuditLogs((prev) => [
+                          {
+                            id: `raud-pub-${Date.now()}`,
+                            schoolId: schoolAdminOwnSchool.id,
+                            examId: ex.id,
+                            className: ex.className,
+                            subjectEn: 'ALL',
+                            actorName: schoolAdminOwnSchool.headTeacher || 'School Admin',
+                            actorRole: 'school_admin',
+                            action: 'published',
+                            timestamp: new Date().toISOString().replace('T', ' ').slice(0, 16),
+                            note: `Published v${nextRec.currentVersion} (${nextRec.currentVerificationId}): ${revisionReason || 'Initial publication'}`,
+                          },
+                          ...prev,
+                        ]);
+                        void syncResultPublicationToFirestore(nextRec, {
+                          publicPortalEnabled: effSettings.publicPortalEnabled,
+                          showMeritList: effSettings.showMeritList,
+                        }).then(async (pubRes) => {
+                          if (!pubRes.ok) {
+                            showToast(b(`Firestore প্রকাশ সিঙ্ক ব্যর্থ: ${pubRes.error ?? ''}`, `Firestore publish sync failed: ${pubRes.error ?? ''}`, lang));
+                            return;
+                          }
+                          const verRes = await syncResultVersionToFirestore(
+                            pubId,
+                            schoolAdminOwnSchool.id,
+                            ex.id,
+                            {
+                              versionNumber: nextVer.versionNumber,
+                              verificationId: nextVer.verificationId,
+                              status: nextVer.status === 'republished' ? 'republished' : 'published',
+                              revisionReason: nextVer.revisionReason,
+                              publishedBy: nextVer.publishedBy,
+                              publishedAt: nextVer.publishedAt,
+                              changedCount: nextVer.changedCount,
+                              entries: nextVer.entries as unknown as Array<Record<string, unknown>>,
+                            }
+                          );
+                          if (!verRes.ok) {
+                            showToast(b(`ভার্সন আর্কাইভ সিঙ্ক ব্যর্থ: ${verRes.error ?? ''}`, `Version archive sync failed: ${verRes.error ?? ''}`, lang));
+                          }
+                        });
+                        pushPublicSnapshot(ex, nextRec, effSettings);
+                      }}
+                      onUnpublishResult={(examId, reason) => {
+                        const pubId = buildResultPublicationId(schoolAdminOwnSchool.id, examId);
+                        const nowIso = new Date().toISOString();
+                        const effSettings =
+                          resultSettingsBySchool[schoolAdminOwnSchool.id] ??
+                          createDefaultResultPublicationSettings(schoolAdminOwnSchool.id);
+                        const target = resultPublications.find((p) => p.id === pubId);
+                        if (target) {
+                          const updated: ResultPublicationRecord = {
+                            ...target,
+                            status: 'unpublished',
+                            unpublishedAt: nowIso,
+                            unpublishedBy: schoolAdminOwnSchool.headTeacher || 'School Admin',
+                            updatedAt: nowIso,
+                          };
+                          setResultPublications((prev) => prev.map((p) => (p.id === pubId ? updated : p)));
+                          void syncResultPublicationToFirestore(updated, {
+                            publicPortalEnabled: false,
+                            showMeritList: effSettings.showMeritList,
+                          }).then((res) => {
+                            if (!res.ok) {
+                              showToast(b(`প্রত্যাহার ক্লাউড সিঙ্ক ব্যর্থ: ${res.error ?? ''}`, `Unpublish cloud sync failed: ${res.error ?? ''}`, lang));
+                            }
+                          });
+                        }
+                        void authorizedApiFetch(`/api/public-results/${encodeURIComponent(pubId)}`, {
+                          method: 'DELETE',
+                        }).catch(() => {});
+                        handleToggleExamStatus(examId, 'held', reason || 'Unpublished from Result Control Center');
+                      }}
+                      onOpenPublicPortal={() => {
+                        setVerifyResultQueryId('');
+                        setPublicResultPortalOpen(true);
+                      }}
+                    />
+                  );
+                  return renderControl('lifecycle');
+                })() : undefined
+              }
+              renderResultPublicationPanel={
+                schoolAdminOwnSchool
+                  ? (initialSubTab: ControlSubTab) => (
+                      <ResultPublicationControlCenter
+                        initialSubTab={initialSubTab}
+                        lang={lang}
+                        school={schoolAdminOwnSchool}
+                        exams={schoolAdminExams}
+                        students={schoolAdminStudents}
+                        publications={resultPublications.filter((p) => p.schoolId === schoolAdminOwnSchool.id)}
+                        settings={
+                          resultSettingsBySchool[schoolAdminOwnSchool.id] ??
+                          createDefaultResultPublicationSettings(schoolAdminOwnSchool.id)
+                        }
+                        resultAuditLogs={resultAuditLogs.filter((l) => l.schoolId === schoolAdminOwnSchool.id)}
+                        gradingRules={gradingRules}
+                        actorName={schoolAdminOwnSchool.headTeacher || 'School Admin'}
+                        onRequestLoadVersions={(pubId) => {
+                          void fetchResultVersionsFromFirestore(pubId).then((res) => {
+                            if (!res.ok || res.versions.length === 0) return;
+                            setResultPublications((prev) =>
+                              prev.map((p) => {
+                                if (p.id !== pubId) return p;
+                                const existingNums = new Set(p.versions.map((v) => v.versionNumber));
+                                const hydrated: ResultVersionSnapshot[] = res.versions
+                                  .filter((rv) => !existingNums.has(rv.versionNumber))
+                                  .map((rv) => ({
+                                    versionNumber: rv.versionNumber,
+                                    verificationId: rv.verificationId,
+                                    status: rv.status,
+                                    publishedAt: rv.publishedAt,
+                                    publishedBy: rv.publishedBy,
+                                    publishedByRole: 'school_admin' as Role,
+                                    revisionReason: rv.revisionReason,
+                                    entries: rv.entries as unknown as ResultMarkSnapshotEntry[],
+                                    settingsSnapshot: {
+                                      showMeritList: true,
+                                      publishStatistics: true,
+                                      publicPortalEnabled: true,
+                                      showSubjectPosition: true,
+                                      headTeacherLabelBn: 'প্রধান শিক্ষক',
+                                      headTeacherLabelEn: 'Head Teacher',
+                                      classTeacherLabelBn: 'শ্রেণিশিক্ষক',
+                                      classTeacherLabelEn: 'Class Teacher',
+                                    },
+                                    changedCount: rv.changedCount,
+                                  }));
+                                if (hydrated.length === 0) return p;
+                                const merged = [...p.versions, ...hydrated].sort(
+                                  (a, b) => a.versionNumber - b.versionNumber
+                                );
+                                return { ...p, versions: merged };
+                              })
+                            );
+                          });
+                        }}
+                        onUpdateSettings={(next) => {
+                          const prevSettings =
+                            resultSettingsBySchool[schoolAdminOwnSchool.id] ??
+                            createDefaultResultPublicationSettings(schoolAdminOwnSchool.id);
+                          setResultSettingsBySchool((prev) => ({ ...prev, [schoolAdminOwnSchool.id]: next }));
+                          const portalChanged = prevSettings.publicPortalEnabled !== next.publicPortalEnabled;
+                          const meritChanged = prevSettings.showMeritList !== next.showMeritList;
+                          if (portalChanged || meritChanged) {
+                            const publishedForSchool = resultPublications.filter(
+                              (p) =>
+                                p.schoolId === schoolAdminOwnSchool.id &&
+                                (p.status === 'published' || p.status === 'republished')
+                            );
+                            publishedForSchool.forEach((pub) => {
+                              void syncResultPublicationToFirestore(pub, {
+                                publicPortalEnabled: next.publicPortalEnabled,
+                                showMeritList: next.showMeritList,
+                              }).then((res) => {
+                                if (!res.ok) {
+                                  showToast(b(`সেটিংস ক্লাউড সিঙ্ক ব্যর্থ: ${res.error ?? ''}`, `Settings cloud sync failed: ${res.error ?? ''}`, lang));
+                                }
+                              });
+                              if (!next.publicPortalEnabled) {
+                                void authorizedApiFetch(`/api/public-results/${encodeURIComponent(pub.id)}`, {
+                                  method: 'DELETE',
+                                }).catch(() => {});
+                                return;
+                              }
+                              const ex = schoolAdminExams.find((e) => e.id === pub.examId);
+                              if (!ex) return;
+                              const examStudentIds = Array.from(new Set(ex.entries.map((e) => e.studentId)));
+                              const publicRecords = examStudentIds
+                                .map((sid) => {
+                                  const stu = schoolAdminStudents.find((s) => s.id === sid);
+                                  if (!stu) return null;
+                                  const ms = buildStudentDigitalMarksheet({
+                                    school: schoolAdminOwnSchool,
+                                    exam: ex,
+                                    student: stu,
+                                    allStudents: schoolAdminStudents,
+                                    publication: pub,
+                                    settings: next,
+                                    gradingRules,
+                                    originUrl: typeof window !== 'undefined' ? window.location.origin : '',
+                                  });
+                                  if (!ms) return null;
+                                  return {
+                                    verificationId: ms.verificationId,
+                                    studentNameBn: ms.studentNameBn,
+                                    studentNameEn: ms.studentNameEn,
+                                    className: ms.className,
+                                    section: ms.section,
+                                    roll: ms.roll,
+                                    subjects: ms.subjects.map((sub) => ({
+                                      subjectEn: sub.subjectEn,
+                                      subjectBn: sub.subjectBn,
+                                      obtained: sub.obtained,
+                                      fullMarks: sub.fullMarks,
+                                      passMarks: sub.passMarks,
+                                      letterGrade: sub.letterGrade,
+                                      gpa: sub.gpa,
+                                      passed: sub.passed,
+                                      absent: sub.absent,
+                                      markStatus: sub.markStatus,
+                                      written: sub.written,
+                                      mcq: sub.mcq,
+                                      oral: sub.oral,
+                                      continuous: sub.continuous,
+                                    })),
+                                    totalObtained: ms.totalObtained,
+                                    totalFull: ms.totalFull,
+                                    percentage: ms.percentage,
+                                    gpa: ms.gpa,
+                                    letterGrade: ms.letterGrade,
+                                    passed: ms.passed,
+                                    anyAbsent: ms.anyAbsent,
+                                    position: ms.position,
+                                  };
+                                })
+                                .filter((item): item is NonNullable<typeof item> => Boolean(item));
+                              void authorizedApiFetch('/api/public-results/sync', {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({
+                                  publicationId: pub.id,
+                                  schoolId: schoolAdminOwnSchool.id,
+                                  schoolCode: schoolAdminOwnSchool.code,
+                                  schoolNameBn: schoolAdminOwnSchool.nameBn,
+                                  schoolNameEn: schoolAdminOwnSchool.nameEn,
+                                  schoolLogoUrl: schoolAdminOwnSchool.logoUrl,
+                                  schoolAddress: schoolAdminOwnSchool.fullAddress,
+                                  schoolEiin: schoolAdminOwnSchool.eiin,
+                                  examId: ex.id,
+                                  examTitleBn: ex.titleBn,
+                                  examTitleEn: ex.titleEn,
+                                  academicYear: pub.academicYear,
+                                  className: ex.className,
+                                  versionNumber: pub.currentVersion,
+                                  publishedAt: pub.publishedAt,
+                                  showMeritList: next.showMeritList,
+                                  headTeacherLabelBn: next.headTeacherLabelBn,
+                                  headTeacherLabelEn: next.headTeacherLabelEn,
+                                  classTeacherLabelBn: next.classTeacherLabelBn,
+                                  classTeacherLabelEn: next.classTeacherLabelEn,
+                                  publicPortalEnabled: true,
+                                  status: pub.status === 'republished' ? 'republished' : 'published',
+                                  records: publicRecords,
+                                }),
+                              }).catch(() => {});
+                            });
+                          }
+                        }}
+                        onApproveResult={(examId) => {
+                          const ex = schoolAdminExams.find((e) => e.id === examId);
+                          if (!ex) return;
+                          const nowIso = new Date().toISOString();
+                          const pubId = buildResultPublicationId(schoolAdminOwnSchool.id, examId);
+                          const effSettings =
+                            resultSettingsBySchool[schoolAdminOwnSchool.id] ??
+                            createDefaultResultPublicationSettings(schoolAdminOwnSchool.id);
+                          const existing = resultPublications.find((p) => p.id === pubId);
+                          const nextRec: ResultPublicationRecord = existing
+                            ? { ...existing, status: 'approved', approvedAt: nowIso, approvedBy: schoolAdminOwnSchool.headTeacher || 'School Admin', updatedAt: nowIso }
+                            : {
+                                id: pubId,
+                                schoolId: schoolAdminOwnSchool.id,
+                                examId: ex.id,
+                                examTitleBn: ex.titleBn,
+                                examTitleEn: ex.titleEn,
+                                className: ex.className,
+                                academicYear: ex.academicYear ?? String(new Date().getFullYear()),
+                                status: 'approved',
+                                approvedAt: nowIso,
+                                approvedBy: schoolAdminOwnSchool.headTeacher || 'School Admin',
+                                currentVersion: 0,
+                                versions: [],
+                                updatedAt: nowIso,
+                              };
+                          setResultPublications((prev) => [...prev.filter((p) => p.id !== pubId), nextRec]);
+                          void syncResultPublicationToFirestore(nextRec, {
+                            publicPortalEnabled: effSettings.publicPortalEnabled,
+                            showMeritList: effSettings.showMeritList,
+                          }).then((res) => {
+                            if (!res.ok) {
+                              showToast(b(`ক্লাউড সিঙ্ক ব্যর্থ: ${res.error ?? ''}`, `Cloud sync failed: ${res.error ?? ''}`, lang));
+                            }
+                          });
+                        }}
+                        onSchedulePublish={(examId, scheduledIso) => {
+                          const ex = schoolAdminExams.find((e) => e.id === examId);
+                          if (!ex) return;
+                          const nowIso = new Date().toISOString();
+                          const pubId = buildResultPublicationId(schoolAdminOwnSchool.id, examId);
+                          const effSettings =
+                            resultSettingsBySchool[schoolAdminOwnSchool.id] ??
+                            createDefaultResultPublicationSettings(schoolAdminOwnSchool.id);
+                          const existing = resultPublications.find((p) => p.id === pubId);
+                          const nextRec: ResultPublicationRecord = existing
+                            ? { ...existing, status: 'scheduled', scheduledPublishAt: scheduledIso, updatedAt: nowIso }
+                            : {
+                                id: pubId,
+                                schoolId: schoolAdminOwnSchool.id,
+                                examId: ex.id,
+                                examTitleBn: ex.titleBn,
+                                examTitleEn: ex.titleEn,
+                                className: ex.className,
+                                academicYear: ex.academicYear ?? String(new Date().getFullYear()),
+                                status: 'scheduled',
+                                scheduledPublishAt: scheduledIso,
+                                currentVersion: 0,
+                                versions: [],
+                                updatedAt: nowIso,
+                              };
+                          setResultPublications((prev) => [...prev.filter((p) => p.id !== pubId), nextRec]);
+                          void syncResultPublicationToFirestore(nextRec, {
+                            publicPortalEnabled: effSettings.publicPortalEnabled,
+                            showMeritList: effSettings.showMeritList,
+                          }).then((res) => {
+                            if (!res.ok) {
+                              showToast(b(`শিডিউল ক্লাউড সিঙ্ক ব্যর্থ: ${res.error ?? ''}`, `Schedule cloud sync failed: ${res.error ?? ''}`, lang));
+                            }
+                          });
+                        }}
+                        onPublishResult={(examId, revisionReason) => {
+                          const ex = schoolAdminExams.find((e) => e.id === examId);
+                          if (!ex) return;
+                          const pubId = buildResultPublicationId(schoolAdminOwnSchool.id, examId);
+                          const existing = resultPublications.find((p) => p.id === pubId);
+                          const effSettings =
+                            resultSettingsBySchool[schoolAdminOwnSchool.id] ??
+                            createDefaultResultPublicationSettings(schoolAdminOwnSchool.id);
+                          const built = createPublishedResultVersion({
+                            existing,
+                            school: schoolAdminOwnSchool,
+                            exam: ex,
+                            settings: effSettings,
+                            actorName: schoolAdminOwnSchool.headTeacher || 'School Admin',
+                            actorRole: 'school_admin',
+                            revisionReason,
+                          });
+                          if (!built.ok || !built.record || !built.version) {
+                            showToast(b(built.errorBn || 'প্রকাশ ব্যর্থ হয়েছে', built.errorEn || 'Publication failed', lang));
+                            return;
+                          }
+                          const nextRec = built.record;
+                          const nextVer = built.version;
+                          setResultPublications((prev) => [...prev.filter((p) => p.id !== pubId), nextRec]);
+                          handleToggleExamStatus(examId, 'published', revisionReason || 'Published via Result Control Center');
+                          if (effSettings.publishAnnouncement) {
+                            const announce = buildResultAnnouncementPayloads({
+                              school: schoolAdminOwnSchool,
+                              exam: ex,
+                              publication: nextRec,
+                              settings: effSettings,
+                              actorName: schoolAdminOwnSchool.headTeacher || 'School Admin',
+                              baseUrl: typeof window !== 'undefined' ? window.location.origin : '',
+                            });
+                            setNotices((prev) => [announce.notice, ...prev]);
+                            setNotifications((prev) => [...announce.notifications, ...prev]);
+                            void syncNoticeToFirestore(announce.notice);
+                          }
+                          setResultAuditLogs((prev) => [
+                            {
+                              id: `raud-pub-${Date.now()}`,
+                              schoolId: schoolAdminOwnSchool.id,
+                              examId: ex.id,
+                              className: ex.className,
+                              subjectEn: 'ALL',
+                              actorName: schoolAdminOwnSchool.headTeacher || 'School Admin',
+                              actorRole: 'school_admin',
+                              action: 'published',
+                              timestamp: new Date().toISOString().replace('T', ' ').slice(0, 16),
+                              note: `Published v${nextRec.currentVersion} (${nextRec.currentVerificationId}): ${revisionReason || 'Initial publication'}`,
+                            },
+                            ...prev,
+                          ]);
+                          void syncResultPublicationToFirestore(nextRec, {
+                            publicPortalEnabled: effSettings.publicPortalEnabled,
+                            showMeritList: effSettings.showMeritList,
+                          }).then(async (pubRes) => {
+                            if (!pubRes.ok) {
+                              showToast(b(`Firestore প্রকাশ সিঙ্ক ব্যর্থ: ${pubRes.error ?? ''}`, `Firestore publish sync failed: ${pubRes.error ?? ''}`, lang));
+                              return;
+                            }
+                            const verRes = await syncResultVersionToFirestore(
+                              pubId,
+                              schoolAdminOwnSchool.id,
+                              ex.id,
+                              {
+                                versionNumber: nextVer.versionNumber,
+                                verificationId: nextVer.verificationId,
+                                status: nextVer.status === 'republished' ? 'republished' : 'published',
+                                revisionReason: nextVer.revisionReason,
+                                publishedBy: nextVer.publishedBy,
+                                publishedAt: nextVer.publishedAt,
+                                changedCount: nextVer.changedCount,
+                                entries: nextVer.entries as unknown as Array<Record<string, unknown>>,
+                              }
+                            );
+                            if (!verRes.ok) {
+                              showToast(b(`ভার্সন আর্কাইভ সিঙ্ক ব্যর্থ: ${verRes.error ?? ''}`, `Version archive sync failed: ${verRes.error ?? ''}`, lang));
+                            }
+                          });
+                          if (!effSettings.publicPortalEnabled) {
+                            void authorizedApiFetch(`/api/public-results/${encodeURIComponent(pubId)}`, {
+                              method: 'DELETE',
+                            }).catch(() => {});
+                          } else {
+                            const examStudentIds = Array.from(new Set(ex.entries.map((e) => e.studentId)));
+                            const publicRecords = examStudentIds
+                              .map((sid) => {
+                                const stu = schoolAdminStudents.find((s) => s.id === sid);
+                                if (!stu) return null;
+                                const ms = buildStudentDigitalMarksheet({
+                                  school: schoolAdminOwnSchool,
+                                  exam: ex,
+                                  student: stu,
+                                  allStudents: schoolAdminStudents,
+                                  publication: nextRec,
+                                  settings: effSettings,
+                                  gradingRules,
+                                  originUrl: typeof window !== 'undefined' ? window.location.origin : '',
+                                });
+                                if (!ms) return null;
+                                return {
+                                  verificationId: ms.verificationId,
+                                  studentNameBn: ms.studentNameBn,
+                                  studentNameEn: ms.studentNameEn,
+                                  className: ms.className,
+                                  section: ms.section,
+                                  roll: ms.roll,
+                                  subjects: ms.subjects.map((sub) => ({
+                                    subjectEn: sub.subjectEn,
+                                    subjectBn: sub.subjectBn,
+                                    obtained: sub.obtained,
+                                    fullMarks: sub.fullMarks,
+                                    passMarks: sub.passMarks,
+                                    letterGrade: sub.letterGrade,
+                                    gpa: sub.gpa,
+                                    passed: sub.passed,
+                                    absent: sub.absent,
+                                    markStatus: sub.markStatus,
+                                    written: sub.written,
+                                    mcq: sub.mcq,
+                                    oral: sub.oral,
+                                    continuous: sub.continuous,
+                                  })),
+                                  totalObtained: ms.totalObtained,
+                                  totalFull: ms.totalFull,
+                                  percentage: ms.percentage,
+                                  gpa: ms.gpa,
+                                  letterGrade: ms.letterGrade,
+                                  passed: ms.passed,
+                                  anyAbsent: ms.anyAbsent,
+                                  position: ms.position,
+                                };
+                              })
+                              .filter((item): item is NonNullable<typeof item> => Boolean(item));
+                            void authorizedApiFetch('/api/public-results/sync', {
+                              method: 'POST',
+                              headers: { 'Content-Type': 'application/json' },
+                              body: JSON.stringify({
+                                publicationId: pubId,
+                                schoolId: schoolAdminOwnSchool.id,
+                                schoolCode: schoolAdminOwnSchool.code,
+                                schoolNameBn: schoolAdminOwnSchool.nameBn,
+                                schoolNameEn: schoolAdminOwnSchool.nameEn,
+                                schoolLogoUrl: schoolAdminOwnSchool.logoUrl,
+                                schoolAddress: schoolAdminOwnSchool.fullAddress,
+                                schoolEiin: schoolAdminOwnSchool.eiin,
+                                examId: ex.id,
+                                examTitleBn: ex.titleBn,
+                                examTitleEn: ex.titleEn,
+                                academicYear: nextRec.academicYear,
+                                className: ex.className,
+                                versionNumber: nextRec.currentVersion,
+                                publishedAt: nextRec.publishedAt,
+                                showMeritList: effSettings.showMeritList,
+                                headTeacherLabelBn: effSettings.headTeacherLabelBn,
+                                headTeacherLabelEn: effSettings.headTeacherLabelEn,
+                                classTeacherLabelBn: effSettings.classTeacherLabelBn,
+                                classTeacherLabelEn: effSettings.classTeacherLabelEn,
+                                publicPortalEnabled: true,
+                                status: nextRec.status === 'republished' ? 'republished' : 'published',
+                                records: publicRecords,
+                              }),
+                            })
+                              .then((resp) => {
+                                if (!resp.ok) {
+                                  showToast(b('পাবলিক রেজাল্ট সার্ভার সিঙ্ক সম্পন্ন হয়নি।', 'Public result server sync did not succeed.', lang));
+                                }
+                              })
+                              .catch(() => {
+                                showToast(b('পাবলিক রেজাল্ট সার্ভারে সংযোগ করা যায়নি।', 'Could not reach public result server.', lang));
+                              });
+                          }
+                        }}
+                        onUnpublishResult={(examId, reason) => {
+                          const pubId = buildResultPublicationId(schoolAdminOwnSchool.id, examId);
+                          const nowIso = new Date().toISOString();
+                          const effSettings =
+                            resultSettingsBySchool[schoolAdminOwnSchool.id] ??
+                            createDefaultResultPublicationSettings(schoolAdminOwnSchool.id);
+                          const target = resultPublications.find((p) => p.id === pubId);
+                          if (target) {
+                            const updated: ResultPublicationRecord = {
+                              ...target,
+                              status: 'unpublished',
+                              unpublishedAt: nowIso,
+                              unpublishedBy: schoolAdminOwnSchool.headTeacher || 'School Admin',
+                              updatedAt: nowIso,
+                            };
+                            setResultPublications((prev) => prev.map((p) => (p.id === pubId ? updated : p)));
+                            void syncResultPublicationToFirestore(updated, {
+                              publicPortalEnabled: false,
+                              showMeritList: effSettings.showMeritList,
+                            }).then((res) => {
+                              if (!res.ok) {
+                                showToast(b(`প্রত্যাহার ক্লাউড সিঙ্ক ব্যর্থ: ${res.error ?? ''}`, `Unpublish cloud sync failed: ${res.error ?? ''}`, lang));
+                              }
+                            });
+                          }
+                          void authorizedApiFetch(`/api/public-results/${encodeURIComponent(pubId)}`, {
+                            method: 'DELETE',
+                          }).catch(() => {});
+                          handleToggleExamStatus(examId, 'held', reason || 'Unpublished from Result Control Center');
+                        }}
+                        onOpenPublicPortal={() => {
+                          setVerifyResultQueryId('');
+                          setPublicResultPortalOpen(true);
+                        }}
+                      />
+                    )
+                  : undefined
               }
               onAddNotice={(n) => {
                 const prevNotices = notices;
@@ -17531,6 +18268,13 @@ export default function App() {
         publications={resultPublications}
         settingsBySchool={resultSettingsBySchool}
         gradingRules={gradingRules}
+      />
+      <PublicDocumentVerificationModal
+        open={publicDocPortalOpen}
+        onClose={() => setPublicDocPortalOpen(false)}
+        lang={lang}
+        initialSerial={verifyDocSerial}
+        localDocuments={officialDocuments}
       />
     </div>
   );

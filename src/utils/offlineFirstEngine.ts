@@ -270,13 +270,26 @@ export function classifyQueueRetryOutcome(params: {
     };
   }
 
-  // 3. Confirmed cloud commit (Firestore committed, or Firestore not needed and Server committed)
+  // 3. Confirmed cloud commit (Firestore committed, or Firestore already saved and Express mirror committed/unavailable)
   const fsCommittedOrSkipped = !params.needsFirestoreSync || params.fsRes.ok;
-  if (fsCommittedOrSkipped && (params.srvRes.ok || (params.needsFirestoreSync && params.hasVerifiedFirebaseUser && params.fsRes.ok))) {
+  const mirrorUnavailableForVerifiedUser =
+    !params.needsFirestoreSync &&
+    params.hasVerifiedFirebaseUser &&
+    params.srvRes.errorCode === 'MIRROR_UNAVAILABLE';
+  if (
+    fsCommittedOrSkipped &&
+    (params.srvRes.ok ||
+      mirrorUnavailableForVerifiedUser ||
+      (params.needsFirestoreSync && params.hasVerifiedFirebaseUser && params.fsRes.ok))
+  ) {
     return {
       kind: 'synced',
       dropFromQueue: true,
-      duplicate: Boolean(params.srvRes.duplicate || params.fsRes.skippedDuplicate),
+      duplicate: Boolean(
+        params.srvRes.duplicate ||
+          params.fsRes.skippedDuplicate ||
+          mirrorUnavailableForVerifiedUser
+      ),
     };
   }
 

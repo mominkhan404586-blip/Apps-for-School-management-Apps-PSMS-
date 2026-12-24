@@ -111,6 +111,7 @@ import { NoticeCommunicationCenter } from './NoticeCommunicationCenter';
 import { ExaminationManagementPanel } from './ExaminationManagementPanel';
 import { RoutineManagementSystem } from './RoutineManagementSystem';
 import { OfficialDocumentSystem } from './OfficialDocumentSystem';
+import { createDocumentSystemHooks } from '../utils/documentSyncClient';
 import { ExamRoutineSystem } from './ExamRoutineSystem';
 import { SchoolCoverBanner } from './SchoolCoverBanner';
 import { useSyncEffect } from '../hooks/useSyncEffect';
@@ -1180,10 +1181,17 @@ export const TeacherAcademicWorkspace: React.FC<TeacherAcademicWorkspaceProps> =
         students={students}
         teachers={allTeachers}
         exams={exams}
+        gradingRules={gradingRules}
         documents={officialDocuments}
         templates={documentTemplates}
         onUpdateDocuments={onUpdateOfficialDocuments ?? (() => {})}
         canGenerate={canGenerateDocs}
+        {...createDocumentSystemHooks({
+          schoolId: activeSchool.id,
+          schoolNameBn: activeSchool.nameBn,
+          actorName: teacher.nameBn,
+          role: 'teacher',
+        })}
       />
     );
   }

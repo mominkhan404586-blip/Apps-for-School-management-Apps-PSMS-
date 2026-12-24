@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ResponsiveContainer,
   BarChart,
@@ -74,9 +74,11 @@ export interface ResultPublicationControlCenterProps {
   onPublishResult: (examId: string, revisionReason: string) => void;
   onUnpublishResult: (examId: string, reason: string) => void;
   onOpenPublicPortal?: () => void;
+  initialSubTab?: ControlSubTab;
+  onRequestLoadVersions?: (publicationId: string) => void;
 }
 
-type ControlSubTab = 'lifecycle' | 'master' | 'merit' | 'marksheets' | 'stats' | 'versions' | 'settings';
+export type ControlSubTab = 'lifecycle' | 'master' | 'merit' | 'marksheets' | 'stats' | 'versions' | 'settings';
 
 const GRADE_COLORS = ['#047857', '#059669', '#10b981', '#0284c7', '#6366f1', '#f59e0b', '#dc2626', '#991b1b'];
 
@@ -96,8 +98,14 @@ export const ResultPublicationControlCenter: React.FC<ResultPublicationControlCe
   onPublishResult,
   onUnpublishResult,
   onOpenPublicPortal,
+  initialSubTab = 'lifecycle',
+  onRequestLoadVersions,
 }) => {
-  const [subTab, setSubTab] = useState<ControlSubTab>('lifecycle');
+  const [subTab, setSubTab] = useState<ControlSubTab>(initialSubTab);
+
+  useEffect(() => {
+    setSubTab(initialSubTab);
+  }, [initialSubTab]);
   const [selectedExamId, setSelectedExamId] = useState(exams[0]?.id ?? '');
   const [scheduleInput, setScheduleInput] = useState('');
   const [revisionReason, setRevisionReason] = useState('');
@@ -125,8 +133,21 @@ export const ResultPublicationControlCenter: React.FC<ResultPublicationControlCe
     () => ({ ...createDefaultResultPublicationSettings(school.id), ...settings }),
     [school.id, settings]
   );
-  const isAlreadyPublishedOnce = Boolean(activePub && activePub.versions.length > 0);
+  const isAlreadyPublishedOnce = Boolean(
+    activePub && ((activePub.currentVersion ?? 0) > 0 || activePub.versions.length > 0)
+  );
   const isVisibleNow = isResultVisibleToGuardian(activePub, activeExam);
+
+  useEffect(() => {
+    if (
+      subTab === 'versions' &&
+      activePub &&
+      activePub.currentVersion > activePub.versions.length &&
+      onRequestLoadVersions
+    ) {
+      onRequestLoadVersions(activePub.id);
+    }
+  }, [subTab, activePub, onRequestLoadVersions]);
 
   const availableSections = useMemo(() => {
     if (!activeExam) return [];
@@ -630,6 +651,11 @@ export const ResultPublicationControlCenter: React.FC<ResultPublicationControlCe
                       `Examinees: ${masterSheet.summary.totalExaminees} • Passed: ${masterSheet.summary.passedCount} • Failed: ${masterSheet.summary.failedCount} • Pass Rate: ${masterSheet.summary.passRatePct}% • Absent: ${masterSheet.summary.absentCount}`,
                       lang
                     )}
+                    {!effectiveSettings.publishMasterResultSheet && (
+                      <span className="ml-2 text-amber-700 font-bold">
+                        ({b('পাবলিক/অভিভাবক প্রদর্শন বর্তমানে বন্ধ', 'External display currently OFF', lang)})
+                      </span>
+                    )}
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 print:hidden">
@@ -891,9 +917,16 @@ export const ResultPublicationControlCenter: React.FC<ResultPublicationControlCe
           {subTab === 'marksheets' && (
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  {b('এক-ক্লিকে শ্রেণির ডিজিটাল মার্কশিট (পদ্ধতি ১)', 'Individual & Class Pack Digital Marksheets (Method 1)', lang)}
-                </h3>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                    {b('এক-ক্লিকে শ্রেণির ডিজিটাল মার্কশিট (পদ্ধতি ১)', 'Individual & Class Pack Digital Marksheets (Method 1)', lang)}
+                  </h3>
+                  {!effectiveSettings.publishIndividualMarksheet && (
+                    <p className="text-[11px] text-amber-700 font-bold mt-0.5">
+                      {b('অভিভাবকদের জন্য একক মার্কশিট ডাউনলোড বর্তমানে বন্ধ আছে (সেটিংস থেকে চালু করুন)।', 'Individual marksheet download for parents is currently OFF in Settings.', lang)}
+                    </p>
+                  )}
+                </div>
                 <button
                   type="button"
                   onClick={() => setMarksheetPack(allClassMarksheets)}

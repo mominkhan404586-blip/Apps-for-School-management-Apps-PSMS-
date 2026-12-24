@@ -1326,6 +1326,147 @@
         "ownerUid": { "type": "string", "maxLength": 128 }
       },
       "required": ["versionId", "publicationId", "schoolId", "examId", "versionNumber", "verificationId", "status", "revisionReason", "ownerUid", "createdAt"]
+    },
+    "DocumentTemplate": {
+      "title": "DocumentTemplate",
+      "description": "Locked reference-based document template catalog metadata for certificates, marksheets, testimonials, and transfer certificates.",
+      "type": "object",
+      "properties": {
+        "templateId": { "type": "string", "maxLength": 64 },
+        "code": { "type": "string", "maxLength": 32 },
+        "category": { "type": "string", "enum": ["certificate", "marksheet", "promotion_testimonial", "transfer_certificate", "preprimary_certificate"] },
+        "titleBn": { "type": "string", "maxLength": 160 },
+        "titleEn": { "type": "string", "maxLength": 160 },
+        "orientation": { "type": "string", "enum": ["portrait", "landscape"] },
+        "layoutLocked": { "type": "boolean" },
+        "isActive": { "type": "boolean" },
+        "variationKey": { "type": "string", "maxLength": 64 },
+        "ownerUid": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["templateId", "code", "category", "titleBn", "titleEn", "orientation", "layoutLocked", "isActive", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "DocumentSettings": {
+      "title": "DocumentSettings",
+      "description": "School-scoped dynamic branding, header metadata, uploaded seal/signature/logo assets, and optional field visibility for reference document templates.",
+      "type": "object",
+      "properties": {
+        "schoolId": { "type": "string", "maxLength": 64 },
+        "schoolCode": { "type": "string", "maxLength": 32 },
+        "schoolNameBn": { "type": "string", "maxLength": 200 },
+        "schoolNameEn": { "type": "string", "maxLength": 200 },
+        "headerSubtitleBn": { "type": "string", "maxLength": 200 },
+        "headerAuthorityBn": { "type": "string", "maxLength": 200 },
+        "headerDirectorateBn": { "type": "string", "maxLength": 200 },
+        "villageBn": { "type": "string", "maxLength": 120 },
+        "postOfficeBn": { "type": "string", "maxLength": 120 },
+        "upazilaBn": { "type": "string", "maxLength": 120 },
+        "districtBn": { "type": "string", "maxLength": 120 },
+        "addressLineBn": { "type": "string", "maxLength": 300 },
+        "establishedYear": { "type": "string", "maxLength": 24 },
+        "emisCode": { "type": "string", "maxLength": 48 },
+        "ipemisCode": { "type": "string", "maxLength": 48 },
+        "eiinCode": { "type": "string", "maxLength": 48 },
+        "headTeacherNameBn": { "type": "string", "maxLength": 140 },
+        "headTeacherDesignationBn": { "type": "string", "maxLength": 140 },
+        "classTeacherLabelBn": { "type": "string", "maxLength": 140 },
+        "guardianSignatureLabelBn": { "type": "string", "maxLength": 140 },
+        "logoUrl": { "type": "string", "maxLength": 220000 },
+        "authorizedEmblemUrl": { "type": "string", "maxLength": 220000 },
+        "headTeacherSignatureUrl": { "type": "string", "maxLength": 220000 },
+        "classTeacherSignatureUrl": { "type": "string", "maxLength": 220000 },
+        "officialSealUrl": { "type": "string", "maxLength": 220000 },
+        "defaultCertificateTemplate": { "type": "string", "maxLength": 64 },
+        "layoutLocked": { "type": "boolean" },
+        "settingsJson": { "type": "string", "maxLength": 8000 },
+        "updatedBy": { "type": "string", "maxLength": 120 },
+        "ownerUid": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["schoolId", "schoolNameBn", "layoutLocked", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "IssuedDocument": {
+      "title": "IssuedDocument",
+      "description": "Immutable issued school document/certificate snapshot with unique serial number, cancel-only lifecycle, and reissue chain.",
+      "type": "object",
+      "properties": {
+        "documentId": { "type": "string", "maxLength": 96 },
+        "serialNumber": { "type": "string", "maxLength": 96 },
+        "schoolId": { "type": "string", "maxLength": 64 },
+        "studentId": { "type": "string", "maxLength": 64 },
+        "templateId": { "type": "string", "maxLength": 64 },
+        "category": { "type": "string", "enum": ["certificate", "marksheet", "promotion_testimonial", "transfer_certificate", "preprimary_certificate"] },
+        "academicYear": { "type": "string", "maxLength": 32 },
+        "version": { "type": "integer", "minimum": 1, "maximum": 1000 },
+        "status": { "type": "string", "enum": ["issued", "cancelled", "reissued"] },
+        "docTitleBn": { "type": "string", "maxLength": 160 },
+        "docTitleEn": { "type": "string", "maxLength": 160 },
+        "studentNameBn": { "type": "string", "maxLength": 160 },
+        "issueDate": { "type": "string", "maxLength": 32 },
+        "issuedBy": { "type": "string", "maxLength": 120 },
+        "previousDocumentId": { "type": "string", "maxLength": 96 },
+        "cancelReason": { "type": "string", "maxLength": 400 },
+        "cancelledBy": { "type": "string", "maxLength": 120 },
+        "cancelledAt": { "type": "string", "maxLength": 64 },
+        "snapshotJson": { "type": "string", "maxLength": 850000 },
+        "ownerUid": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["documentId", "serialNumber", "schoolId", "studentId", "templateId", "category", "academicYear", "version", "status", "docTitleBn", "issueDate", "issuedBy", "snapshotJson", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "DocumentApplication": {
+      "title": "DocumentApplication",
+      "description": "Parent-submitted request for an official certificate, marksheet, testimonial, or transfer certificate for a linked child.",
+      "type": "object",
+      "properties": {
+        "applicationId": { "type": "string", "maxLength": 96 },
+        "schoolId": { "type": "string", "maxLength": 64 },
+        "studentId": { "type": "string", "maxLength": 64 },
+        "studentNameBn": { "type": "string", "maxLength": 160 },
+        "className": { "type": "string", "maxLength": 64 },
+        "roll": { "type": "integer", "minimum": 0, "maximum": 99999 },
+        "requestedByUid": { "type": "string", "maxLength": 128 },
+        "requestedByName": { "type": "string", "maxLength": 120 },
+        "category": { "type": "string", "enum": ["certificate", "marksheet", "promotion_testimonial", "transfer_certificate", "preprimary_certificate"] },
+        "templateId": { "type": "string", "maxLength": 64 },
+        "reason": { "type": "string", "maxLength": 600 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "issued"] },
+        "reviewNote": { "type": "string", "maxLength": 400 },
+        "reviewedBy": { "type": "string", "maxLength": 120 },
+        "reviewedAt": { "type": "string", "maxLength": 64 },
+        "issuedDocumentId": { "type": "string", "maxLength": 96 },
+        "ownerUid": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["applicationId", "schoolId", "studentId", "studentNameBn", "requestedByUid", "requestedByName", "category", "reason", "status", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "DocumentSerialCounter": {
+      "title": "DocumentSerialCounter",
+      "description": "Atomic per-school, per-year, per-document-type sequential counter for guaranteed unique serial numbers.",
+      "type": "object",
+      "properties": {
+        "counterId": { "type": "string", "maxLength": 96 },
+        "schoolId": { "type": "string", "maxLength": 64 },
+        "academicYear": { "type": "string", "maxLength": 16 },
+        "docTypeCode": { "type": "string", "maxLength": 16 },
+        "lastSequence": { "type": "integer", "minimum": 0, "maximum": 999999 },
+        "ownerUid": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["counterId", "schoolId", "academicYear", "docTypeCode", "lastSequence", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "DocumentAuditLog": {
+      "title": "DocumentAuditLog",
+      "description": "Append-only immutable audit trail for document issuance, cancellation, reissue, template updates, and verification actions.",
+      "type": "object",
+      "properties": {
+        "logId": { "type": "string", "maxLength": 96 },
+        "schoolId": { "type": "string", "maxLength": 64 },
+        "documentId": { "type": "string", "maxLength": 96 },
+        "serialNumber": { "type": "string", "maxLength": 96 },
+        "action": { "type": "string", "maxLength": 64 },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "actorRole": { "type": "string", "maxLength": 32 },
+        "note": { "type": "string", "maxLength": 500 },
+        "timestampIso": { "type": "string", "maxLength": 64 },
+        "ownerUid": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["logId", "schoolId", "documentId", "serialNumber", "action", "actorName", "actorRole", "note", "timestampIso", "ownerUid", "createdAt"]
     }
   },
   "firestore": {
@@ -1544,6 +1685,30 @@
     "/result_publications/{publicationId}/versions/{versionId}": {
       "schema": { "$ref": "#/entities/ResultVersion" },
       "description": "Immutable versioned snapshots (v1, v2, v3...) of published exam results."
+    },
+    "/documentTemplates/{templateId}": {
+      "schema": { "$ref": "#/entities/DocumentTemplate" },
+      "description": "Locked reference-based document template catalog metadata."
+    },
+    "/documentSettings/{schoolId}": {
+      "schema": { "$ref": "#/entities/DocumentSettings" },
+      "description": "Per-school dynamic header, branding, uploaded seal/signature/logo assets, and optional field settings."
+    },
+    "/issuedDocuments/{documentId}": {
+      "schema": { "$ref": "#/entities/IssuedDocument" },
+      "description": "Immutable issued document snapshots with unique serial numbers and cancel-only lifecycle."
+    },
+    "/documentApplications/{applicationId}": {
+      "schema": { "$ref": "#/entities/DocumentApplication" },
+      "description": "Parent-submitted certificate/document applications scoped to linked children and school staff."
+    },
+    "/documentSerialCounters/{counterId}": {
+      "schema": { "$ref": "#/entities/DocumentSerialCounter" },
+      "description": "Atomic per-school/year/type serial number counters managed exclusively via transactions."
+    },
+    "/documentAuditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/DocumentAuditLog" },
+      "description": "Append-only immutable audit log for document governance."
     }
   }
 }

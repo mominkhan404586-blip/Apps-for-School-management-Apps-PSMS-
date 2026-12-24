@@ -44,6 +44,8 @@ export interface OfflineSyncCenterPanelProps {
   onResolveConflictKeepLocal: (queueId: string) => Promise<void> | void;
   onResolveConflictAcceptCloud: (queueId: string) => void;
   onRetryFailedItem: (queueId: string) => Promise<void> | void;
+  hasVerifiedFirebaseAuth?: boolean;
+  onClearMirrorOnlyItems?: () => void;
 }
 
 function formatIsoShort(iso?: string): string {
@@ -78,6 +80,8 @@ export const OfflineSyncCenterPanel: React.FC<OfflineSyncCenterPanelProps> = ({
   onResolveConflictKeepLocal,
   onResolveConflictAcceptCloud,
   onRetryFailedItem,
+  hasVerifiedFirebaseAuth = false,
+  onClearMirrorOnlyItems,
 }) => {
   const [storage, setStorage] = useState<StorageUsageEstimate | null>(null);
   const [preloadBusy, setPreloadBusy] = useState(false);
@@ -95,6 +99,9 @@ export const OfflineSyncCenterPanel: React.FC<OfflineSyncCenterPanelProps> = ({
   const counts = countQueueStatuses(scopedQueue);
   const conflictItems = scopedQueue.filter((item) => item.status === 'conflict');
   const pendingOrFailedItems = scopedQueue.filter((item) => item.status !== 'conflict');
+  const mirrorOnlyItemsCount = pendingOrFailedItems.filter(
+    (item) => item.needsFirestoreSync === false
+  ).length;
 
   const handlePreload = async () => {
     setPreloadBusy(true);
@@ -438,11 +445,27 @@ export const OfflineSyncCenterPanel: React.FC<OfflineSyncCenterPanelProps> = ({
           data-testid="offline-pending-queue-list"
           className="rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50/80 dark:bg-amber-950/25 p-3 space-y-2"
         >
-          <div className="text-xs font-extrabold text-amber-900 dark:text-amber-200">
-            {b(
-              `অপেক্ষমাণ / রিট্রাই কিউ (${pendingOrFailedItems.length}) — ক্লাউড নিশ্চিত না হওয়া পর্যন্ত মুছে যাবে না`,
-              `Pending / Retry Queue (${pendingOrFailedItems.length}) — Preserved locally until confirmed`,
-              lang
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-extrabold text-amber-900 dark:text-amber-200">
+              {b(
+                `অপেক্ষমাণ / রিট্রাই কিউ (${pendingOrFailedItems.length}) — ক্লাউড নিশ্চিত না হওয়া পর্যন্ত মুছে যাবে না`,
+                `Pending / Retry Queue (${pendingOrFailedItems.length}) — Preserved locally until confirmed`,
+                lang
+              )}
+            </div>
+            {hasVerifiedFirebaseAuth && mirrorOnlyItemsCount > 0 && onClearMirrorOnlyItems && (
+              <button
+                type="button"
+                data-testid="offline-clear-mirror-only-btn"
+                onClick={onClearMirrorOnlyItems}
+                className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] cursor-pointer shrink-0"
+              >
+                {b(
+                  `Firestore-এ সংরক্ষিত ${mirrorOnlyItemsCount}টি মিরর এন্ট্রি পরিষ্কার করুন`,
+                  `Clear ${mirrorOnlyItemsCount} Firestore-saved mirror entr${mirrorOnlyItemsCount === 1 ? 'y' : 'ies'}`,
+                  lang
+                )}
+              </button>
             )}
           </div>
           <div className="space-y-1.5 max-h-40 overflow-y-auto">
@@ -454,6 +477,11 @@ export const OfflineSyncCenterPanel: React.FC<OfflineSyncCenterPanelProps> = ({
                 <div className="min-w-0">
                   <span className="font-bold text-slate-800 dark:text-slate-100">{item.collection}</span>{' '}
                   <span className="text-slate-500">({item.action})</span>{' '}
+                  <span className="px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[9px] font-bold text-slate-600 dark:text-slate-300">
+                    {item.needsFirestoreSync === false
+                      ? b('সার্ভার মিরর', 'Server Mirror', lang)
+                      : b('ক্লাউড Firestore', 'Cloud Firestore', lang)}
+                  </span>{' '}
                   <span className="font-mono text-[10px] text-slate-400">{item.operationId || item.id}</span>
                   {item.lastError && (
                     <div className="text-[10px] text-red-600 dark:text-red-400 truncate max-w-md">

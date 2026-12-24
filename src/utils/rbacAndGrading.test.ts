@@ -151,3 +151,28 @@ test('computeStudentMeritList respects custom gradingRules and prevents overall 
   assert.equal(merit[0].gpa, 4.0);
   assert.equal(merit[0].letterGrade, 'A');
 });
+
+test('computeStudentMeritList uses Competition Ranking (1, 2, 2, 4) and handles absent/exempted/not_applicable', () => {
+  const merit = computeStudentMeritList([
+    { studentId: 'a', studentName: 'A', roll: 1, subjectBn: 'বাংলা', subjectEn: 'Bangla', written: 90, oral: 0, continuous: 0, fullMarks: 100, passMarks: 33 },
+    { studentId: 'b', studentName: 'B', roll: 5, subjectBn: 'বাংলা', subjectEn: 'Bangla', written: 80, oral: 0, continuous: 0, fullMarks: 100, passMarks: 33 },
+    { studentId: 'c', studentName: 'C', roll: 2, subjectBn: 'বাংলা', subjectEn: 'Bangla', written: 80, oral: 0, continuous: 0, fullMarks: 100, passMarks: 33 },
+    { studentId: 'd', studentName: 'D', roll: 3, subjectBn: 'বাংলা', subjectEn: 'Bangla', written: 70, oral: 0, continuous: 0, fullMarks: 100, passMarks: 33 },
+    { studentId: 'b', studentName: 'B', roll: 5, subjectBn: 'ধর্ম', subjectEn: 'Religion', written: 0, oral: 0, continuous: 0, fullMarks: 100, passMarks: 33, markStatus: 'exempted' },
+    { studentId: 'c', studentName: 'C', roll: 2, subjectBn: 'ধর্ম', subjectEn: 'Religion', written: 0, oral: 0, continuous: 0, fullMarks: 100, passMarks: 33, markStatus: 'not_applicable' },
+    { studentId: 'e', studentName: 'E', roll: 4, subjectBn: 'বাংলা', subjectEn: 'Bangla', written: 95, oral: 0, continuous: 0, fullMarks: 100, passMarks: 33, absent: true },
+  ]);
+
+  const byId = Object.fromEntries(merit.map((m) => [m.studentId, m]));
+  assert.equal(byId.a.rank, 1);
+  assert.equal(byId.b.rank, 2);
+  assert.equal(byId.c.rank, 2);
+  assert.equal(byId.b.totalFull, 100);
+  assert.equal(byId.c.totalFull, 100);
+  assert.equal(byId.d.rank, 4);
+  assert.equal(byId.e.passed, false);
+  assert.equal(byId.e.gpa, 0);
+  assert.equal(byId.e.totalObtained, 0);
+  assert.equal(byId.e.rank, 5);
+});
+

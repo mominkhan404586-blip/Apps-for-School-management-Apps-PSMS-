@@ -162,6 +162,7 @@ import { NoticeCommunicationCenter } from './NoticeCommunicationCenter';
 import { ExaminationManagementPanel } from './ExaminationManagementPanel';
 import { RoutineManagementSystem } from './RoutineManagementSystem';
 import { OfficialDocumentSystem } from './OfficialDocumentSystem';
+import { createDocumentSystemHooks } from '../utils/documentSyncClient';
 import { ExamRoutineSystem } from './ExamRoutineSystem';
 import { sanitizeActorDisplayForRole } from '../utils/adminAndTeacherIdentityEngine';
 import {
@@ -493,6 +494,9 @@ interface SchoolAdminViewsProps {
     record: BenefitDistributionRecord
   ) => Promise<{ ok: boolean; error?: string } | void> | { ok: boolean; error?: string } | void;
   resultPublicationElement?: React.ReactNode;
+  renderResultPublicationPanel?: (
+    initialSubTab: 'lifecycle' | 'master' | 'merit' | 'marksheets' | 'stats' | 'versions' | 'settings'
+  ) => React.ReactNode;
 }
 
 export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
@@ -683,6 +687,7 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
   onSaveBeneficiaryRecord,
   onRecordBenefitDistribution,
   resultPublicationElement,
+  renderResultPublicationPanel,
 }) => {
   const [classFilter, setClassFilter] = useState('all');
   const [payMethod, setPayMethod] = useState<FeeRecord['method']>('bKash');
@@ -2695,6 +2700,82 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
     );
   }
 
+  // Dedicated Direct Menu Routes: ফলাফল বিবরণী, মেধা তালিকা, মার্কশিট তালিকা, ফলাফল প্রকাশ
+  if (
+    activeTab === 'result_statement' ||
+    activeTab === 'result_merit' ||
+    activeTab === 'result_marksheets' ||
+    activeTab === 'result_publish'
+  ) {
+    const subTabMap: Record<
+      'result_statement' | 'result_merit' | 'result_marksheets' | 'result_publish',
+      'master' | 'merit' | 'marksheets' | 'lifecycle'
+    > = {
+      result_statement: 'master',
+      result_merit: 'merit',
+      result_marksheets: 'marksheets',
+      result_publish: 'lifecycle',
+    };
+    const titleMap: Record<
+      'result_statement' | 'result_merit' | 'result_marksheets' | 'result_publish',
+      { bn: string; en: string; descBn: string; descEn: string }
+    > = {
+      result_statement: {
+        bn: 'ফলাফল বিবরণী (মাস্টার রেজাল্ট শিট)',
+        en: 'Result Statement (Master Result Sheet)',
+        descBn: 'শ্রেণি ও শাখাভিত্তিক পূর্ণাঙ্গ ফলাফল বিবরণী, রোল/মেধাক্রম সাজানো এবং Excel/PDF এক্সপোর্ট।',
+        descEn: 'Class & section-wise master tabulation sheet with roll/merit sort and CSV/PDF export.',
+      },
+      result_merit: {
+        bn: 'মেধা তালিকা',
+        en: 'Merit List',
+        descBn: 'সম-নম্বরে সমান অবস্থানসহ (১, ২, ২, ৪, ৫) স্বচ্ছ মেধা তালিকা ও শীর্ষ শিক্ষার্থী নির্বাচন।',
+        descEn: 'Transparent Competition Ranking merit list (1, 2, 2, 4, 5) with Top-N filtering and export.',
+      },
+      result_marksheets: {
+        bn: 'মার্কশিট তালিকা',
+        en: 'Marksheet List',
+        descBn: 'প্রতিটি শিক্ষার্থীর একক ডিজিটাল মার্কশিট, QR যাচাইকরণ কোড এবং একসাথে প্রিন্ট সুবিধা।',
+        descEn: 'Individual digital marksheets with QR verification IDs and one-click batch printing.',
+      },
+      result_publish: {
+        bn: 'ফলাফল প্রকাশ',
+        en: 'Result Publication',
+        descBn: 'ফলাফল অনুমোদন, নির্ধারিত সময়ে প্রকাশ, পুনঃপ্রকাশ, প্রত্যাহার এবং ৬টি স্বাধীন প্রকাশ পদ্ধতি নিয়ন্ত্রণ।',
+        descEn: 'Approve, schedule, publish, re-publish, unpublish, and manage the 6 publication methods.',
+      },
+    };
+    const header = titleMap[activeTab];
+    const targetSubTab = subTabMap[activeTab];
+    return (
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 className="text-xl font-bold text-slate-900 dark:text-white">
+              {b(header.bn, header.en, lang)}
+            </h1>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {b(header.descBn, header.descEn, lang)}
+            </p>
+          </div>
+          <div className="flex items-center gap-2 no-print">
+            <button
+              type="button"
+              onClick={() => onSelectTab('results')}
+              className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer"
+            >
+              {b('সকল ফলাফল ও সনদ হাব', 'Full Results Hub', lang)}
+            </button>
+            <ContextualHelpButton topicId="exams_results" lang={lang} />
+          </div>
+        </div>
+        {renderResultPublicationPanel
+          ? renderResultPublicationPanel(targetSubTab)
+          : resultPublicationElement}
+      </div>
+    );
+  }
+
   // Exams & Results (Local Autonomous Tests + Centrally Published Term Exams + Merit Rank)
   if (activeTab === 'exams' || activeTab === 'results') {
     const exam =
@@ -2938,10 +3019,15 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {exam.entries.map((entry) => {
-                  const total = computeEntryTotalMarks(entry);
-                  const gr = calculateCustomGradeAndGPA(total, entry.fullMarks, entry.passMarks, gradingRules);
+                  const status = entry.markStatus ?? (entry.absent ? 'absent' : 'present');
+                  const isSpecial =
+                    status === 'absent' || status === 'exempted' || status === 'not_applicable';
+                  const total = isSpecial ? 0 : computeEntryTotalMarks(entry);
+                  const gr = isSpecial
+                    ? null
+                    : calculateCustomGradeAndGPA(total, entry.fullMarks, entry.passMarks, gradingRules);
                   const maxWritten = Math.max(0, entry.fullMarks - (entry.mcq ?? 0) - entry.oral - entry.continuous);
-                  const isLocked = exam.status === 'finalized' || exam.status === 'published';
+                  const isLocked = isSpecial || exam.status === 'finalized' || exam.status === 'published';
                   return (
                     <tr key={`${entry.studentId}-${entry.subjectEn}`}>
                       <td className="py-2.5 px-4 font-semibold">{entry.studentName}</td>
@@ -2952,7 +3038,7 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
                           min={0}
                           max={maxWritten}
                           disabled={isLocked}
-                          value={entry.written}
+                          value={isSpecial ? 0 : entry.written}
                           onChange={(e) =>
                             onUpdateExamMark(exam.id, entry.studentId, entry.subjectEn, Number(e.target.value), entry.mcq)
                           }
@@ -2960,11 +3046,26 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
                           className="w-16 h-7 px-2 text-right tabular-nums rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 disabled:opacity-50"
                         />
                       </td>
-                      <td className="py-2.5 px-3 text-right tabular-nums">{entry.mcq ?? 0}</td>
-                      <td className="py-2.5 px-3 text-right tabular-nums">{entry.oral}</td>
-                      <td className="py-2.5 px-3 text-right tabular-nums">{entry.continuous}</td>
+                      <td className="py-2.5 px-3 text-right tabular-nums">
+                        {status === 'exempted' ? 'EX' : status === 'not_applicable' ? 'N/A' : status === 'absent' ? 'ABS' : (entry.mcq ?? 0)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right tabular-nums">{isSpecial ? '—' : entry.oral}</td>
+                      <td className="py-2.5 px-3 text-right tabular-nums">{isSpecial ? '—' : entry.continuous}</td>
                       <td className="py-2.5 px-4 text-right tabular-nums font-bold">
-                        {gr.totalObtained}/{entry.fullMarks} · <span className="text-blue-700 dark:text-blue-400">{gr.letterGrade} ({gr.gpa.toFixed(2)})</span>
+                        {status === 'exempted' ? (
+                          <span className="text-slate-500">EX</span>
+                        ) : status === 'not_applicable' ? (
+                          <span className="text-slate-400">N/A</span>
+                        ) : status === 'absent' ? (
+                          <span className="text-amber-700 dark:text-amber-400">ABS</span>
+                        ) : (
+                          <>
+                            {gr!.totalObtained}/{entry.fullMarks} ·{' '}
+                            <span className="text-blue-700 dark:text-blue-400">
+                              {gr!.letterGrade} ({gr!.gpa.toFixed(2)})
+                            </span>
+                          </>
+                        )}
                       </td>
                     </tr>
                   );
@@ -4026,10 +4127,17 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
             students={students}
             teachers={teachers}
             exams={exams}
+            gradingRules={gradingRules}
             documents={officialDocuments}
             templates={documentTemplates}
             onUpdateDocuments={onUpdateOfficialDocuments ?? (() => {})}
             canGenerate={true}
+            {...createDocumentSystemHooks({
+              schoolId: ownSchool.id,
+              schoolNameBn: ownSchool.nameBn,
+              actorName: ownSchool.headTeacher,
+              role: 'school_admin',
+            })}
           />
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
             <SchoolOfflineBackupCard

@@ -14,6 +14,7 @@ import {
   Database,
   FileBarChart2,
   FileCheck2,
+  FileSpreadsheet,
   FileText,
   GraduationCap,
   History,
@@ -26,9 +27,11 @@ import {
   MessageSquare,
   QrCode,
   School,
+  Send,
   Settings,
   ShieldCheck,
   TrendingUp,
+  Trophy,
   UserCheck,
   UserCircle,
   UserPlus,
@@ -109,8 +112,15 @@ const renderNavIcon = (icon: BottomNavIconKey, className = 'w-4 h-4') => {
     case 'my_routine':
       return <CalendarDays className={className} />;
     case 'results':
+    case 'result_marksheets':
     case 'assessment':
       return <Award className={className} />;
+    case 'result_statement':
+      return <FileSpreadsheet className={className} />;
+    case 'result_merit':
+      return <Trophy className={className} />;
+    case 'result_publish':
+      return <Send className={className} />;
     case 'events':
       return <CalendarDays className={className} />;
     case 'attendance':

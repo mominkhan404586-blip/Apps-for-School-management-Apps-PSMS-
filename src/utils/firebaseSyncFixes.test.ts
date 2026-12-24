@@ -280,6 +280,18 @@ test('resolvePersistMutationOutcome keeps confirmed Firestore writes intact even
   assert.equal(fsPermDenied.shouldRollback, true);
   assert.equal(fsPermDenied.status, 'failed');
 
+  const mirrorUnavailableAuth = resolvePersistMutationOutcome({
+    hasVerifiedFirebaseUser: true,
+    hasFirestoreSync: true,
+    fsOutcome: { ok: true },
+    srvOutcome: { ok: false, errorCode: 'MIRROR_UNAVAILABLE', errorMessage: 'PREVIEW_AUTH_GATE' },
+  });
+  assert.equal(mirrorUnavailableAuth.returnOk, true);
+  assert.equal(mirrorUnavailableAuth.shouldRollback, false);
+  assert.equal(mirrorUnavailableAuth.shouldQueueOffline, false);
+  assert.equal(mirrorUnavailableAuth.queueNeedsFirestoreSync, false);
+  assert.equal(mirrorUnavailableAuth.status, 'synced_firestore_authoritative');
+
   const portalMirrorFail = resolvePersistMutationOutcome({
     hasVerifiedFirebaseUser: false,
     hasFirestoreSync: true,

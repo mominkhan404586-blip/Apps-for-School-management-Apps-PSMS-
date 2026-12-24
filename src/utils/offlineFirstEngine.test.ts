@@ -234,6 +234,35 @@ test('classifyQueueRetryOutcome handles conflicts, awaiting_auth, synced/duplica
   assert.ok((deadLetter.nextRetryAtMs ?? 0) >= now + 3_600_000);
 });
 
+test('classifyQueueRetryOutcome drains stale mirror-only items on MIRROR_UNAVAILABLE only for verified Firebase users', () => {
+  const now = 6_000_000;
+
+  const verifiedDrain = classifyQueueRetryOutcome({
+    hasVerifiedFirebaseUser: true,
+    needsFirestoreSync: false,
+    fsRes: { ok: true },
+    srvRes: { ok: false, errorCode: 'MIRROR_UNAVAILABLE', errorMessage: 'PREVIEW_AUTH_GATE' },
+    attempts: 6,
+    nowMs: now,
+    isTransientError: isTransientNetworkSyncError,
+  });
+  assert.equal(verifiedDrain.kind, 'synced');
+  assert.equal(verifiedDrain.dropFromQueue, true);
+  assert.equal(verifiedDrain.duplicate, true);
+
+  const portalProtected = classifyQueueRetryOutcome({
+    hasVerifiedFirebaseUser: false,
+    needsFirestoreSync: false,
+    fsRes: { ok: true },
+    srvRes: { ok: false, errorCode: 'MIRROR_UNAVAILABLE', errorMessage: 'PREVIEW_AUTH_GATE' },
+    attempts: 0,
+    nowMs: now,
+    isTransientError: isTransientNetworkSyncError,
+  });
+  assert.notEqual(portalProtected.kind, 'synced');
+  assert.equal(portalProtected.dropFromQueue, false);
+});
+
 test('sanitizeSerializedQueuedMutation preserves offline-first tracking fields', () => {
   const sanitized = sanitizeSerializedQueuedMutation({
     id: 'q-1',

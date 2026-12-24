@@ -297,6 +297,7 @@ export interface OfflineIndicatorProps {
   isOffline?: boolean;
   pendingUploadsCount?: number;
   onClickSync?: () => void;
+  onOpenSyncCenter?: () => void;
 }
 
 export const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
@@ -305,6 +306,7 @@ export const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
   isOffline = false,
   pendingUploadsCount = 0,
   onClickSync,
+  onOpenSyncCenter,
 }) => {
   const browserOnline = useOnlineStatus();
   const effectiveOffline = isOffline || !browserOnline;
@@ -314,8 +316,25 @@ export const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
     return (
       <button
         type="button"
-        onClick={onClickSync}
+        onClick={() => {
+          if (hasPending && onOpenSyncCenter) {
+            onOpenSyncCenter();
+            return;
+          }
+          onClickSync?.();
+        }}
         data-testid="offline-indicator-header"
+        aria-label={
+          effectiveOffline
+            ? b('অফলাইন মোড', 'Offline Mode', lang)
+            : hasPending
+              ? b(
+                  `${pendingUploadsCount}টি অপেক্ষমাণ পরিবর্তন সিঙ্ক করুন`,
+                  `Sync ${pendingUploadsCount} pending uploads`,
+                  lang
+                )
+              : b('অনলাইন মোড', 'Online Mode', lang)
+        }
         title={
           effectiveOffline
             ? b(
@@ -352,7 +371,7 @@ export const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
         {(hasPending || effectiveOffline) && (
           <span
             data-testid="header-pending-uploads-badge"
-            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-bold tabular-nums ${
+            className={`hidden md:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-bold tabular-nums ${
               hasPending
                 ? 'bg-amber-600 text-white'
                 : 'bg-amber-200/80 dark:bg-amber-900/70 text-amber-900 dark:text-amber-200'

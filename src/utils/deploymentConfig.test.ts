@@ -12,6 +12,8 @@ import {
   createEmptyDeploymentLinksRecord,
   detectDeploymentEnvironment,
   detectRuntimeEnvironment,
+  isAuthGatedPreviewHost,
+  isExternalAuthGatedPreviewUrl,
   isPlaceholderOrFakeUrl,
   isRetiredDeploymentUrl,
   isStaticHostedWithoutBackend,
@@ -195,3 +197,36 @@ test('buildAppShareMessage & buildSocialShareUrls include both Web Browsing and 
   assert.ok(links.emailUrl.startsWith('mailto:?subject='));
   assert.ok(decodeURIComponent(links.whatsappUrl).includes(VERIFIED_GITHUB_APK_RELEASE_URL));
 });
+
+test('isAuthGatedPreviewHost and isExternalAuthGatedPreviewUrl block cross-origin AI Studio preview hosts without blocking same-origin or real custom backends', () => {
+  assert.equal(isAuthGatedPreviewHost('ais-pre-4w57xuvknnfzbbvhv73pty-549117009752.asia-east1.run.app'), true);
+  assert.equal(isAuthGatedPreviewHost('https://ais-dev-abc123.asia-east1.run.app/api/health'), true);
+  assert.equal(isAuthGatedPreviewHost('https://my-psms-backend.asia-southeast1.run.app/api/health'), false);
+
+  assert.equal(
+    isExternalAuthGatedPreviewUrl(
+      `${VERIFIED_PUBLISHED_WEB_APP_URL}/api/data/mutate`,
+      'https://localhost'
+    ),
+    true
+  );
+  assert.equal(
+    isExternalAuthGatedPreviewUrl(
+      `${VERIFIED_PUBLISHED_WEB_APP_URL}/api/data/mutate`,
+      VERIFIED_PUBLISHED_WEB_APP_URL
+    ),
+    false
+  );
+  assert.equal(
+    isExternalAuthGatedPreviewUrl(
+      'https://my-psms-backend.asia-southeast1.run.app/api/data/mutate',
+      'https://localhost'
+    ),
+    false
+  );
+  assert.equal(
+    isExternalAuthGatedPreviewUrl('/api/data/mutate', 'https://localhost'),
+    false
+  );
+});
+

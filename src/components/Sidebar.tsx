@@ -39,6 +39,9 @@ import {
   Sliders,
   ArrowUpRight,
   ScanLine,
+  FileSpreadsheet,
+  Trophy,
+  Send,
 } from 'lucide-react';
 import type { Language, Role, SchoolRecord, StudentRecord, TeacherRecord } from '../types';
 import type { DeviceViewMode } from '../utils/devicePreviewEngine';
@@ -100,7 +103,11 @@ export const SCHOOL_ADMIN_NAV: NavItem[] = [
   { id: 'subjects', labelBn: 'বিষয় ব্যবস্থাপনা', labelEn: 'Subjects', icon: BookOpen, section: 'main' },
   { id: 'lessons', labelBn: 'Classwork ও পাঠ', labelEn: 'Classwork & Lessons', icon: FileText, section: 'main' },
   { id: 'exams', labelBn: 'পরীক্ষা ও পরীক্ষার রুটিন', labelEn: 'Exams & Exam Routine', icon: ClipboardList, section: 'main' },
-  { id: 'results', labelBn: 'ফলাফল ও সনদ', labelEn: 'Results & Certificates', icon: Award, section: 'main' },
+  { id: 'results', labelBn: 'ফলাফল ড্যাশবোর্ড ও সনদ', labelEn: 'Results Hub & Certificates', icon: Award, section: 'main' },
+  { id: 'result_statement', labelBn: 'ফলাফল বিবরণী', labelEn: 'Result Statement', icon: FileSpreadsheet, section: 'main' },
+  { id: 'result_merit', labelBn: 'মেধা তালিকা', labelEn: 'Merit List', icon: Trophy, section: 'main' },
+  { id: 'result_marksheets', labelBn: 'মার্কশিট তালিকা', labelEn: 'Marksheet List', icon: Award, section: 'main' },
+  { id: 'result_publish', labelBn: 'ফলাফল প্রকাশ', labelEn: 'Result Publication', icon: Send, section: 'main' },
   { id: 'attendance', labelBn: 'উপস্থিতি ও Kiosk', labelEn: 'Attendance & Kiosk', icon: Clock, section: 'main' },
   { id: 'finance', labelBn: 'আর্থিক ও ফি ব্যবস্থাপনা', labelEn: 'Fees & Finance', icon: Wallet, section: 'main' },
   { id: 'health', labelBn: 'স্বাস্থ্য ও উপবৃত্তি', labelEn: 'Health & Stipend', icon: HeartPulse, section: 'main' },

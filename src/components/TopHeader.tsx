@@ -101,6 +101,7 @@ interface TopHeaderProps {
   rtdbSyncStatus?: 'idle' | 'syncing' | 'synced' | 'error';
   onOpenUserProfileManager?: () => void;
   onOpenHelpOrReplayTutorial?: () => void;
+  onOpenSyncCenter?: () => void;
   appUpdate?: AppUpdateController;
 }
 
@@ -120,6 +121,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   isOffline,
   pendingSyncCount,
   onToggleOffline,
+  onOpenSyncCenter,
   guardianChildren,
   selectedChildId,
   onSelectChild,
@@ -510,20 +512,27 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                     ? 'Offline'
                     : 'Synced';
           return (
-            <span
+            <button
+              type="button"
               data-testid="header-rtdb-sync-indicator"
-              role="status"
               aria-live="polite"
+              onClick={() => {
+                if (onOpenSyncCenter) {
+                  onOpenSyncCenter();
+                } else {
+                  onToggleOffline();
+                }
+              }}
               title={
                 rtdbSyncStatus === 'syncing'
-                  ? b('লাইভ ক্লাউড সিঙ্ক হচ্ছে...', 'Syncing live updates...', lang)
+                  ? b('লাইভ ক্লাউড সিঙ্ক হচ্ছে — সিঙ্ক সেন্টার খুলতে ক্লিক করুন', 'Syncing live updates — click to open Sync Center', lang)
                   : rtdbSyncStatus === 'error'
-                    ? b('সিঙ্ক ত্রুটি — পুনরায় চেষ্টা করা হচ্ছে', 'Sync error — retrying...', lang)
+                    ? b('সিঙ্ক ত্রুটি — পুনরায় চেষ্টা ও বিস্তারিত দেখতে ক্লিক করুন', 'Sync error — click to retry & inspect', lang)
                     : hasOfflineQueue
-                      ? b('অফলাইন কিউ সক্রিয় — অনলাইনে ফিরলে সিঙ্ক হবে', 'Offline queue active — will sync when online', lang)
+                      ? b('অফলাইন কিউ সক্রিয় — সিঙ্ক করতে বা কিউ দেখতে ক্লিক করুন', 'Pending sync queue — click to sync or inspect', lang)
                       : b('তাৎক্ষণিক ক্লাউড সিঙ্ক সক্রিয়', 'Live updates synced', lang)
               }
-              className={`inline-flex items-center gap-1.5 h-8 sm:h-9 px-2 lg:px-2.5 rounded-lg text-[11px] font-bold border whitespace-nowrap shrink-0 transition-colors ${badgeTone}`}
+              className={`inline-flex items-center gap-1.5 h-8 sm:h-9 px-2 lg:px-2.5 rounded-lg text-[11px] font-bold border whitespace-nowrap shrink-0 transition-colors cursor-pointer ${badgeTone}`}
             >
               {rtdbSyncStatus === 'syncing' ? (
                 <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
@@ -533,7 +542,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                 <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
               )}
               <span className="tabular-nums">{badgeLabel}</span>
-            </span>
+            </button>
           );
         })()}
 
@@ -544,6 +553,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           isOffline={isOffline}
           pendingUploadsCount={pendingSyncCount}
           onClickSync={onToggleOffline}
+          onOpenSyncCenter={onOpenSyncCenter}
         />
 
         {/* Language Toggle */}

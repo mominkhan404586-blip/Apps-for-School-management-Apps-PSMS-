@@ -264,7 +264,8 @@ export const TeacherMarksSubmissionPanel: React.FC<TeacherMarksSubmissionPanelPr
     overrideAbsent?: Record<string, boolean>,
     manual = false,
     overrideStatus?: Record<string, SpecialMarkStatus>,
-    overrideRemarks?: Record<string, string>
+    overrideRemarks?: Record<string, string>,
+    overrideWritten?: { studentId: string; value: number }
   ) => {
     if (!exam || !activeSelection || !draftKey || !isAssigned || isExamLocked) return;
     const absSource = overrideAbsent ?? absentMap;
@@ -282,9 +283,13 @@ export const TeacherMarksSubmissionPanel: React.FC<TeacherMarksSubmissionPanelPr
       const effStatus: SpecialMarkStatus =
         stSource[stu.id] ?? (absSource[stu.id] ? 'absent' : resolveEffectiveMarkStatus(entry));
       const nonScored = effStatus === 'absent' || effStatus === 'exempted' || effStatus === 'not_applicable';
+      const latestWritten =
+        overrideWritten && overrideWritten.studentId === stu.id
+          ? overrideWritten.value
+          : Number(entry?.written ?? 0);
       rows[stu.id] = {
         studentId: stu.id,
-        written: nonScored ? 0 : Number(entry?.written ?? 0),
+        written: nonScored ? 0 : latestWritten,
         mcq: nonScored ? 0 : Number(entry?.mcq ?? 0),
         oral: nonScored ? 0 : Number(entry?.oral ?? 0),
         continuous: nonScored ? 0 : Number(entry?.continuous ?? 0),
@@ -770,7 +775,13 @@ export const TeacherMarksSubmissionPanel: React.FC<TeacherMarksSubmissionPanelPr
                                   'present',
                                   rowRemark
                                 );
-                                persistCurrentDraft();
+                                persistCurrentDraft(
+                                  undefined,
+                                  false,
+                                  undefined,
+                                  undefined,
+                                  { studentId: stu.id, value: rawVal }
+                                );
                               }
                             }}
                             className={`w-20 h-8 px-2 text-right tabular-nums rounded-lg border ${

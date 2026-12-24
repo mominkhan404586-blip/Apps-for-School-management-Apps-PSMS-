@@ -424,6 +424,48 @@ export function isStaticHostedWithoutBackend(
   return host.endsWith('.github.io');
 }
 
+/**
+ * AI Studio preview origins (`ais-pre-*.run.app` and `ais-dev-*.run.app`) sit behind a
+ * cookie-based authentication proxy (`/__cookie_check.html`). Calling them cross-origin
+ * from Android APK (`https://localhost`) or static sites returns HTTP 302 HTML instead of JSON.
+ */
+export function isAuthGatedPreviewHost(rawUrlOrHost: string | undefined | null): boolean {
+  const raw = (rawUrlOrHost ?? '').trim().toLowerCase();
+  if (!raw) return false;
+  let host = raw;
+  try {
+    if (raw.includes('://')) {
+      host = new URL(raw).hostname.toLowerCase();
+    } else {
+      host = raw.split('/')[0].split(':')[0].toLowerCase();
+    }
+  } catch {
+    host = raw.split('/')[0].split(':')[0].toLowerCase();
+  }
+  return (host.startsWith('ais-pre-') || host.startsWith('ais-dev-')) && host.endsWith('.run.app');
+}
+
+export function isExternalAuthGatedPreviewUrl(
+  resolvedUrl: string,
+  currentOriginOverride?: string
+): boolean {
+  if (!/^https?:\/\//i.test(resolvedUrl)) return false;
+  if (!isAuthGatedPreviewHost(resolvedUrl)) return false;
+  try {
+    const targetOrigin = new URL(resolvedUrl).origin.toLowerCase();
+    const currentOrigin = (
+      currentOriginOverride ??
+      (typeof window !== 'undefined' ? window.location.origin : '')
+    )
+      .trim()
+      .toLowerCase();
+    if (!currentOrigin) return true;
+    return targetOrigin !== currentOrigin;
+  } catch {
+    return true;
+  }
+}
+
 export function resolveApiUrl(apiPath: string, configuredBaseUrl?: string): string {
   const trimmedPath = String(apiPath ?? '').trim();
   if (/^https?:\/\//i.test(trimmedPath)) {

@@ -27,6 +27,10 @@ export type BottomNavIconKey =
   | 'subjects'
   | 'routine'
   | 'results'
+  | 'result_statement'
+  | 'result_merit'
+  | 'result_marksheets'
+  | 'result_publish'
   | 'events'
   | 'attendance'
   | 'my_work'
@@ -104,7 +108,11 @@ const ROLE_BOTTOM_NAV_MAP: Partial<Record<Role, RoleBottomNavConfig>> = {
       { id: 'academics', labelBn: 'একাডেমিক হাব', labelEn: 'Academics', icon: 'academics' },
       { id: 'subjects', labelBn: 'বিষয় সমূহ', labelEn: 'Subjects', icon: 'subjects' },
       { id: 'routine', labelBn: 'ক্লাস রুটিন', labelEn: 'Routine', icon: 'routine' },
-      { id: 'results', labelBn: 'ফলাফল', labelEn: 'Results', icon: 'results' },
+      { id: 'results', labelBn: 'ফলাফল ও সনদ', labelEn: 'Results Hub', icon: 'results' },
+      { id: 'result_statement', labelBn: 'ফলাফল বিবরণী', labelEn: 'Result Statement', icon: 'result_statement' },
+      { id: 'result_merit', labelBn: 'মেধা তালিকা', labelEn: 'Merit List', icon: 'result_merit' },
+      { id: 'result_marksheets', labelBn: 'মার্কশিট তালিকা', labelEn: 'Marksheet List', icon: 'result_marksheets' },
+      { id: 'result_publish', labelBn: 'ফলাফল প্রকাশ', labelEn: 'Result Publish', icon: 'result_publish' },
       { id: 'exams', labelBn: 'পরীক্ষা', labelEn: 'Exams', icon: 'exams' },
       { id: 'events', labelBn: 'ইভেন্ট ও ছুটি', labelEn: 'Events', icon: 'events' },
       { id: 'attendance', labelBn: 'উপস্থিতি শীট', labelEn: 'Attendance', icon: 'attendance' },

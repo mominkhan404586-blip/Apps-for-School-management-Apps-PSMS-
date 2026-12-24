@@ -122,9 +122,21 @@ export function computeStudentMeritList(
     let totalObtained = 0;
     let totalFull = 0;
     let gpaSum = 0;
+    let scoredCount = 0;
     let anyFailed = false;
 
     for (const item of group.items) {
+      const status = item.markStatus ?? (item.absent ? 'absent' : 'present');
+      if (status === 'exempted' || status === 'not_applicable') {
+        continue;
+      }
+      if (status === 'absent') {
+        const itemFull = Number.isFinite(item.fullMarks) && item.fullMarks > 0 ? item.fullMarks : 100;
+        totalFull += itemFull;
+        scoredCount += 1;
+        anyFailed = true;
+        continue;
+      }
       const sum =
         toFiniteNonNegative(item.written) +
         toFiniteNonNegative(item.mcq) +
@@ -135,14 +147,19 @@ export function computeStudentMeritList(
       totalObtained += grade.totalObtained;
       totalFull += itemFull;
       gpaSum += grade.gpa;
+      scoredCount += 1;
       if (!grade.passed) anyFailed = true;
     }
 
-    const avgGpa = anyFailed ? 0.0 : Number((gpaSum / group.items.length).toFixed(2));
+    const avgGpa =
+      anyFailed || scoredCount === 0 ? 0.0 : Number((gpaSum / scoredCount).toFixed(2));
     const overallPct = totalFull > 0 ? (totalObtained / totalFull) * 100 : 0;
-    const overallGrade = anyFailed
-      ? 'F'
-      : evaluateGradeWithRules(overallPct, 100, 0, customRules).letterGrade;
+    const overallGrade =
+      scoredCount === 0
+        ? 'N/A'
+        : anyFailed
+          ? 'F'
+          : evaluateGradeWithRules(overallPct, 100, 0, customRules).letterGrade;
 
     summaries.push({
       studentId,
@@ -152,7 +169,7 @@ export function computeStudentMeritList(
       totalFull,
       gpa: avgGpa,
       letterGrade: overallGrade,
-      passed: !anyFailed,
+      passed: scoredCount > 0 && !anyFailed,
     });
   }
 
@@ -160,10 +177,27 @@ export function computeStudentMeritList(
     if (a.passed !== b.passed) return a.passed ? -1 : 1;
     if (b.gpa !== a.gpa) return b.gpa - a.gpa;
     if (b.totalObtained !== a.totalObtained) return b.totalObtained - a.totalObtained;
+    // Display order only for identical scores; NEVER used to break rank ties.
     return a.roll - b.roll;
   });
 
-  return summaries.map((s, idx) => ({ ...s, rank: idx + 1 }));
+  // Standard Competition Ranking (1, 2, 2, 4, 5): equal pass/GPA/total share identical rank.
+  let currentRank = 0;
+  return summaries.map((s, idx) => {
+    if (idx === 0) {
+      currentRank = 1;
+    } else {
+      const prev = summaries[idx - 1];
+      const sameScore =
+        prev.passed === s.passed &&
+        prev.gpa === s.gpa &&
+        prev.totalObtained === s.totalObtained;
+      if (!sameScore) {
+        currentRank = idx + 1;
+      }
+    }
+    return { ...s, rank: currentRank };
+  });
 }
 
 export interface BmiResult {

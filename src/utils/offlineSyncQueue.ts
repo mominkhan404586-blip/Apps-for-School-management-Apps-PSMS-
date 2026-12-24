@@ -266,6 +266,16 @@ export function resolvePersistMutationOutcome(input: PersistOutcomeInput): Persi
       };
     }
 
+    if (input.srvOutcome.errorCode === 'MIRROR_UNAVAILABLE') {
+      return {
+        status: 'synced_firestore_authoritative',
+        shouldRollback: false,
+        shouldQueueOffline: false,
+        queueNeedsFirestoreSync: false,
+        returnOk: true,
+      };
+    }
+
     if (srvIsTransient) {
       return {
         status: 'synced_with_mirror_queue',

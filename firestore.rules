@@ -1222,6 +1222,95 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidDocCat(c) {
+      return c in ['certificate', 'marksheet', 'promotion_testimonial', 'transfer_certificate', 'preprimary_certificate'];
+    }
+
+    function isValidDocumentTemplateRecord(d) {
+      return d.keys().hasAll(['templateId', 'code', 'category', 'titleBn', 'titleEn', 'orientation', 'layoutLocked', 'isActive', 'ownerUid', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['templateId', 'code', 'category', 'titleBn', 'titleEn', 'orientation', 'layoutLocked', 'isActive', 'variationKey', 'ownerUid', 'createdAt', 'updatedAt'])
+        && isValidDocCat(d.category)
+        && d.orientation in ['portrait', 'landscape']
+        && d.layoutLocked is bool && d.isActive is bool
+        && d.titleBn is string && d.titleBn.size() <= 160
+        && d.titleEn is string && d.titleEn.size() <= 160
+        && d.ownerUid is string && d.ownerUid.size() <= 128
+        && d.createdAt is timestamp && d.updatedAt is timestamp;
+    }
+
+    function isValidDocumentSettingsRecord(d) {
+      return d.keys().hasAll(['schoolId', 'schoolNameBn', 'layoutLocked', 'ownerUid', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly([
+          'schoolId', 'schoolCode', 'schoolNameBn', 'schoolNameEn', 'headerSubtitleBn',
+          'headerAuthorityBn', 'headerDirectorateBn', 'villageBn', 'postOfficeBn',
+          'upazilaBn', 'districtBn', 'addressLineBn', 'establishedYear', 'emisCode',
+          'ipemisCode', 'eiinCode', 'headTeacherNameBn', 'headTeacherDesignationBn',
+          'classTeacherLabelBn', 'guardianSignatureLabelBn', 'logoUrl',
+          'authorizedEmblemUrl', 'headTeacherSignatureUrl', 'classTeacherSignatureUrl',
+          'officialSealUrl', 'defaultCertificateTemplate', 'layoutLocked', 'settingsJson',
+          'updatedBy', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && d.schoolId is string && d.schoolId.size() <= 64
+        && d.schoolNameBn is string && d.schoolNameBn.size() >= 1 && d.schoolNameBn.size() <= 200
+        && d.layoutLocked == true
+        && d.ownerUid is string && d.ownerUid.size() <= 128
+        && optStr(d, 'logoUrl', 220000)
+        && optStr(d, 'authorizedEmblemUrl', 220000)
+        && optStr(d, 'headTeacherSignatureUrl', 220000)
+        && optStr(d, 'classTeacherSignatureUrl', 220000)
+        && optStr(d, 'officialSealUrl', 220000)
+        && optStr(d, 'settingsJson', 8000)
+        && d.createdAt is timestamp && d.updatedAt is timestamp;
+    }
+
+    function isValidIssuedDocumentRecord(d) {
+      return d.keys().hasAll(['documentId', 'serialNumber', 'schoolId', 'studentId', 'templateId', 'category', 'academicYear', 'version', 'status', 'docTitleBn', 'issueDate', 'issuedBy', 'snapshotJson', 'ownerUid', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly([
+          'documentId', 'serialNumber', 'schoolId', 'studentId', 'templateId', 'category',
+          'academicYear', 'version', 'status', 'docTitleBn', 'docTitleEn', 'studentNameBn',
+          'issueDate', 'issuedBy', 'previousDocumentId', 'cancelReason', 'cancelledBy',
+          'cancelledAt', 'snapshotJson', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidDocCat(d.category)
+        && d.status in ['issued', 'cancelled', 'reissued']
+        && d.version is int && d.version >= 1 && d.version <= 1000
+        && d.serialNumber is string && d.serialNumber.size() >= 3 && d.serialNumber.size() <= 96
+        && d.snapshotJson is string && d.snapshotJson.size() >= 2 && d.snapshotJson.size() <= 850000
+        && d.ownerUid is string && d.ownerUid.size() <= 128
+        && d.createdAt is timestamp && d.updatedAt is timestamp;
+    }
+
+    function isValidDocumentApplicationRecord(d) {
+      return d.keys().hasAll(['applicationId', 'schoolId', 'studentId', 'studentNameBn', 'requestedByUid', 'requestedByName', 'category', 'reason', 'status', 'ownerUid', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly([
+          'applicationId', 'schoolId', 'studentId', 'studentNameBn', 'className', 'roll',
+          'requestedByUid', 'requestedByName', 'category', 'templateId', 'reason', 'status',
+          'reviewNote', 'reviewedBy', 'reviewedAt', 'issuedDocumentId', 'ownerUid',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidDocCat(d.category)
+        && d.status in ['pending', 'approved', 'rejected', 'issued']
+        && d.reason is string && d.reason.size() >= 1 && d.reason.size() <= 600
+        && d.ownerUid is string && d.ownerUid.size() <= 128
+        && d.createdAt is timestamp && d.updatedAt is timestamp;
+    }
+
+    function isValidDocumentSerialCounterRecord(d) {
+      return d.keys().hasAll(['counterId', 'schoolId', 'academicYear', 'docTypeCode', 'lastSequence', 'ownerUid', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['counterId', 'schoolId', 'academicYear', 'docTypeCode', 'lastSequence', 'ownerUid', 'createdAt', 'updatedAt'])
+        && d.lastSequence is int && d.lastSequence >= 0 && d.lastSequence <= 999999
+        && d.ownerUid is string && d.ownerUid.size() <= 128
+        && d.createdAt is timestamp && d.updatedAt is timestamp;
+    }
+
+    function isValidDocumentAuditLogRecord(d) {
+      return d.keys().hasAll(['logId', 'schoolId', 'documentId', 'serialNumber', 'action', 'actorName', 'actorRole', 'note', 'timestampIso', 'ownerUid', 'createdAt'])
+        && d.keys().hasOnly(['logId', 'schoolId', 'documentId', 'serialNumber', 'action', 'actorName', 'actorRole', 'note', 'timestampIso', 'ownerUid', 'createdAt'])
+        && d.note is string && d.note.size() <= 500
+        && d.ownerUid is string && d.ownerUid.size() <= 128
+        && d.createdAt is timestamp;
+    }
+
     function isValidInstitutionRecord(data) {
       return data.keys().hasAll([
           'institutionId', 'schoolId', 'ownerUid', 'nameBn', 'nameEn', 'institutionType',
@@ -1363,25 +1452,11 @@ service cloud.firestore {
         && data.name_bn is string && data.name_bn.size() >= 1 && data.name_bn.size() <= 200
         && data.name_en is string && data.name_en.size() >= 1 && data.name_en.size() <= 200
         && data.location_type in expectedTypes
-        && isOptionalNullableString(data, 'parent_id', 128)
-        && isOptionalNullableString(data, 'division_id', 128)
-        && isOptionalNullableString(data, 'district_id', 128)
-        && isOptionalNullableString(data, 'upazila_id', 128)
-        && isOptionalNullableString(data, 'union_id', 128)
-        && isOptionalNullableString(data, 'city_id', 128)
-        && isOptionalNullableString(data, 'ward_id', 128)
-        && isOptionalNullableString(data, 'official_code', 64)
-        && isOptionalNullableString(data, 'postcode', 16)
-        && (!('lat' in data) || data.lat == null || data.lat is number)
-        && (!('lon' in data) || data.lon == null || data.lon is number)
-        && (!('area_sqkm' in data) || data.area_sqkm == null || data.area_sqkm is number)
-        && data.source is string && data.source.size() >= 1 && data.source.size() <= 200
+        && data.source is string && data.source.size() <= 200
         && data.source_year is int && data.source_year >= 2000 && data.source_year <= 2100
         && data.verification_status in ['verified', 'unverified']
-        && isOptionalNullableString(data, 'verification_note', 200)
         && data.is_active is bool
-        && data.created_at is string && data.created_at.size() >= 10 && data.created_at.size() <= 64
-        && data.updated_at is string && data.updated_at.size() >= 10 && data.updated_at.size() <= 64
+        && data.created_at is string && data.updated_at is string
         && data.synced_at is timestamp;
     }
 
@@ -2545,136 +2620,45 @@ service cloud.firestore {
     }
 
     match /locations_divisions/{locId} {
-      allow get: if isValidId(locId) && (existing().is_active == true || isAnyAdmin());
-      allow list: if existing().is_active == true || isAnyAdmin();
-
-      allow create: if isValidId(locId)
-        && isSuperCentralAdmin()
-        && isValidBdLocationRecord(incoming(), ['division'])
-        && incoming().id == locId
-        && incoming().synced_at == request.time;
-
-      allow update: if isValidId(locId)
-        && isSuperCentralAdmin()
-        && isValidBdLocationRecord(incoming(), ['division'])
-        && incoming().id == existing().id
-        && incoming().synced_at == request.time;
-
-      allow delete: if isValidId(locId) && isSuperCentralAdmin();
+      allow read: if existing().is_active == true || isAnyAdmin();
+      allow create, update: if isValidId(locId) && isSuperCentralAdmin() && isValidBdLocationRecord(incoming(), ['division']) && incoming().id == locId && incoming().synced_at == request.time;
+      allow delete: if isSuperCentralAdmin();
     }
 
     match /locations_districts/{locId} {
-      allow get: if isValidId(locId) && (existing().is_active == true || isAnyAdmin());
-      allow list: if existing().is_active == true || isAnyAdmin();
-
-      allow create: if isValidId(locId)
-        && isSuperCentralAdmin()
-        && isValidBdLocationRecord(incoming(), ['district'])
-        && incoming().id == locId
-        && incoming().synced_at == request.time;
-
-      allow update: if isValidId(locId)
-        && isSuperCentralAdmin()
-        && isValidBdLocationRecord(incoming(), ['district'])
-        && incoming().id == existing().id
-        && incoming().synced_at == request.time;
-
-      allow delete: if isValidId(locId) && isSuperCentralAdmin();
+      allow read: if existing().is_active == true || isAnyAdmin();
+      allow create, update: if isValidId(locId) && isSuperCentralAdmin() && isValidBdLocationRecord(incoming(), ['district']) && incoming().id == locId && incoming().synced_at == request.time;
+      allow delete: if isSuperCentralAdmin();
     }
 
     match /locations_upazilas/{locId} {
-      allow get: if isValidId(locId) && (existing().is_active == true || isAnyAdmin());
-      allow list: if existing().is_active == true || isAnyAdmin();
-
-      allow create: if isValidId(locId)
-        && isSuperCentralAdmin()
-        && isValidBdLocationRecord(incoming(), ['upazila'])
-        && incoming().id == locId
-        && incoming().synced_at == request.time;
-
-      allow update: if isValidId(locId)
-        && isSuperCentralAdmin()
-        && isValidBdLocationRecord(incoming(), ['upazila'])
-        && incoming().id == existing().id
-        && incoming().synced_at == request.time;
-
-      allow delete: if isValidId(locId) && isSuperCentralAdmin();
+      allow read: if existing().is_active == true || isAnyAdmin();
+      allow create, update: if isValidId(locId) && isSuperCentralAdmin() && isValidBdLocationRecord(incoming(), ['upazila']) && incoming().id == locId && incoming().synced_at == request.time;
+      allow delete: if isSuperCentralAdmin();
     }
 
     match /locations_unions/{locId} {
-      allow get: if isValidId(locId) && (existing().is_active == true || isAnyAdmin());
-      allow list: if existing().is_active == true || isAnyAdmin();
-
-      allow create: if isValidId(locId)
-        && isSuperCentralAdmin()
-        && isValidBdLocationRecord(incoming(), ['union'])
-        && incoming().id == locId
-        && incoming().synced_at == request.time;
-
-      allow update: if isValidId(locId)
-        && isSuperCentralAdmin()
-        && isValidBdLocationRecord(incoming(), ['union'])
-        && incoming().id == existing().id
-        && incoming().synced_at == request.time;
-
-      allow delete: if isValidId(locId) && isSuperCentralAdmin();
+      allow read: if existing().is_active == true || isAnyAdmin();
+      allow create, update: if isValidId(locId) && isSuperCentralAdmin() && isValidBdLocationRecord(incoming(), ['union']) && incoming().id == locId && incoming().synced_at == request.time;
+      allow delete: if isSuperCentralAdmin();
     }
 
     match /locations_villages/{locId} {
-      allow get: if isValidId(locId) && (existing().is_active == true || isAnyAdmin());
-      allow list: if existing().is_active == true || isAnyAdmin();
-
-      allow create: if isValidId(locId)
-        && isSuperCentralAdmin()
-        && isValidBdLocationRecord(incoming(), ['village'])
-        && incoming().id == locId
-        && incoming().synced_at == request.time;
-
-      allow update: if isValidId(locId)
-        && isSuperCentralAdmin()
-        && isValidBdLocationRecord(incoming(), ['village'])
-        && incoming().id == existing().id
-        && incoming().synced_at == request.time;
-
-      allow delete: if isValidId(locId) && isSuperCentralAdmin();
+      allow read: if existing().is_active == true || isAnyAdmin();
+      allow create, update: if isValidId(locId) && isSuperCentralAdmin() && isValidBdLocationRecord(incoming(), ['village']) && incoming().id == locId && incoming().synced_at == request.time;
+      allow delete: if isSuperCentralAdmin();
     }
 
     match /locations_cities/{locId} {
-      allow get: if isValidId(locId) && (existing().is_active == true || isAnyAdmin());
-      allow list: if existing().is_active == true || isAnyAdmin();
-
-      allow create: if isValidId(locId)
-        && isSuperCentralAdmin()
-        && isValidBdLocationRecord(incoming(), ['city_corporation', 'paurashava', 'metro_thana'])
-        && incoming().id == locId
-        && incoming().synced_at == request.time;
-
-      allow update: if isValidId(locId)
-        && isSuperCentralAdmin()
-        && isValidBdLocationRecord(incoming(), ['city_corporation', 'paurashava', 'metro_thana'])
-        && incoming().id == existing().id
-        && incoming().synced_at == request.time;
-
-      allow delete: if isValidId(locId) && isSuperCentralAdmin();
+      allow read: if existing().is_active == true || isAnyAdmin();
+      allow create, update: if isValidId(locId) && isSuperCentralAdmin() && isValidBdLocationRecord(incoming(), ['city_corporation', 'paurashava', 'metro_thana']) && incoming().id == locId && incoming().synced_at == request.time;
+      allow delete: if isSuperCentralAdmin();
     }
 
     match /locations_wards/{locId} {
-      allow get: if isValidId(locId) && (existing().is_active == true || isAnyAdmin());
-      allow list: if existing().is_active == true || isAnyAdmin();
-
-      allow create: if isValidId(locId)
-        && isSuperCentralAdmin()
-        && isValidBdLocationRecord(incoming(), ['ward'])
-        && incoming().id == locId
-        && incoming().synced_at == request.time;
-
-      allow update: if isValidId(locId)
-        && isSuperCentralAdmin()
-        && isValidBdLocationRecord(incoming(), ['ward'])
-        && incoming().id == existing().id
-        && incoming().synced_at == request.time;
-
-      allow delete: if isValidId(locId) && isSuperCentralAdmin();
+      allow read: if existing().is_active == true || isAnyAdmin();
+      allow create, update: if isValidId(locId) && isSuperCentralAdmin() && isValidBdLocationRecord(incoming(), ['ward']) && incoming().id == locId && incoming().synced_at == request.time;
+      allow delete: if isSuperCentralAdmin();
     }
 
     match /locations_sync_meta/{metaId} {
@@ -2702,109 +2686,41 @@ service cloud.firestore {
       allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isSuperCentralAdmin());
       allow list: if isAnyAdmin();
 
-      allow create: if isSignedIn()
-        && isValidId(userId)
-        && isOwner(userId)
-        && isValidUserOnboardingRecord(incoming())
-        && incoming().userId == userId
-        && incoming().updatedAt == request.time;
-
-      allow update: if isSignedIn()
-        && isValidId(userId)
-        && isOwner(userId)
-        && isValidUserOnboardingRecord(incoming())
-        && incoming().userId == existing().userId
-        && incoming().updatedAt == request.time;
-
-      allow delete: if isValidId(userId) && (isOwner(userId) || isSuperCentralAdmin());
+      allow create, update: if isSignedIn() && isValidId(userId) && isOwner(userId)
+        && isValidUserOnboardingRecord(incoming()) && incoming().userId == userId && incoming().updatedAt == request.time;
+      allow delete: if isOwner(userId) || isSuperCentralAdmin();
     }
 
     match /user_account_lifecycle/{userId} {
-      allow get: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isAnyAdmin());
+      allow get: if isVerifiedUser() && (isOwner(userId) || isAnyAdmin());
       allow list: if isAnyAdmin();
-
-      allow create: if isVerifiedUser()
-        && isValidId(userId)
-        && (isOwner(userId) || isSuperCentralAdmin())
-        && isValidUserAccountLifecycleRecord(incoming())
-        && incoming().userId == userId
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
-
-      allow update: if isVerifiedUser()
-        && isValidId(userId)
-        && (isOwner(userId) || isSuperCentralAdmin())
-        && isValidUserAccountLifecycleRecord(incoming())
-        && incoming().userId == existing().userId
-        && incoming().role == existing().role
-        && hasImmutableCreatedAt()
-        && incoming().updatedAt == request.time;
-
-      allow delete: if isValidId(userId) && isSuperCentralAdmin();
+      allow create, update: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isSuperCentralAdmin())
+        && isValidUserAccountLifecycleRecord(incoming()) && incoming().userId == userId
+        && hasImmutableCreatedAt() && incoming().updatedAt == request.time;
+      allow delete: if isSuperCentralAdmin();
     }
 
     match /user_security_sessions/{userId} {
-      allow get: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isSuperCentralAdmin());
+      allow get: if isVerifiedUser() && (isOwner(userId) || isSuperCentralAdmin());
       allow list: if isAnyAdmin();
-
-      allow create: if isVerifiedUser()
-        && isValidId(userId)
-        && isOwner(userId)
-        && isValidUserSecuritySessionRoot(incoming())
-        && incoming().userId == userId
-        && incoming().updatedAt == request.time;
-
-      allow update: if isVerifiedUser()
-        && isValidId(userId)
-        && (isOwner(userId) || isSuperCentralAdmin())
-        && isValidUserSecuritySessionRoot(incoming())
-        && incoming().userId == existing().userId
-        && incoming().updatedAt == request.time;
-
-      allow delete: if isValidId(userId) && isSuperCentralAdmin();
+      allow create, update: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isSuperCentralAdmin())
+        && isValidUserSecuritySessionRoot(incoming()) && incoming().userId == userId && incoming().updatedAt == request.time;
+      allow delete: if isSuperCentralAdmin();
 
       match /devices/{deviceId} {
-        allow get: if isVerifiedUser() && isValidId(userId) && isValidId(deviceId) && (isOwner(userId) || isSuperCentralAdmin());
-        allow list: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isSuperCentralAdmin());
-
-        allow create: if isVerifiedUser()
-          && isValidId(userId)
-          && isValidId(deviceId)
-          && isOwner(userId)
-          && isValidUserSecurityDeviceRecord(incoming())
-          && incoming().deviceId == deviceId
-          && incoming().userId == userId
-          && incoming().createdAt == request.time
-          && incoming().updatedAt == request.time;
-
-        allow update: if isVerifiedUser()
-          && isValidId(userId)
-          && isValidId(deviceId)
-          && (isOwner(userId) || isSuperCentralAdmin())
-          && isValidUserSecurityDeviceRecord(incoming())
-          && incoming().deviceId == existing().deviceId
-          && incoming().userId == existing().userId
-          && hasImmutableCreatedAt()
-          && incoming().updatedAt == request.time;
-
-        allow delete: if isValidId(userId) && isValidId(deviceId) && (isOwner(userId) || isSuperCentralAdmin());
+        allow read: if isVerifiedUser() && (isOwner(userId) || isSuperCentralAdmin());
+        allow create, update: if isVerifiedUser() && isValidId(deviceId) && (isOwner(userId) || isSuperCentralAdmin())
+          && isValidUserSecurityDeviceRecord(incoming()) && incoming().deviceId == deviceId && incoming().userId == userId
+          && hasImmutableCreatedAt() && incoming().updatedAt == request.time;
+        allow delete: if isOwner(userId) || isSuperCentralAdmin();
       }
 
       match /login_events/{eventId} {
-        allow get: if isVerifiedUser() && isValidId(userId) && isValidId(eventId) && (isOwner(userId) || isSuperCentralAdmin());
-        allow list: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isSuperCentralAdmin());
-
-        allow create: if isVerifiedUser()
-          && isValidId(userId)
-          && isValidId(eventId)
-          && isOwner(userId)
-          && isValidUserLoginEventRecord(incoming())
-          && incoming().eventId == eventId
-          && incoming().userId == userId
+        allow read: if isVerifiedUser() && (isOwner(userId) || isSuperCentralAdmin());
+        allow create: if isVerifiedUser() && isValidId(eventId) && isOwner(userId)
+          && isValidUserLoginEventRecord(incoming()) && incoming().eventId == eventId && incoming().userId == userId
           && incoming().createdAt == request.time;
-
-        allow update: if false;
-        allow delete: if false;
+        allow update, delete: if false;
       }
     }
 
@@ -3016,6 +2932,92 @@ service cloud.firestore {
         allow update: if false;
         allow delete: if false;
       }
+    }
+
+    match /documentTemplates/{templateId} {
+      allow read: if isVerifiedUser();
+      allow create, update: if isSuperCentralAdmin() && isValidDocumentTemplateRecord(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /documentSettings/{schoolId} {
+      allow read: if isVerifiedUser() && (isAnyAdmin() || isEffectiveSchoolAdminOf(schoolId) || belongsToActiveSchool(schoolId));
+      allow create: if isVerifiedUser() && isValidDocumentSettingsRecord(incoming())
+        && incoming().schoolId == schoolId && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && (isSuperCentralAdmin() || isEffectiveSchoolAdminOf(schoolId));
+      allow update: if isVerifiedUser() && isValidDocumentSettingsRecord(incoming())
+        && incoming().schoolId == existing().schoolId && incoming().ownerUid == existing().ownerUid
+        && hasImmutableCreatedAt() && incoming().updatedAt == request.time
+        && (isSuperCentralAdmin() || isEffectiveSchoolAdminOf(schoolId));
+      allow delete: if false;
+    }
+
+    match /issuedDocuments/{documentId} {
+      allow read: if isVerifiedUser() && (
+        isAnyAdmin()
+        || isEffectiveSchoolAdminOf(existing().schoolId)
+        || isSchoolStaffOf(existing().schoolId)
+        || isGuardianOfStudent(existing().studentId, existing().schoolId)
+      );
+      allow create: if isVerifiedUser() && isValidIssuedDocumentRecord(incoming())
+        && incoming().documentId == documentId && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && (isSuperCentralAdmin() || isEffectiveSchoolAdminOf(incoming().schoolId) || isSchoolStaffOf(incoming().schoolId));
+      // Immutable snapshot: Admin may ONLY update status (cancelled/reissued) and cancellation metadata
+      allow update: if isVerifiedUser()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'cancelReason', 'cancelledBy', 'cancelledAt', 'updatedAt'])
+        && incoming().status in ['cancelled', 'reissued']
+        && incoming().updatedAt == request.time
+        && (isSuperCentralAdmin() || isEffectiveSchoolAdminOf(existing().schoolId));
+      allow delete: if false;
+    }
+
+    match /documentApplications/{applicationId} {
+      allow read: if isVerifiedUser() && (
+        isAnyAdmin()
+        || isEffectiveSchoolAdminOf(existing().schoolId)
+        || isSchoolStaffOf(existing().schoolId)
+        || existing().requestedByUid == request.auth.uid
+        || isGuardianOfStudent(existing().studentId, existing().schoolId)
+      );
+      allow create: if isVerifiedUser() && isValidDocumentApplicationRecord(incoming())
+        && incoming().applicationId == applicationId && incoming().ownerUid == request.auth.uid
+        && incoming().requestedByUid == request.auth.uid && incoming().status == 'pending'
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && (isSuperCentralAdmin() || isEffectiveSchoolAdminOf(incoming().schoolId) || isGuardianOfStudent(incoming().studentId, incoming().schoolId));
+      allow update: if isVerifiedUser()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewNote', 'reviewedBy', 'reviewedAt', 'issuedDocumentId', 'updatedAt'])
+        && incoming().status in ['pending', 'approved', 'rejected', 'issued']
+        && incoming().updatedAt == request.time
+        && (isSuperCentralAdmin() || isEffectiveSchoolAdminOf(existing().schoolId) || isSchoolStaffOf(existing().schoolId));
+      allow delete: if false;
+    }
+
+    match /documentSerialCounters/{counterId} {
+      allow get: if isVerifiedUser() && (
+        resource == null || isSuperCentralAdmin() || isEffectiveSchoolAdminOf(existing().schoolId) || isSchoolStaffOf(existing().schoolId)
+      );
+      allow list: if false;
+      allow create: if isVerifiedUser() && isValidDocumentSerialCounterRecord(incoming())
+        && incoming().counterId == counterId && incoming().ownerUid == request.auth.uid
+        && incoming().lastSequence >= 1 && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && (isSuperCentralAdmin() || isEffectiveSchoolAdminOf(incoming().schoolId) || isSchoolStaffOf(incoming().schoolId));
+      allow update: if isVerifiedUser() && isValidDocumentSerialCounterRecord(incoming())
+        && incoming().lastSequence == existing().lastSequence + 1
+        && incoming().ownerUid == existing().ownerUid
+        && hasImmutableCreatedAt() && incoming().updatedAt == request.time
+        && (isSuperCentralAdmin() || isEffectiveSchoolAdminOf(existing().schoolId) || isSchoolStaffOf(existing().schoolId));
+      allow delete: if false;
+    }
+
+    match /documentAuditLogs/{logId} {
+      allow read: if isVerifiedUser() && (isAnyAdmin() || isEffectiveSchoolAdminOf(existing().schoolId) || isSchoolStaffOf(existing().schoolId));
+      allow create: if isVerifiedUser() && isValidDocumentAuditLogRecord(incoming())
+        && incoming().logId == logId && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && (isSuperCentralAdmin() || isEffectiveSchoolAdminOf(incoming().schoolId) || isSchoolStaffOf(incoming().schoolId));
+      allow update, delete: if false;
     }
   }
 }

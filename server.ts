@@ -158,6 +158,20 @@ interface SharedDatabaseSchema {
   auditLogs: AuditLogEntry[];
   deploymentLinks?: DeploymentLinksRecord;
   smsLogs?: BulkSmsLogEntry[];
+  publicDocumentSnapshots?: Array<{
+    serialNumber: string;
+    schoolId: string;
+    docTitleBn: string;
+    docTitleEn: string;
+    schoolNameBn: string;
+    studentNameBn: string;
+    issueDate: string;
+    version: number;
+    category: string;
+    status: 'issued' | 'cancelled' | 'reissued';
+    valid: boolean;
+    updatedAt: string;
+  }>;
   publicResultSnapshots?: Array<{
     publicationId: string;
     schoolId: string;
@@ -4688,6 +4702,111 @@ async function startServer() {
         classTeacherLabelBn: snap.classTeacherLabelBn,
         classTeacherLabelEn: snap.classTeacherLabelEn,
       },
+    });
+  });
+
+  app.post('/api/public-documents/sync', async (req, res) => {
+    const caller = await authenticateCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required to sync document verification record.' });
+      return;
+    }
+    const body = (req.body || {}) as Record<string, unknown>;
+    const schoolId = typeof body.schoolId === 'string' ? body.schoolId.trim().slice(0, 64) : '';
+    const serialNumber =
+      typeof body.serialNumber === 'string' ? body.serialNumber.trim().toUpperCase().slice(0, 96) : '';
+    if (!schoolId || !serialNumber) {
+      res.status(400).json({ error: 'schoolId and serialNumber are required.' });
+      return;
+    }
+    const allowedSchoolStaff =
+      caller.isCentralAdmin ||
+      ((caller.role === 'school_admin' || caller.role === 'teacher') && caller.schoolId === schoolId);
+    if (!allowedSchoolStaff) {
+      res.status(403).json({ error: 'Only authorized staff of this school or Super Admin can sync documents.' });
+      return;
+    }
+    const status: 'issued' | 'cancelled' | 'reissued' =
+      body.status === 'cancelled'
+        ? 'cancelled'
+        : body.status === 'reissued'
+          ? 'reissued'
+          : 'issued';
+    // Strictly allowlist non-PII summary fields (NO father/mother/DOB/phone/address/marks)
+    const entry = {
+      serialNumber,
+      schoolId,
+      docTitleBn: String(body.docTitleBn || 'বিদ্যালয় সনদপত্র').slice(0, 160),
+      docTitleEn: String(body.docTitleEn || 'School Document').slice(0, 160),
+      schoolNameBn: String(body.schoolNameBn || '').slice(0, 200),
+      studentNameBn: String(body.studentNameBn || '').slice(0, 160),
+      issueDate: String(body.issueDate || '').slice(0, 32),
+      version: Math.max(1, Math.trunc(Number(body.version) || 1)),
+      category: String(body.category || 'certificate').slice(0, 48),
+      status,
+      valid: status === 'issued',
+      updatedAt: new Date().toISOString(),
+    };
+    const db = ensureDbFile();
+    const prev = db.publicDocumentSnapshots ?? [];
+    db.publicDocumentSnapshots = [
+      ...prev.filter((d) => d.serialNumber.toUpperCase() !== serialNumber),
+      entry,
+    ].slice(-5000);
+    saveDbFile(db);
+    res.json({ ok: true, serialNumber, status: entry.status, valid: entry.valid });
+  });
+
+  app.get('/api/public-documents/verify', (req, res) => {
+    const ipKey = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown')
+      .split(',')[0]
+      .trim()
+      .slice(0, 64);
+    const gate = checkPublicResultRateLimit(`doc_${ipKey}`);
+    if (!gate.allowed) {
+      res.status(429).json({
+        found: false,
+        valid: false,
+        status: 'Rate Limited',
+        error: 'অনুরোধের সীমা অতিক্রম করেছে। এক মিনিট পর আবার চেষ্টা করুন।',
+      });
+      return;
+    }
+    const serial = String(req.query.serial || '').trim().toUpperCase().slice(0, 96);
+    if (!serial) {
+      res.status(400).json({ found: false, valid: false, status: 'Not Found' });
+      return;
+    }
+    const db = ensureDbFile();
+    const match = (db.publicDocumentSnapshots ?? []).find(
+      (d) => d.serialNumber.toUpperCase() === serial
+    );
+    if (!match) {
+      res.status(404).json({
+        found: false,
+        valid: false,
+        status: 'Not Found',
+        documentNumber: serial,
+      });
+      return;
+    }
+    const displayStatus =
+      match.status === 'cancelled'
+        ? 'Cancelled'
+        : match.status === 'reissued'
+          ? 'Reissued'
+          : 'Valid';
+    res.json({
+      found: true,
+      valid: match.valid && match.status === 'issued',
+      status: displayStatus,
+      documentNumber: match.serialNumber,
+      docTitleBn: match.docTitleBn,
+      docTitleEn: match.docTitleEn,
+      schoolNameBn: match.schoolNameBn,
+      studentNameBn: match.studentNameBn,
+      issueDate: match.issueDate,
+      version: match.version,
     });
   });
 

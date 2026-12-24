@@ -82,6 +82,7 @@ import { ExaminationManagementPanel } from './ExaminationManagementPanel';
 import { RoutineManagementSystem } from './RoutineManagementSystem';
 import { ExamRoutineSystem } from './ExamRoutineSystem';
 import { OfficialDocumentSystem } from './OfficialDocumentSystem';
+import { createDocumentSystemHooks } from '../utils/documentSyncClient';
 import { SchoolCoverBanner } from './SchoolCoverBanner';
 import { StudentQrIdCardPanel } from './StudentQrIdCardPanel';
 import { ComprehensiveResultsView } from './ComprehensiveResultsView';
@@ -1759,10 +1760,17 @@ export const GuardianViews: React.FC<GuardianViewsProps> = ({
                 students={[child]}
                 teachers={teachers}
                 exams={exams}
+                gradingRules={gradingRules}
                 documents={officialDocuments.filter((d) => d.targetEntityId === child.id || d.targetPermanentId === child.permanentId)}
                 templates={documentTemplates}
                 onUpdateDocuments={() => {}}
                 canGenerate={false}
+                {...createDocumentSystemHooks({
+                  schoolId: school.id,
+                  schoolNameBn: school.nameBn,
+                  actorName: `${parentDisplayName} (Parent)`,
+                  role: 'guardian',
+                })}
               />
             ) : (
               <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 text-center text-xs text-slate-500">
