@@ -187,7 +187,13 @@ test('database.rules.json defines role-based & school/profile-ID scoped permissi
   assert.ok(String(parsedFromFile.rules.schools.$schoolId.students.$studentId['.read']).includes('linkedStudentIds'));
   assert.ok(String(parsedFromFile.rules.schools.$schoolId.students.$studentId['.read']).includes('guardian'));
   assert.ok(Array.isArray(parsedFromFile.rules.schools.$schoolId.attendance['.indexOn']));
+  assert.ok(Array.isArray(parsedFromFile.rules.schools.$schoolId.notices['.indexOn']));
   assert.ok(Array.isArray(parsedFromFile.rules.schools.$schoolId.results['.indexOn']));
+  assert.ok(String(parsedFromFile.rules.schools.$schoolId.results.$recordId['.read']).includes("data.child('published').val()==true"));
+  assert.equal(parsedFromFile.rules.account_snapshots.$uid.$other['.validate'], false);
+  assert.equal(parsedFromFile.rules.user_change_logs.$uid.$logId.$other['.validate'], false);
+  assert.equal(parsedFromFile.rules.rtdb_sync_tests.$uid.$other['.validate'], false);
+  assert.equal(parsedFromFile.rules.presence.$uid.$other['.validate'], false);
   assert.ok(parsedFromFile.rules.account_snapshots.$uid);
   assert.ok(parsedFromFile.rules.user_change_logs.$uid.$logId);
   assert.ok(parsedFromFile.rules.rtdb_sync_tests.$uid);
