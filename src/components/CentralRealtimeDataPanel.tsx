@@ -52,6 +52,7 @@ import { deleteStorageObject, uploadFileToStorage } from '../firebaseStorage';
 import type { ApprovalDecision, StorageAssetCategory } from '../utils/firebaseDataSync';
 import {
   REALTIME_DATABASE_RULES_JSON,
+  REALTIME_DATABASE_RULES_PRETTY_JSON,
   validateRealtimeUserAccountUpdate,
   type RealtimeSyncTestProbe,
   type RealtimeUserAccountRecord,
@@ -509,7 +510,7 @@ export const CentralRealtimeDataPanel: React.FC<CentralRealtimeDataPanelProps> =
 
   const handleCopyRules = async () => {
     try {
-      await navigator.clipboard.writeText(REALTIME_DATABASE_RULES_JSON);
+      await navigator.clipboard.writeText(REALTIME_DATABASE_RULES_PRETTY_JSON);
       setCopiedRules(true);
       setTimeout(() => setCopiedRules(false), 2500);
     } catch {
@@ -518,7 +519,7 @@ export const CentralRealtimeDataPanel: React.FC<CentralRealtimeDataPanelProps> =
   };
 
   const handleDownloadRules = () => {
-    const blob = new Blob([REALTIME_DATABASE_RULES_JSON + '\n'], {
+    const blob = new Blob([REALTIME_DATABASE_RULES_PRETTY_JSON + '\n'], {
       type: 'application/json;charset=utf-8',
     });
     const url = URL.createObjectURL(blob);
@@ -1541,8 +1542,8 @@ export const CentralRealtimeDataPanel: React.FC<CentralRealtimeDataPanelProps> =
                 </button>
               </div>
             </div>
-            <pre className="text-[11px] font-mono overflow-x-auto max-h-72 text-slate-200 leading-relaxed">
-              {REALTIME_DATABASE_RULES_JSON}
+            <pre className="text-[11px] font-mono overflow-x-auto max-h-72 text-slate-200 leading-relaxed whitespace-pre">
+              {REALTIME_DATABASE_RULES_PRETTY_JSON}
             </pre>
           </div>
         )}

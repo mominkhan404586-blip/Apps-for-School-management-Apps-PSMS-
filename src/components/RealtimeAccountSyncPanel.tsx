@@ -23,7 +23,7 @@ import {
   updateRealtimeUserAccount,
 } from '../firebase';
 import {
-  REALTIME_DATABASE_RULES_JSON,
+  REALTIME_DATABASE_RULES_PRETTY_JSON,
   validateRealtimeUserAccountUpdate,
   type RealtimeUserAccountRecord,
   type RealtimeUserChangeLog,
@@ -164,7 +164,7 @@ export const RealtimeAccountSyncPanel: React.FC<RealtimeAccountSyncPanelProps> =
 
   const handleCopyRules = async () => {
     try {
-      await navigator.clipboard.writeText(REALTIME_DATABASE_RULES_JSON);
+      await navigator.clipboard.writeText(REALTIME_DATABASE_RULES_PRETTY_JSON);
       setCopiedRules(true);
       setTimeout(() => setCopiedRules(false), 2500);
     } catch {
@@ -551,8 +551,8 @@ export const RealtimeAccountSyncPanel: React.FC<RealtimeAccountSyncPanelProps> =
               <span>{copiedRules ? b('কপি হয়েছে!', 'Copied!', lang) : b('Rules কপি করুন', 'Copy Rules', lang)}</span>
             </button>
           </div>
-          <pre className="text-[11px] font-mono overflow-x-auto max-h-60 text-slate-200 leading-relaxed">
-            {REALTIME_DATABASE_RULES_JSON}
+          <pre className="text-[11px] font-mono overflow-x-auto max-h-60 text-slate-200 leading-relaxed whitespace-pre">
+            {REALTIME_DATABASE_RULES_PRETTY_JSON}
           </pre>
         </div>
       )}

@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
+import { useDismissibleLayer } from '../hooks/useDismissibleLayer';
 import {
   Bell,
   Building2,
@@ -161,6 +162,20 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   const [notifOpen, setNotifOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [searchFocused, setSearchFocused] = useState(false);
+  const searchWrapRef = useRef<HTMLDivElement>(null);
+  const notifWrapRef = useRef<HTMLDivElement>(null);
+  const profileWrapRef = useRef<HTMLDivElement>(null);
+
+  const closeSearch = useCallback(() => setSearchFocused(false), []);
+  const closeNotif = useCallback(() => setNotifOpen(false), []);
+  const closeProfile = useCallback(() => setProfileOpen(false), []);
+  const searchRefs = useMemo(() => [searchWrapRef], []);
+  const notifRefs = useMemo(() => [notifWrapRef], []);
+  const profileRefs = useMemo(() => [profileWrapRef], []);
+
+  useDismissibleLayer(searchFocused && searchQuery.trim().length > 0, closeSearch, searchRefs);
+  useDismissibleLayer(notifOpen, closeNotif, notifRefs);
+  useDismissibleLayer(profileOpen, closeProfile, profileRefs);
 
   const roleNotifications = filterNotifications(
     notifications,
@@ -296,13 +311,16 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
 
       {/* Center Zone: Global Search (Desktop lg+) */}
       <div className="hidden lg:flex flex-1 min-w-[90px] max-w-[185px] mx-1">
-        <div className="relative w-full">
+        <div ref={searchWrapRef} className="relative w-full">
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="search"
             value={searchQuery}
-            onFocus={() => setSearchFocused(true)}
-            onBlur={() => setTimeout(() => setSearchFocused(false), 180)}
+            onFocus={() => {
+              setSearchFocused(true);
+              setNotifOpen(false);
+              setProfileOpen(false);
+            }}
             onChange={(e) => {
               onSearchChange(e.target.value);
               setSearchFocused(true);
@@ -579,13 +597,15 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
         </button>
 
         {/* Notification Bell */}
-        <div className="relative">
+        <div ref={notifWrapRef} className="relative">
           <button
             type="button"
             onClick={() => {
               setNotifOpen((prev) => !prev);
               setProfileOpen(false);
+              setSearchFocused(false);
             }}
+            aria-expanded={notifOpen}
             aria-label={tr('notifications', lang)}
             className="relative inline-flex items-center justify-center w-9 h-9 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
           >
@@ -752,15 +772,16 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
         </div>
 
         {/* Profile Dropdown */}
-        <div className="relative">
+        <div ref={profileWrapRef} className="relative">
           <button
             type="button"
             data-tour="header-profile-menu"
             onClick={() => {
               setProfileOpen((prev) => !prev);
-              setProfileOpen((p) => p);
               setNotifOpen(false);
+              setSearchFocused(false);
             }}
+            aria-expanded={profileOpen}
             aria-label="Open user profile menu"
             className="flex items-center gap-2 h-9 pl-1.5 pr-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
           >

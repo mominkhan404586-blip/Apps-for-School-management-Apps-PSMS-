@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useEffect } from 'react';
+import { isDismissKey } from '../hooks/useDismissibleLayer';
 import {
   LayoutDashboard,
   Building2,
@@ -207,6 +208,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
   previewViewMode = 'auto',
   showUpdateBadge = false,
 }) => {
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (isDismissKey(event.key)) {
+        onCloseMobile();
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [mobileOpen, onCloseMobile]);
+
   const items =
     role === 'central_admin'
       ? CENTRAL_ADMIN_NAV

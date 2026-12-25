@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useDismissibleMenuByAttr } from '../hooks/useDismissibleLayer';
 import {
   AlertTriangle,
   Building2,
@@ -42,6 +43,7 @@ import {
   ChevronUp,
   FolderOpen,
   MessageSquare,
+  RefreshCw,
   Send,
   Database,
   PowerOff,
@@ -159,6 +161,7 @@ import {
   hasGovernancePermission,
   type VerificationQueueItem,
 } from '../utils/governanceAndVerification';
+import { computeLiveVerificationProgress } from '../utils/requestSyncUtils';
 import { b, tr } from '../i18n/translations';
 import { ProgressMeter } from './Charts';
 import type { ConfirmDialogState } from './Modals';
@@ -241,6 +244,9 @@ interface CentralAdminViewsProps {
   onOpenAddAdmin: () => void;
   onInspectStudent: (student: StudentRecord) => void;
   onUpdateRequestStatus: (reqId: string, status: ApprovalRequest['status'], reason: string) => void;
+  onDeleteRequest?: (reqId: string, reason?: string) => void;
+  onClearRequests?: (scope?: 'all' | 'resolved', reason?: string) => Promise<void> | void;
+  onReloadRequests?: () => Promise<void> | void;
   onUpdateSchoolStatus: (schoolId: string, status: SchoolRecord['status'], reason: string) => void;
   onChangeSchoolType: (schoolId: string, newType: SchoolTypeCode, customSchoolType: string | undefined, reason: string) => void;
   onVerifyManualAddress: (schoolId: string, reason: string) => void;
@@ -435,6 +441,9 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
   onOpenAddAdmin,
   onInspectStudent,
   onUpdateRequestStatus,
+  onDeleteRequest,
+  onClearRequests,
+  onReloadRequests,
   onUpdateSchoolStatus,
   onChangeSchoolType,
   onVerifyManualAddress,
@@ -571,6 +580,39 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
   const can = (key: PermissionKey) =>
     hasGovernancePermission(permissionMatrix, activeReviewerRole, key);
   const [entityModal, setEntityModal] = useState<EntityModalTarget | null>(null);
+  const [reloadingRequests, setReloadingRequests] = useState(false);
+
+  const liveVerificationMetrics = useMemo(
+    () => computeLiveVerificationProgress({ schools, teachers, students }),
+    [schools, teachers, students]
+  );
+
+  const triggerReloadRequests = async () => {
+    if (!onReloadRequests || reloadingRequests) return;
+    setReloadingRequests(true);
+    try {
+      await onReloadRequests();
+    } finally {
+      setReloadingRequests(false);
+    }
+  };
+
+  const confirmClearOldRequests = () => {
+    if (!onClearRequests) return;
+    onOpenConfirm({
+      title: b('পুরোনো আবেদনগুলো সরান', 'Clear Old Requests', lang),
+      message: b(
+        'সকল পুরোনো Approval Request, ID যাচাই ও Pipeline তালিকা স্থায়ীভাবে সরাতে চান?',
+        'Permanently remove all old approval requests from the list and cloud?',
+        lang
+      ),
+      confirmLabel: b('সব সরান', 'Remove All', lang),
+      danger: true,
+      onConfirm: (reason) => {
+        void onClearRequests('all', reason);
+      },
+    });
+  };
   const [fwCode, setFwCode] = useState('');
   const [fwNameBn, setFwNameBn] = useState('');
   const [fwNameEn, setFwNameEn] = useState('');
@@ -624,6 +666,12 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
   const [openMenuReqId, setOpenMenuReqId] = useState<string | null>(null);
   const [openMoreSchoolId, setOpenMoreSchoolId] = useState<string | null>(null);
   const [openMoreTeacherId, setOpenMoreTeacherId] = useState<string | null>(null);
+  const closeReqMenu = useCallback(() => setOpenMenuReqId(null), []);
+  const closeSchoolMenu = useCallback(() => setOpenMoreSchoolId(null), []);
+  const closeTeacherMenu = useCallback(() => setOpenMoreTeacherId(null), []);
+  useDismissibleMenuByAttr(openMenuReqId, 'data-req-menu', closeReqMenu);
+  useDismissibleMenuByAttr(openMoreSchoolId, 'data-school-menu', closeSchoolMenu);
+  useDismissibleMenuByAttr(openMoreTeacherId, 'data-teacher-menu', closeTeacherMenu);
   const [filterType, setFilterType] = useState<string>('all');
   const [schoolTypeFilter, setSchoolTypeFilter] = useState<'ALL' | SchoolTypeCode>('ALL');
 
@@ -1174,17 +1222,40 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
           {/* Left: Recent Approval Requests */}
           <div className="xl:col-span-8 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-xs">
-            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-slate-800">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-4 border-b border-slate-200 dark:border-slate-800">
               <h2 className="text-sm font-bold text-slate-900 dark:text-white">
                 {b('সাম্প্রতিক Approval Requests', 'Recent Approval Requests', lang)}
               </h2>
-              <button
-                type="button"
-                onClick={() => onSelectTab('approval')}
-                className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
-              >
-                {b('সব দেখুন', 'View all', lang)} →
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                {onReloadRequests && (
+                  <button
+                    type="button"
+                    onClick={triggerReloadRequests}
+                    disabled={reloadingRequests}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3 h-3 shrink-0 ${reloadingRequests ? 'animate-spin' : ''}`} />
+                    <span>{b('রিলোড', 'Reload', lang)}</span>
+                  </button>
+                )}
+                {onClearRequests && requests.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={confirmClearOldRequests}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-lg border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300 hover:bg-red-100 cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3 shrink-0" />
+                    <span>{b('পুরোনো সরান', 'Clear Old', lang)}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onSelectTab('approval')}
+                  className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                >
+                  {b('সব দেখুন', 'View all', lang)} →
+                </button>
+              </div>
             </div>
 
             <div className="overflow-x-auto">
@@ -1200,7 +1271,17 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {filteredRequests.map((req) => (
+                  {filteredRequests.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="py-10 px-4 text-center text-xs text-slate-500 dark:text-slate-400">
+                        {b(
+                          'বর্তমানে কোনো Approval Request নেই। নতুন আবেদন এলে এখানে দেখা যাবে।',
+                          'No approval requests right now. New submissions will appear here.',
+                          lang
+                        )}
+                      </td>
+                    </tr>
+                  ) : filteredRequests.map((req) => (
                     <tr key={req.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
                       <td className="py-3 px-4 font-mono font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
                         {req.id}
@@ -1262,15 +1343,17 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
                               ✓ {b('যাচাই', 'Verify', lang)}
                             </button>
                           )}
-                          <button
-                            type="button"
-                            onClick={() => setOpenMenuReqId(openMenuReqId === req.id ? null : req.id)}
-                            aria-label={`More actions for ${req.id}`}
-                            className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                          >
-                            <MoreVertical className="w-3.5 h-3.5" />
-                          </button>
-                          {openMenuReqId === req.id && (
+                          <div data-req-menu={req.id} className="relative inline-flex">
+                            <button
+                              type="button"
+                              onClick={() => setOpenMenuReqId(openMenuReqId === req.id ? null : req.id)}
+                              aria-expanded={openMenuReqId === req.id}
+                              aria-label={`More actions for ${req.id}`}
+                              className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                            >
+                              <MoreVertical className="w-3.5 h-3.5" />
+                            </button>
+                            {openMenuReqId === req.id && (
                             <div className="absolute right-0 top-8 w-36 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-lg z-20 p-1 text-left">
                               <button
                                 type="button"
@@ -1289,8 +1372,32 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
                               >
                                 {tr('suspend', lang)}
                               </button>
+                              {onDeleteRequest && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenMenuReqId(null);
+                                    onOpenConfirm({
+                                      title: b('আবেদন স্থায়ীভাবে মুছুন', 'Delete Request Permanently', lang),
+                                      message: b(
+                                        `আপনি কি ${req.id} (${req.applicantName}) তালিকা ও ক্লাউড থেকে মুছে ফেলতে চান?`,
+                                        `Permanently delete ${req.id} (${req.applicantName}) from list and cloud?`,
+                                        lang
+                                      ),
+                                      confirmLabel: b('মুছুন', 'Delete', lang),
+                                      danger: true,
+                                      onConfirm: (reason) => onDeleteRequest(req.id, reason),
+                                    });
+                                  }}
+                                  className="w-full flex items-center gap-1.5 px-2.5 py-1.5 text-xs text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/30 rounded cursor-pointer"
+                                >
+                                  <Trash2 className="w-3 h-3 shrink-0" />
+                                  <span>{b('মুছুন', 'Delete', lang)}</span>
+                                </button>
+                              )}
                             </div>
                           )}
+                          </div>
                         </div>
                       </td>
                     </tr>
@@ -1309,12 +1416,42 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
               <FileCheck2 className="w-4 h-4 text-emerald-600" />
             </div>
             <div className="space-y-3.5">
-              <ProgressMeter label={b('বিদ্যালয় যাচাই', 'Schools Verified', lang)} value={96} detailText="1,198 / 1,245" barColorClass="bg-blue-700 dark:bg-blue-500" />
-              <ProgressMeter label={b('শিক্ষক যাচাই', 'Teachers Verified', lang)} value={92} detailText="8,516 / 8,642" barColorClass="bg-emerald-600" />
-              <ProgressMeter label={b('শিক্ষার্থী যাচাই', 'Students Verified', lang)} value={89} detailText="2,44,496 / 2,45,780" barColorClass="bg-sky-600" />
-              <ProgressMeter label={b('ডকুমেন্ট যাচাই', 'Document Audit', lang)} value={84} detailText="84%" barColorClass="bg-indigo-600" />
-              <ProgressMeter label={b('ডুপ্লিকেট শনাক্তকরণ', 'Duplicate Screening', lang)} value={98} detailText="98%" barColorClass="bg-teal-600" />
-              <ProgressMeter label={b('ঠিকানা ও লোকেশন', 'Address / Geo Location', lang)} value={91} detailText="91%" barColorClass="bg-amber-600" />
+              <ProgressMeter
+                label={b('বিদ্যালয় যাচাই', 'Schools Verified', lang)}
+                value={liveVerificationMetrics.schools.percent}
+                detailText={liveVerificationMetrics.schools.detailText}
+                barColorClass="bg-blue-700 dark:bg-blue-500"
+              />
+              <ProgressMeter
+                label={b('শিক্ষক যাচাই', 'Teachers Verified', lang)}
+                value={liveVerificationMetrics.teachers.percent}
+                detailText={liveVerificationMetrics.teachers.detailText}
+                barColorClass="bg-emerald-600"
+              />
+              <ProgressMeter
+                label={b('শিক্ষার্থী যাচাই', 'Students Verified', lang)}
+                value={liveVerificationMetrics.students.percent}
+                detailText={liveVerificationMetrics.students.detailText}
+                barColorClass="bg-sky-600"
+              />
+              <ProgressMeter
+                label={b('ডকুমেন্ট যাচাই', 'Document Audit', lang)}
+                value={liveVerificationMetrics.documents.percent}
+                detailText={liveVerificationMetrics.documents.detailText}
+                barColorClass="bg-indigo-600"
+              />
+              <ProgressMeter
+                label={b('ডুপ্লিকেট শনাক্তকরণ', 'Duplicate Screening', lang)}
+                value={liveVerificationMetrics.duplicates.percent}
+                detailText={liveVerificationMetrics.duplicates.detailText}
+                barColorClass="bg-teal-600"
+              />
+              <ProgressMeter
+                label={b('ঠিকানা ও লোকেশন', 'Address / Geo Location', lang)}
+                value={liveVerificationMetrics.location.percent}
+                detailText={liveVerificationMetrics.location.detailText}
+                barColorClass="bg-amber-600"
+              />
             </div>
           </div>
         </div>
@@ -1795,10 +1932,11 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
                                 <span>{b('নোটিশ', 'Notice', lang)}</span>
                               </button>
                             )}
-                            <div className="relative">
+                            <div data-school-menu={sc.id} className="relative">
                               <button
                                 type="button"
                                 onClick={() => setOpenMoreSchoolId(openMoreSchoolId === sc.id ? null : sc.id)}
+                                aria-expanded={openMoreSchoolId === sc.id}
                                 aria-label={`More actions for ${sc.code}`}
                                 className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                               >
@@ -2991,10 +3129,11 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
                                 <span>{b('ডিলিট', 'Delete', lang)}</span>
                               </button>
                             )}
-                            <div className="relative">
+                            <div data-teacher-menu={t.id} className="relative">
                               <button
                                 type="button"
                                 onClick={() => setOpenMoreTeacherId(openMoreTeacherId === t.id ? null : t.id)}
+                                aria-expanded={openMoreTeacherId === t.id}
                                 aria-label={`More actions for ${t.teacherCode}`}
                                 className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                               >
@@ -4139,6 +4278,10 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
         canVerify={can('verification:verify')}
         onVerifyItem={onVerifyQueueItem}
         onNavigateApprovalCenter={() => onSelectTab('approval')}
+        onDeleteRequest={onDeleteRequest}
+        onClearRequests={onClearRequests}
+        onReloadRequests={onReloadRequests}
+        onOpenConfirm={onOpenConfirm}
       />
     );
   }
@@ -4174,6 +4317,27 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {onReloadRequests && (
+              <button
+                type="button"
+                onClick={triggerReloadRequests}
+                disabled={reloadingRequests}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${reloadingRequests ? 'animate-spin' : ''}`} />
+                {b('নতুন করে রিলোড', 'Reload Fresh', lang)}
+              </button>
+            )}
+            {onClearRequests && requests.length > 0 && (
+              <button
+                type="button"
+                onClick={confirmClearOldRequests}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300 hover:bg-red-100 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                {b('পুরাতনগুলো সরান', 'Clear Old', lang)}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onSelectTab('verification')}
@@ -4241,7 +4405,15 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {filtered.map((req) => {
+          {filtered.length === 0 ? (
+            <div className="md:col-span-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center text-xs text-slate-500 dark:text-slate-400">
+              {b(
+                'বর্তমানে কোনো Approval আবেদন নেই। নতুন আবেদন জমা হলে এখানে প্রদর্শিত হবে।',
+                'No approval requests found. New submissions will appear here.',
+                lang
+              )}
+            </div>
+          ) : filtered.map((req) => {
             const matchedSchool = schools.find((s) => s.id === req.schoolId);
             const vStatus =
               req.verificationStatus ??
@@ -4365,6 +4537,28 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
                       className="px-3 py-1.5 text-xs font-semibold rounded-lg border border-red-200 dark:border-red-800 text-red-700 dark:text-red-400 cursor-pointer"
                     >
                       {b('বাতিল / স্থগিত', 'Reject / Suspend', lang)}
+                    </button>
+                  )}
+                  {onDeleteRequest && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOpenConfirm({
+                          title: b('আবেদন স্থায়ীভাবে মুছুন', 'Delete Request Permanently', lang),
+                          message: b(
+                            `${req.id} (${req.applicantName}) তালিকা ও ক্লাউড থেকে স্থায়ীভাবে মুছে ফেলতে চান?`,
+                            `Permanently delete ${req.id} (${req.applicantName}) from list and cloud?`,
+                            lang
+                          ),
+                          confirmLabel: b('মুছুন', 'Delete', lang),
+                          danger: true,
+                          onConfirm: (reason) => onDeleteRequest(req.id, reason),
+                        })
+                      }
+                      className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-lg border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300 hover:bg-red-100 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                      {b('মুছুন', 'Delete', lang)}
                     </button>
                   )}
                 </div>

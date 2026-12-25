@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useDismissibleLayer } from '../hooks/useDismissibleLayer';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -209,6 +210,10 @@ export const StudentProfileModal: React.FC<{
   onEditStudentPhoto,
 }) => {
   const [quickMenuOpen, setQuickMenuOpen] = useState(false);
+  const quickMenuWrapRef = useRef<HTMLDivElement>(null);
+  const closeQuickMenu = useCallback(() => setQuickMenuOpen(false), []);
+  const quickMenuRefs = useMemo(() => [quickMenuWrapRef], []);
+  useDismissibleLayer(quickMenuOpen, closeQuickMenu, quickMenuRefs);
   const [activeSheet, setActiveSheet] = useState<'profile' | 'transfer_letter' | 'digital_id'>('profile');
   const [tcTargetSchool, setTcTargetSchool] = useState('');
   const [tcReason, setTcReason] = useState('অভিভাবকের কর্মস্থল পরিবর্তন / পারিবারিক স্থানান্তর');
@@ -621,7 +626,7 @@ export const StudentProfileModal: React.FC<{
 
         {/* Floating Quick Actions Menu (School Admin & Authorized Reviewers) */}
         <div className="sticky bottom-3 flex justify-end pointer-events-none z-20 no-print">
-          <div className="relative pointer-events-auto flex flex-col items-end gap-2">
+          <div ref={quickMenuWrapRef} className="relative pointer-events-auto flex flex-col items-end gap-2">
             {quickMenuOpen && (
               <div
                 role="menu"

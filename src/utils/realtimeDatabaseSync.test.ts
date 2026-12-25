@@ -6,6 +6,7 @@ import {
   RTDB_DATABASE_URL,
   REALTIME_DATABASE_RULES_JSON,
   applyRealtimeUserToSession,
+  buildRtdbEntityPath,
   normalizeRtdbUserRecord,
   validateRealtimeUserAccountUpdate,
 } from './realtimeDatabaseSync';
@@ -173,8 +174,8 @@ test('database.rules.json defines role-based & school/profile-ID scoped permissi
 
   assert.deepEqual(parsedFromFile, parsedFromExport);
   assert.ok(
-    Buffer.byteLength(REALTIME_DATABASE_RULES_JSON, 'utf8') < 24576,
-    'database.rules.json compact rules must stay under 24KB (well below Firebase RTDB 256KB cap)'
+    Buffer.byteLength(REALTIME_DATABASE_RULES_JSON, 'utf8') < 36864,
+    'database.rules.json compact rules must stay under 36KB (well below Firebase RTDB 256KB cap)'
   );
   assert.equal(parsedFromFile.rules['.read'], false);
   assert.equal(parsedFromFile.rules['.write'], false);
@@ -182,10 +183,24 @@ test('database.rules.json defines role-based & school/profile-ID scoped permissi
   assert.ok(String(parsedFromFile.rules.users.$uid['.write']).includes('mominkhan404586@gmail.com'));
   assert.ok(String(parsedFromFile.rules.users.$uid['.write']).includes('linkedStudentIds'));
   assert.ok(String(parsedFromFile.rules.users.$uid['.write']).includes("data.child('isActive')"));
+  assert.ok(parsedFromFile.rules.applications.$appId);
+  assert.ok(String(parsedFromFile.rules.applications.$appId['.write']).includes("!newData.exists()"));
+  assert.ok(parsedFromFile.rules.activity_logs.$logId);
+  assert.ok(String(parsedFromFile.rules.activity_logs.$logId['.write']).includes('!data.exists()'));
   assert.ok(String(parsedFromFile.rules.schools.$schoolId.teachers['.read']).includes("role').val()=='teacher'"));
   assert.ok(String(parsedFromFile.rules.schools.$schoolId.teachers.$teacherId['.write']).includes('teacherId'));
   assert.ok(String(parsedFromFile.rules.schools.$schoolId.students.$studentId['.read']).includes('linkedStudentIds'));
   assert.ok(String(parsedFromFile.rules.schools.$schoolId.students.$studentId['.read']).includes('guardian'));
+  assert.ok(parsedFromFile.rules.schools.$schoolId.classes.$classId);
+  assert.ok(parsedFromFile.rules.schools.$schoolId.subjects.$subjectId);
+  assert.ok(parsedFromFile.rules.schools.$schoolId.routines.$routineId);
+  assert.ok(parsedFromFile.rules.schools.$schoolId.lessons.$lessonId);
+  assert.ok(parsedFromFile.rules.schools.$schoolId.exams.$examId);
+  assert.ok(parsedFromFile.rules.schools.$schoolId.result_publications.$publicationId);
+  assert.ok(parsedFromFile.rules.schools.$schoolId.certificates.$docId);
+  assert.ok(parsedFromFile.rules.schools.$schoolId.activity_logs.$logId);
+  assert.ok(String(parsedFromFile.rules.schools.$schoolId.certificates.$docId['.read']).includes('linkedStudentIds'));
+  assert.ok(String(parsedFromFile.rules.schools.$schoolId.activity_logs.$logId['.write']).includes('!data.exists()'));
   assert.ok(Array.isArray(parsedFromFile.rules.schools.$schoolId.attendance['.indexOn']));
   assert.ok(Array.isArray(parsedFromFile.rules.schools.$schoolId.notices['.indexOn']));
   assert.ok(Array.isArray(parsedFromFile.rules.schools.$schoolId.results['.indexOn']));
@@ -202,4 +217,32 @@ test('database.rules.json defines role-based & school/profile-ID scoped permissi
     RTDB_DATABASE_URL,
     'https://school-management-apk-default-rtdb.asia-southeast1.firebasedatabase.app'
   );
+});
+
+test('buildRtdbEntityPath maps every Firestore school/user/application collection cleanly', () => {
+  assert.equal(buildRtdbEntityPath('users', 'u1'), 'users/u1');
+  assert.equal(buildRtdbEntityPath('applications', 'APP-1'), 'applications/APP-1');
+  assert.equal(buildRtdbEntityPath('activityLogs', 'LOG-1'), 'activity_logs/LOG-1');
+  assert.equal(buildRtdbEntityPath('schools', 'SCH-1', 'SCH-1'), 'schools/SCH-1/profile');
+  assert.equal(buildRtdbEntityPath('teachers', 'TCH-1', 'SCH-1'), 'schools/SCH-1/teachers/TCH-1');
+  assert.equal(buildRtdbEntityPath('students', 'STU-1', 'SCH-1'), 'schools/SCH-1/students/STU-1');
+  assert.equal(buildRtdbEntityPath('classes', 'CLS-1', 'SCH-1'), 'schools/SCH-1/classes/CLS-1');
+  assert.equal(buildRtdbEntityPath('subjects', 'SUB-1', 'SCH-1'), 'schools/SCH-1/subjects/SUB-1');
+  assert.equal(buildRtdbEntityPath('routines', 'RTN-1', 'SCH-1'), 'schools/SCH-1/routines/RTN-1');
+  assert.equal(buildRtdbEntityPath('lessons', 'LSN-1', 'SCH-1'), 'schools/SCH-1/lessons/LSN-1');
+  assert.equal(buildRtdbEntityPath('exams', 'EXM-1', 'SCH-1'), 'schools/SCH-1/exams/EXM-1');
+  assert.equal(buildRtdbEntityPath('exam_routines', 'EXR-1', 'SCH-1'), 'schools/SCH-1/exams/EXR-1');
+  assert.equal(buildRtdbEntityPath('attendance', 'ATT-1', 'SCH-1'), 'schools/SCH-1/attendance/ATT-1');
+  assert.equal(buildRtdbEntityPath('results', 'RES-1', 'SCH-1'), 'schools/SCH-1/results/RES-1');
+  assert.equal(
+    buildRtdbEntityPath('result_publications', 'PUB-1', 'SCH-1'),
+    'schools/SCH-1/result_publications/PUB-1'
+  );
+  assert.equal(buildRtdbEntityPath('notices', 'NTC-1', 'SCH-1'), 'schools/SCH-1/notices/NTC-1');
+  assert.equal(
+    buildRtdbEntityPath('issuedDocuments', 'DOC-1', 'SCH-1'),
+    'schools/SCH-1/certificates/DOC-1'
+  );
+  assert.equal(buildRtdbEntityPath('classes', 'CLS-1'), null);
+  assert.equal(buildRtdbEntityPath('unknown_col', 'X-1', 'SCH-1'), null);
 });

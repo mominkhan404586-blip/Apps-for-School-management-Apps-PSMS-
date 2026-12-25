@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { useDismissibleMenuByAttr } from '../hooks/useDismissibleLayer';
 import {
   ArrowRightLeft,
   BarChart3,
@@ -152,6 +153,8 @@ export const StudentDirectoryPanel: React.FC<StudentDirectoryPanelProps> = ({
   const [visitingStudentId, setVisitingStudentId] = useState<string | null>(null);
   const [profileInitialTab, setProfileInitialTab] = useState<StudentProfileSubTab>('overview');
   const [openMoreId, setOpenMoreId] = useState<string | null>(null);
+  const closeStudentMenu = useCallback(() => setOpenMoreId(null), []);
+  useDismissibleMenuByAttr(openMoreId, 'data-student-menu', closeStudentMenu);
 
   // Filters
   const [localSearch, setLocalSearch] = useState('');
@@ -973,10 +976,11 @@ export const StudentDirectoryPanel: React.FC<StudentDirectoryPanelProps> = ({
                                   <span>{b('ডিলিট', 'Delete', lang)}</span>
                                 </button>
                               )}
-                              <div className="relative">
+                              <div data-student-menu={st.id} className="relative">
                                 <button
                                   type="button"
                                   onClick={() => setOpenMoreId(openMoreId === st.id ? null : st.id)}
+                                  aria-expanded={openMoreId === st.id}
                                   aria-label={`More actions for ${st.permanentId}`}
                                   className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                                 >

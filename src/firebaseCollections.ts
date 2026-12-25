@@ -41,6 +41,12 @@ import {
 } from './firebaseFunctionsClient';
 import { BOOT_ADMIN_EMAIL } from './utils/authGuard';
 import {
+  buildScopedUserPatchForApproval,
+  classifyRtdbSyncWarning,
+  normalizeEmailLookupCandidates,
+} from './utils/approvalSyncHelper';
+import { buildRtdbEntityPath } from './utils/realtimeDatabaseSync';
+import {
   sanitizeOnboardingProgress,
   type OnboardingProgressRecord,
 } from './utils/onboardingEngine';
@@ -346,7 +352,8 @@ async function upsertFirestoreDocStrict(
 
 export async function deleteFirestoreDocStrict(
   collectionName: string,
-  docId: string
+  docId: string,
+  schoolId?: string
 ): Promise<CloudSyncOutcome> {
   const user = auth.currentUser;
   if (!user || !user.emailVerified) {
@@ -359,10 +366,18 @@ export async function deleteFirestoreDocStrict(
   const safeId = sanitizeFirestoreId(docId, 'doc');
   try {
     await deleteDoc(doc(db, collectionName, safeId));
+    const rtdbPath = buildRtdbEntityPath(collectionName, safeId, schoolId);
+    if (rtdbPath) {
+      void removeRtdbEntityNode(rtdbPath);
+    }
     return { ok: true };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (msg.toLowerCase().includes('not-found')) {
+      const rtdbPath = buildRtdbEntityPath(collectionName, safeId, schoolId);
+      if (rtdbPath) {
+        void removeRtdbEntityNode(rtdbPath);
+      }
       return { ok: true };
     }
     return {
@@ -492,10 +507,28 @@ export async function recordActivityLogInFirestore(input: {
       ...input,
       actorUid: user.uid,
     });
-    await addDoc(collection(db, 'activityLogs'), {
+    const docRef = await addDoc(collection(db, 'activityLogs'), {
       ...payload,
       createdAt: serverTimestamp(),
     });
+    const rtdbLogPayload: Record<string, unknown> = {
+      logId: docRef.id,
+      actorUid: payload.actorUid,
+      actorRole: payload.actorRole,
+      actionType: payload.actionType,
+      targetType: payload.targetType,
+      targetId: payload.targetId,
+      summary: payload.summary.slice(0, 320),
+      ...(payload.schoolId ? { schoolId: payload.schoolId } : {}),
+      updatedAt: rtdbServerTimestamp(),
+    };
+    void runRtdbMirrorWriteBestEffort(`activity_logs/${docRef.id}`, rtdbLogPayload);
+    if (payload.schoolId) {
+      void runRtdbMirrorWriteBestEffort(
+        `schools/${payload.schoolId}/activity_logs/${docRef.id}`,
+        rtdbLogPayload
+      );
+    }
     return { ok: true };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -518,9 +551,15 @@ async function runRtdbMirrorWriteBestEffort(
     ]);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    if (!msg.toLowerCase().includes('permission')) {
-      console.warn(`[PSMS] Firestore saved; optional RTDB mirror warning (${path}):`, msg);
-    }
+    const classified = classifyRtdbSyncWarning(msg);
+    recordDiagnosticEvent({
+      category: 'firestore_write',
+      severity: 'warning',
+      code: `RTDB_${classified.code}`,
+      message: `${path}: ${msg}`,
+      path,
+    });
+    console.warn(`[PSMS] Firestore saved; RTDB mirror warning (${path}):`, classified.en);
   } finally {
     if (timer) clearTimeout(timer);
   }
@@ -684,19 +723,22 @@ export async function syncStudentWithEnrollmentAtomicToFirestore(
       }
     }
 
-    await rtdbUpdate(rtdbRef(rtdb, `schools/${stuPayload.schoolId}/students/${stuPayload.studentId}`), {
-      studentId: stuPayload.studentId,
-      schoolId: stuPayload.schoolId,
-      nameBn: stuPayload.nameBn,
-      nameEn: (student.nameEn || '').slice(0, 120),
-      className: (student.className || '').slice(0, 64),
-      section: (student.section || '').slice(0, 64),
-      roll: student.roll,
-      guardianMobile: (student.guardianMobile || '').slice(0, 24),
-      status: stuPayload.status,
-      updatedByUid: user.uid,
-      updatedAt: rtdbServerTimestamp(),
-    }).catch(() => {});
+    void runRtdbMirrorWriteBestEffort(
+      `schools/${stuPayload.schoolId}/students/${stuPayload.studentId}`,
+      {
+        studentId: stuPayload.studentId,
+        schoolId: stuPayload.schoolId,
+        nameBn: stuPayload.nameBn,
+        nameEn: (student.nameEn || '').slice(0, 120),
+        className: (student.className || '').slice(0, 64),
+        section: (student.section || '').slice(0, 64),
+        roll: student.roll,
+        guardianMobile: (student.guardianMobile || '').slice(0, 24),
+        status: stuPayload.status,
+        updatedByUid: user.uid,
+        updatedAt: rtdbServerTimestamp(),
+      }
+    );
 
     return { ok: true };
   } catch (err) {
@@ -749,6 +791,20 @@ export async function syncClassToFirestore(
       classId: payload.classId,
     }
   ).catch(() => {});
+  if (flatOutcome.ok) {
+    void runRtdbMirrorWriteBestEffort(`schools/${payload.schoolId}/classes/${payload.classId}`, {
+      classId: payload.classId,
+      schoolId: payload.schoolId,
+      className: payload.className,
+      section: payload.section,
+      roomNo: payload.roomNo,
+      capacity: payload.capacity,
+      enrolledCount: payload.enrolledCount,
+      status: cls.status ?? 'active',
+      updatedByUid: user.uid,
+      updatedAt: rtdbServerTimestamp(),
+    });
+  }
   return flatOutcome;
 }
 
@@ -775,6 +831,19 @@ export async function syncSubjectToFirestore(
       status: subject.status ?? 'active',
     }
   ).catch(() => {});
+  if (flatOutcome.ok) {
+    void runRtdbMirrorWriteBestEffort(`schools/${payload.schoolId}/subjects/${payload.subjectId}`, {
+      subjectId: payload.subjectId,
+      schoolId: payload.schoolId,
+      code: payload.code,
+      nameBn: payload.nameBn,
+      nameEn: payload.nameEn,
+      className: (subject.className || subject.classRange || '').slice(0, 64),
+      status: subject.status ?? 'active',
+      updatedByUid: user.uid,
+      updatedAt: rtdbServerTimestamp(),
+    });
+  }
   return flatOutcome;
 }
 
@@ -1052,7 +1121,20 @@ export async function syncRoutineToFirestore(
     return { ok: false, errorCode: 'NOT_AUTHENTICATED', errorMessage: 'Verified Firebase sign-in required.' };
   }
   const payload = buildFirestoreRoutinePayload(recordKind, item, user.uid, schoolId);
-  return upsertFirestoreDocStrict('routines', payload.routineId, payload);
+  const outcome = await upsertFirestoreDocStrict('routines', payload.routineId, payload);
+  if (outcome.ok && payload.schoolId && payload.schoolId !== 'global') {
+    void runRtdbMirrorWriteBestEffort(`schools/${payload.schoolId}/routines/${payload.routineId}`, {
+      routineId: payload.routineId,
+      schoolId: payload.schoolId,
+      recordKind: payload.recordKind,
+      className: String((payload as Record<string, unknown>).className || '').slice(0, 64),
+      section: String((payload as Record<string, unknown>).section || '').slice(0, 32),
+      status: String((payload as Record<string, unknown>).status || 'active').slice(0, 48),
+      updatedByUid: user.uid,
+      updatedAt: rtdbServerTimestamp(),
+    });
+  }
+  return outcome;
 }
 
 export async function syncLessonToFirestore(
@@ -1065,7 +1147,25 @@ export async function syncLessonToFirestore(
     return { ok: false, errorCode: 'NOT_AUTHENTICATED', errorMessage: 'Verified Firebase sign-in required.' };
   }
   const payload = buildFirestoreLessonPayload(recordKind, item, user.uid, schoolId);
-  return upsertFirestoreDocStrict('lessons', payload.lessonId, payload);
+  const outcome = await upsertFirestoreDocStrict('lessons', payload.lessonId, payload);
+  if (outcome.ok && payload.schoolId && payload.schoolId !== 'global') {
+    void runRtdbMirrorWriteBestEffort(`schools/${payload.schoolId}/lessons/${payload.lessonId}`, {
+      lessonId: payload.lessonId,
+      schoolId: payload.schoolId,
+      recordKind: payload.recordKind,
+      className: String((payload as Record<string, unknown>).className || '').slice(0, 64),
+      title: String(
+        (payload as Record<string, unknown>).titleBn ||
+          (payload as Record<string, unknown>).title ||
+          (payload as Record<string, unknown>).topic ||
+          recordKind
+      ).slice(0, 200),
+      status: String((payload as Record<string, unknown>).status || 'active').slice(0, 48),
+      updatedByUid: user.uid,
+      updatedAt: rtdbServerTimestamp(),
+    });
+  }
+  return outcome;
 }
 
 /**
@@ -1275,7 +1375,20 @@ export async function syncExamRoutineToFirestore(
     return { ok: false, errorCode: 'NOT_AUTHENTICATED', errorMessage: 'Verified Firebase sign-in required.' };
   }
   const payload = buildFirestoreExamRoutinePayload(routine, user.uid);
-  return upsertFirestoreDocStrict('exam_routines', payload.routineId, payload);
+  const outcome = await upsertFirestoreDocStrict('exam_routines', payload.routineId, payload);
+  if (outcome.ok && payload.schoolId) {
+    void runRtdbMirrorWriteBestEffort(`schools/${payload.schoolId}/exams/${payload.routineId}`, {
+      examId: payload.routineId,
+      schoolId: payload.schoolId,
+      title: String(routine.examTitleBn || routine.examTitleEn || routine.className || 'Exam Routine').slice(0, 200),
+      className: String(routine.className || '').slice(0, 64),
+      status: String(routine.status || 'scheduled').slice(0, 48),
+      recordKind: 'exam_routine',
+      updatedByUid: user.uid,
+      updatedAt: rtdbServerTimestamp(),
+    });
+  }
+  return outcome;
 }
 
 export async function syncAttendanceToFirestore(
@@ -1286,7 +1399,19 @@ export async function syncAttendanceToFirestore(
     return { ok: false, errorCode: 'NOT_AUTHENTICATED', errorMessage: 'Verified Firebase sign-in required.' };
   }
   const payload = buildFirestoreAttendancePayload(entry, user.uid);
-  return upsertFirestoreDocStrict('attendance', payload.attendanceId, payload);
+  const outcome = await upsertFirestoreDocStrict('attendance', payload.attendanceId, payload);
+  if (outcome.ok && payload.schoolId) {
+    void runRtdbMirrorWriteBestEffort(`schools/${payload.schoolId}/attendance/${payload.attendanceId}`, {
+      attendanceId: payload.attendanceId,
+      schoolId: payload.schoolId,
+      studentId: payload.studentId,
+      date: payload.dateIso,
+      status: payload.status,
+      updatedByUid: user.uid,
+      updatedAt: rtdbServerTimestamp(),
+    });
+  }
+  return outcome;
 }
 
 export async function syncExamToFirestore(exam: ExamRecord): Promise<CloudSyncOutcome> {
@@ -1295,7 +1420,20 @@ export async function syncExamToFirestore(exam: ExamRecord): Promise<CloudSyncOu
     return { ok: false, errorCode: 'NOT_AUTHENTICATED', errorMessage: 'Verified Firebase sign-in required.' };
   }
   const payload = buildFirestoreExamPayload(exam, user.uid);
-  return upsertFirestoreDocStrict('exams', payload.examId, payload);
+  const outcome = await upsertFirestoreDocStrict('exams', payload.examId, payload);
+  if (outcome.ok && payload.schoolId) {
+    void runRtdbMirrorWriteBestEffort(`schools/${payload.schoolId}/exams/${payload.examId}`, {
+      examId: payload.examId,
+      schoolId: payload.schoolId,
+      title: String(exam.titleBn || exam.titleEn || 'Exam').slice(0, 200),
+      className: String(exam.className || '').slice(0, 64),
+      status: String(exam.status || 'upcoming').slice(0, 48),
+      recordKind: 'exam',
+      updatedByUid: user.uid,
+      updatedAt: rtdbServerTimestamp(),
+    });
+  }
+  return outcome;
 }
 
 export async function syncResultToFirestore(
@@ -1397,7 +1535,23 @@ export async function saveExamResultWithTransaction(params: {
       1,
       Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt)
     );
-    if (outcome.ok) recordFirestoreLatency(latencyMs, 'write');
+    if (outcome.ok) {
+      recordFirestoreLatency(latencyMs, 'write');
+      if (basePayload.schoolId) {
+        void runRtdbMirrorWriteBestEffort(`schools/${basePayload.schoolId}/results/${basePayload.resultId}`, {
+          resultId: basePayload.resultId,
+          schoolId: basePayload.schoolId,
+          examId: basePayload.examId,
+          studentId: basePayload.studentId,
+          subjectEn: basePayload.subjectEn,
+          totalMarks: basePayload.totalMarks,
+          fullMarks: basePayload.fullMarks,
+          published: String(params.statusLabel ?? 'published').toLowerCase().includes('publish'),
+          updatedByUid: user.uid,
+          updatedAt: rtdbServerTimestamp(),
+        });
+      }
+    }
     return outcome;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -1549,7 +1703,19 @@ export async function syncNoticeToFirestore(notice: NoticeItem): Promise<CloudSy
     return { ok: false, errorCode: 'NOT_AUTHENTICATED', errorMessage: 'Verified Firebase sign-in required.' };
   }
   const payload = buildFirestoreNoticePayload(notice, user.uid);
-  return upsertFirestoreDocStrict('notices', payload.noticeId, payload);
+  const outcome = await upsertFirestoreDocStrict('notices', payload.noticeId, payload);
+  if (outcome.ok && payload.schoolId) {
+    void runRtdbMirrorWriteBestEffort(`schools/${payload.schoolId}/notices/${payload.noticeId}`, {
+      noticeId: payload.noticeId,
+      schoolId: payload.schoolId,
+      title: String(payload.title || notice.titleBn || notice.titleEn || 'Notice').slice(0, 240),
+      audience: String(payload.audience || 'school').slice(0, 32),
+      status: String(payload.status || 'published').slice(0, 32),
+      updatedByUid: user.uid,
+      updatedAt: rtdbServerTimestamp(),
+    });
+  }
+  return outcome;
 }
 
 export async function syncBenefitProgramToFirestore(program: BenefitProgramRecord): Promise<CloudSyncOutcome> {
@@ -1599,7 +1765,80 @@ export async function submitApplicationToFirestore(
     return { ok: false, errorCode: 'NOT_AUTHENTICATED', errorMessage: 'Verified Firebase sign-in required.' };
   }
   const payload = buildFirestoreApplicationPayload(appReq, user.uid, requestedRole);
-  return upsertFirestoreDocStrict('applications', payload.applicationId, payload);
+  const outcome = await upsertFirestoreDocStrict('applications', payload.applicationId, payload);
+  if (outcome.ok) {
+    void runRtdbMirrorWriteBestEffort(`applications/${payload.applicationId}`, {
+      applicationId: payload.applicationId,
+      applicantUid: payload.applicantUid,
+      applicationType: payload.applicationType,
+      requestedRole: payload.requestedRole,
+      schoolId: payload.schoolId,
+      applicantName: payload.applicantName,
+      targetEntityId: payload.targetEntityId,
+      status: payload.status,
+      updatedAt: rtdbServerTimestamp(),
+    });
+  }
+  return outcome;
+}
+
+export async function deleteApplicationFromFirestore(
+  applicationId: string
+): Promise<CloudSyncOutcome> {
+  const cleanId = applicationId.trim();
+  if (!cleanId) {
+    return { ok: true };
+  }
+  return deleteFirestoreDocStrict('applications', cleanId);
+}
+
+export async function fetchFreshApplicationsFromFirestore(
+  scope?: FirestoreQueryScope
+): Promise<{
+  ok: boolean;
+  applications: FirestoreApplicationRecord[];
+  errorMessage?: string;
+}> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    return {
+      ok: false,
+      applications: [],
+      errorMessage: 'Verified Firebase sign-in required.',
+    };
+  }
+  const constraints = buildScopedConstraints('applications', 100, scope);
+  if (!constraints) {
+    return { ok: true, applications: [] };
+  }
+  try {
+    const snap = await getDocs(query(collection(db, 'applications'), ...constraints));
+    const applications: FirestoreApplicationRecord[] = snap.docs.map((d) => {
+      const raw = d.data() as Record<string, unknown>;
+      return {
+        applicationId: String(raw.applicationId ?? d.id),
+        applicantUid: String(raw.applicantUid ?? ''),
+        requestedRole: (raw.requestedRole as Role) ?? 'teacher',
+        applicationType:
+          (raw.applicationType as FirestoreApplicationRecord['applicationType']) ?? 'school',
+        schoolId: String(raw.schoolId ?? 'global'),
+        applicantName: String(raw.applicantName ?? 'Applicant'),
+        targetEntityId: String(raw.targetEntityId ?? d.id),
+        status: (raw.status as FirestoreApplicationRecord['status']) ?? 'pending',
+        details: String(raw.details ?? ''),
+        reviewedByUid: typeof raw.reviewedByUid === 'string' ? raw.reviewedByUid : undefined,
+        reviewNote: typeof raw.reviewNote === 'string' ? raw.reviewNote : undefined,
+        updatedAtLabel: formatTs(raw.updatedAt),
+      };
+    });
+    return { ok: true, applications };
+  } catch (err) {
+    return {
+      ok: false,
+      applications: [],
+      errorMessage: err instanceof Error ? err.message : String(err),
+    };
+  }
 }
 
 export async function reviewApplicationAndUserInFirestore(input: {
@@ -1614,7 +1853,14 @@ export async function reviewApplicationAndUserInFirestore(input: {
   displayName?: string;
   note?: string;
   actorRole: Role;
-}): Promise<{ ok: boolean; usedCloudFunction: boolean; message: string }> {
+}): Promise<{
+  ok: boolean;
+  usedCloudFunction: boolean;
+  message: string;
+  rtdbSynced?: boolean;
+  rtdbWarning?: string;
+  deferredUserProfile?: boolean;
+}> {
   const user = auth.currentUser;
   if (!user || !user.emailVerified) {
     return {
@@ -1681,56 +1927,100 @@ export async function reviewApplicationAndUserInFirestore(input: {
     ? sanitizeFirestoreId(input.parentId, 'PAR').slice(0, 64)
     : undefined;
 
-  const isSchoolAdminUpdatingTeacher =
-    input.actorRole === 'school_admin' &&
-    !isVerifiedBootAdmin() &&
-    transition.assignedRole === 'teacher';
-  const isSchoolAdminUpdatingParent =
-    input.actorRole === 'school_admin' &&
-    !isVerifiedBootAdmin() &&
-    transition.assignedRole === 'guardian';
-
-  const userDocPatch: Record<string, unknown> = {
-    uid: cleanTargetUid,
+  const scopedPatch = buildScopedUserPatchForApproval({
+    actorRole: input.actorRole,
+    isBootAdmin: isVerifiedBootAdmin(),
+    targetUid: cleanTargetUid,
     email: resolvedEmail,
     displayName: resolvedDisplayName,
-    role: transition.assignedRole,
+    assignedRole: transition.assignedRole,
     status: transition.nextUserStatus,
     isActive: transition.nextIsActive,
-    ...(transition.assignedSchoolId ? { schoolId: transition.assignedSchoolId } : {}),
-    ...(!isSchoolAdminUpdatingParent && resolvedTeacherId ? { teacherId: resolvedTeacherId } : {}),
-    ...(!isSchoolAdminUpdatingTeacher && resolvedParentId ? { parentId: resolvedParentId } : {}),
-    createdAt: prevData?.createdAt ?? serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  };
+    schoolId: transition.assignedSchoolId,
+    teacherId: resolvedTeacherId,
+    parentId: resolvedParentId,
+  });
 
-  await setDoc(doc(db, 'users', cleanTargetUid), userDocPatch, { merge: true });
+  let deferredUserProfile = false;
+  if (scopedPatch.mode === 'update_only') {
+    if (prevData) {
+      await updateDoc(doc(db, 'users', cleanTargetUid), {
+        ...scopedPatch.fields,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      // School Admins cannot create /users/{uid}; the teacher/guardian auto-activates on next verified sign-in
+      // because teachers/{teacherId} / parents/{parentId} is already approved.
+      deferredUserProfile = true;
+    }
+  } else {
+    await setDoc(
+      doc(db, 'users', cleanTargetUid),
+      {
+        ...scopedPatch.fields,
+        createdAt: prevData?.createdAt ?? serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  }
 
-  await rtdbUpdate(rtdbRef(rtdb, `users/${cleanTargetUid}`), {
-    uid: cleanTargetUid,
-    email: resolvedEmail,
-    displayName: resolvedDisplayName,
-    role: transition.assignedRole,
-    status: transition.nextUserStatus,
-    isActive: transition.nextIsActive,
-    ...(transition.assignedSchoolId ? { schoolId: transition.assignedSchoolId } : {}),
-    ...(resolvedTeacherId ? { teacherId: resolvedTeacherId } : {}),
-    ...(resolvedParentId ? { parentId: resolvedParentId } : {}),
-    updatedByUid: user.uid,
-    updatedAt: rtdbServerTimestamp(),
-  }).catch(() => {});
+  let rtdbSynced = false;
+  let rtdbWarning: string | undefined;
+  try {
+    await rtdbUpdate(rtdbRef(rtdb, `users/${cleanTargetUid}`), {
+      uid: cleanTargetUid,
+      email: resolvedEmail,
+      displayName: resolvedDisplayName,
+      role: transition.assignedRole,
+      status: transition.nextUserStatus,
+      isActive: transition.nextIsActive,
+      ...(transition.assignedSchoolId ? { schoolId: transition.assignedSchoolId } : {}),
+      ...(resolvedTeacherId ? { teacherId: resolvedTeacherId } : {}),
+      ...(resolvedParentId ? { parentId: resolvedParentId } : {}),
+      updatedByUid: user.uid,
+      updatedAt: rtdbServerTimestamp(),
+    });
+    rtdbSynced = true;
+  } catch (rtdbErr) {
+    const rawMsg = rtdbErr instanceof Error ? rtdbErr.message : String(rtdbErr);
+    const classified = classifyRtdbSyncWarning(rawMsg);
+    rtdbWarning = classified.bn;
+    recordDiagnosticEvent({
+      category: 'firestore_write',
+      severity: 'warning',
+      code: `RTDB_${classified.code}`,
+      message: `users/${cleanTargetUid}: ${rawMsg}`,
+      path: `users/${cleanTargetUid}`,
+    });
+    console.warn(`[PSMS] RTDB user sync warning (users/${cleanTargetUid}):`, classified.en);
+  }
 
   if (input.applicationId) {
     const cleanAppId = sanitizeFirestoreId(input.applicationId, 'APP');
     const appRef = doc(db, 'applications', cleanAppId);
     const appSnap = await getDoc(appRef).catch(() => null);
     if (appSnap?.exists()) {
+      const appData = appSnap.data() as Record<string, unknown>;
       await updateDoc(appRef, {
         status: transition.nextApplicationStatus,
         reviewedByUid: user.uid,
         reviewNote: (input.note || input.decision).slice(0, 300),
         updatedAt: serverTimestamp(),
-      }).catch(() => {});
+      }).catch((appErr) => {
+        const msg = appErr instanceof Error ? appErr.message : String(appErr);
+        console.warn(`[PSMS] Application update warning (applications/${cleanAppId}):`, msg);
+      });
+      void runRtdbMirrorWriteBestEffort(`applications/${cleanAppId}`, {
+        applicationId: cleanAppId,
+        applicantUid: String(appData.applicantUid || cleanTargetUid),
+        applicationType: String(appData.applicationType || 'teacher'),
+        schoolId: String(appData.schoolId || transition.assignedSchoolId || ''),
+        status: transition.nextApplicationStatus,
+        reviewedByUid: user.uid,
+        reviewNote: (input.note || input.decision).slice(0, 300),
+        updatedAt: rtdbServerTimestamp(),
+      });
     }
   }
 
@@ -1743,10 +2033,19 @@ export async function reviewApplicationAndUserInFirestore(input: {
     schoolId: transition.assignedSchoolId,
   });
 
+  const message = deferredUserProfile
+    ? `Entity approved (${transition.nextUserStatus}); user profile will auto-activate on next verified sign-in.`
+    : rtdbSynced
+      ? `Firestore + RTDB direct update completed (${transition.nextUserStatus}).`
+      : `Firestore updated (${transition.nextUserStatus}), but RTDB sync failed: ${rtdbWarning}`;
+
   return {
     ok: true,
     usedCloudFunction: false,
-    message: `Firestore + RTDB direct update completed (${transition.nextUserStatus}).`,
+    rtdbSynced,
+    ...(rtdbWarning ? { rtdbWarning } : {}),
+    ...(deferredUserProfile ? { deferredUserProfile } : {}),
+    message,
   };
 }
 
@@ -1762,7 +2061,14 @@ export async function syncEntityUserStatusInFirestore(input: {
   note?: string;
   actorRole: Role;
   applicationId?: string;
-}): Promise<{ ok: boolean; syncedUser: boolean; targetUid?: string; message: string }> {
+}): Promise<{
+  ok: boolean;
+  syncedUser: boolean;
+  targetUid?: string;
+  rtdbSynced?: boolean;
+  rtdbWarning?: string;
+  message: string;
+}> {
   const user = auth.currentUser;
   if (!user || !user.emailVerified) {
     return { ok: false, syncedUser: false, message: 'Verified Firebase Admin session required.' };
@@ -1819,19 +2125,22 @@ export async function syncEntityUserStatusInFirestore(input: {
   }
 
   if (!targetUid && input.email?.trim() && (canLookupAnyUser || canLookupSchoolTeacher)) {
-    const cleanEmail = input.email.trim().toLowerCase();
-    const qEmailConstraints = canLookupAnyUser
-      ? [where('email', '==', cleanEmail), limit(5)]
-      : [where('email', '==', cleanEmail), where('schoolId', '==', cleanSchoolIdForLookup), limit(5)];
-    const byEmailSnap = await getDocs(
-      query(collection(db, 'users'), ...qEmailConstraints)
-    ).catch(() => null);
-    const emailMatch = byEmailSnap?.docs.find((d) => {
-      const dData = d.data() as Record<string, unknown>;
-      return d.id !== user.uid && dData.role !== 'central_admin';
-    });
-    if (emailMatch) {
-      targetUid = emailMatch.id;
+    const emailCandidates = normalizeEmailLookupCandidates(input.email);
+    for (const candidateEmail of emailCandidates) {
+      const qEmailConstraints = canLookupAnyUser
+        ? [where('email', '==', candidateEmail), limit(5)]
+        : [where('email', '==', candidateEmail), where('schoolId', '==', cleanSchoolIdForLookup), limit(5)];
+      const byEmailSnap = await getDocs(
+        query(collection(db, 'users'), ...qEmailConstraints)
+      ).catch(() => null);
+      const emailMatch = byEmailSnap?.docs.find((d) => {
+        const dData = d.data() as Record<string, unknown>;
+        return d.id !== user.uid && dData.role !== 'central_admin';
+      });
+      if (emailMatch) {
+        targetUid = emailMatch.id;
+        break;
+      }
     }
   }
 
@@ -1891,9 +2200,19 @@ export async function syncEntityUserStatusInFirestore(input: {
       await updateDoc(doc(db, input.collectionName, cleanId), {
         ownerUid: targetUid,
         updatedAt: serverTimestamp(),
-      }).catch(() => {});
+      }).catch((linkErr) => {
+        const msg = linkErr instanceof Error ? linkErr.message : String(linkErr);
+        console.warn(`[PSMS] Could not link ownerUid on ${input.collectionName}/${cleanId}:`, msg);
+      });
     }
-    return { ok: outcome.ok, syncedUser: outcome.ok, targetUid, message: outcome.message };
+    return {
+      ok: outcome.ok,
+      syncedUser: outcome.ok && !outcome.deferredUserProfile,
+      targetUid,
+      rtdbSynced: outcome.rtdbSynced,
+      ...(outcome.rtdbWarning ? { rtdbWarning: outcome.rtdbWarning } : {}),
+      message: outcome.message,
+    };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return { ok: false, syncedUser: false, targetUid, message: msg };
@@ -3068,6 +3387,20 @@ export async function syncResultPublicationToFirestore(
         createdAt: serverTimestamp(),
       });
     }
+    void runRtdbMirrorWriteBestEffort(`schools/${schoolId}/result_publications/${pubId}`, {
+      publicationId: pubId,
+      schoolId,
+      examId,
+      examTitleBn: basePayload.examTitleBn,
+      examTitleEn: basePayload.examTitleEn,
+      className: basePayload.className,
+      academicYear: basePayload.academicYear,
+      status: basePayload.status,
+      currentVersion: basePayload.currentVersion,
+      publicPortalEnabled: basePayload.publicPortalEnabled,
+      updatedByUid: user.uid,
+      updatedAt: rtdbServerTimestamp(),
+    });
     return { ok: true };
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Failed to sync result publication to Firestore.';
@@ -3601,6 +3934,17 @@ export async function syncIssuedDocumentToFirestore(docRecord: {
       ownerUid: user.uid,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
+    });
+    void runRtdbMirrorWriteBestEffort(`schools/${schoolId}/certificates/${documentId}`, {
+      documentId,
+      schoolId,
+      studentId,
+      serialNumber: String(docRecord.documentNumber || documentId).slice(0, 96),
+      category: mapTemplateIdToDocCategory(resolvedTemplateId || docRecord.category),
+      title: String(docRecord.docTitleBn || docRecord.titleBn || docRecord.docTitleEn || 'Certificate').slice(0, 160),
+      status: normalizedStatus,
+      updatedByUid: user.uid,
+      updatedAt: rtdbServerTimestamp(),
     });
     return { ok: true };
   } catch (err) {

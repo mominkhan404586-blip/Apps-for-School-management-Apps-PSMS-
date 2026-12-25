@@ -294,6 +294,7 @@ import {
 } from './components/OnboardingTourOverlay';
 import { AccountRecoveryLifecycleModal } from './components/AccountLifecycleModals';
 import { OfflineIndicator, PWAInstallBanner } from './components/PWAInstallBanner';
+import { resetInstallBannerOnLogout } from './utils/installBannerState';
 import { BottomNavBar } from './components/BottomNavBar';
 import { AppDownloadAndShareModal } from './components/AppDownloadAndShareModal';
 import { AuthLoadingScreen } from './components/AuthScreens';
@@ -332,10 +333,12 @@ import {
 import { type RtdbSyncVisualState } from './hooks/useSyncEffect';
 import type { RealtimeUserAccountRecord } from './utils/realtimeDatabaseSync';
 import {
+  deleteApplicationFromFirestore,
   deleteFirestoreDocStrict,
   deleteInstitutionClassFromFirestore,
   deleteSchoolSubjectFromFirestore,
   executeClientCascadeDelete,
+  fetchFreshApplicationsFromFirestore,
   fetchResultVersionsFromFirestore,
   hydrateFirestoreCollections,
   loadFirestoreUserPreferences,
@@ -415,6 +418,12 @@ import {
   type GuardianProfileState,
   type PersistedDomainState,
 } from './utils/localDomainPersistence';
+import {
+  isApprovalRequestFirestoreBacked,
+  isTeacherRequestFirestoreBacked,
+  reconcileFirestoreBackedItems,
+  selectClearableRequestIds,
+} from './utils/requestSyncUtils';
 import {
   LOCAL_LANG_STORAGE_KEY,
   LOCAL_PREFS_UPDATED_AT_KEY,
@@ -803,6 +812,7 @@ export default function App() {
   );
   const deletedStudentIdsRef = useRef<Set<string>>(new Set(deletedStudentIds));
   const deletedTeacherIdsRef = useRef<Set<string>>(new Set(deletedTeacherIds));
+  const deletedRequestIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     deletedStudentIdsRef.current = new Set(deletedStudentIds);
   }, [deletedStudentIds]);
@@ -3427,9 +3437,27 @@ export default function App() {
             if (authenticatedSession?.role === 'central_admin') {
               mergeArr(setAdminAccounts, 'adminAccounts');
             }
-            mergeArr(setRequests, 'requests');
-            mergeArr(setTeacherRequests, 'teacherRequests');
-            mergeArr(setStudentRequests, 'studentRequests');
+            if (Array.isArray(remote.requests)) {
+              setRequests((prev) =>
+                mergeDomainArraysById(prev, remote.requests as ApprovalRequest[]).filter(
+                  (r) => !deletedRequestIdsRef.current.has(r.id)
+                )
+              );
+            }
+            if (Array.isArray(remote.teacherRequests)) {
+              setTeacherRequests((prev) =>
+                mergeDomainArraysById(prev, remote.teacherRequests as TeacherChangeRequest[]).filter(
+                  (r) => !deletedRequestIdsRef.current.has(r.id)
+                )
+              );
+            }
+            if (Array.isArray(remote.studentRequests)) {
+              setStudentRequests((prev) =>
+                mergeDomainArraysById(prev, remote.studentRequests as StudentChangeRequest[]).filter(
+                  (r) => !deletedRequestIdsRef.current.has(r.id)
+                )
+              );
+            }
             mergeArr(setAcademicYears, 'academicYears');
             mergeArr(setCalendarEvents, 'calendarEvents');
             mergeArr(setClassSections, 'classSections');
@@ -3741,12 +3769,12 @@ export default function App() {
                 )
               );
             }
-            if (Array.isArray(col.applications) && col.applications.length > 0) {
+            if (Array.isArray(col.applications) && !fsRes.errors.applications) {
               const mappedApprovalReqs: ApprovalRequest[] = [];
               const mappedTeacherReqs: TeacherChangeRequest[] = [];
               col.applications.forEach((raw) => {
                 const appId = String(raw.applicationId || raw._docId || '');
-                if (!appId) return;
+                if (!appId || deletedRequestIdsRef.current.has(appId)) return;
                 const appType = String(raw.applicationType || 'school');
                 const appStatus = (raw.status as ApprovalRequest['status']) || 'pending';
                 if (appType === 'teacher') {
@@ -3793,12 +3821,22 @@ export default function App() {
                   });
                 }
               });
-              if (mappedApprovalReqs.length > 0) {
-                setRequests((prev) => mergeDomainArraysById(prev, mappedApprovalReqs));
-              }
-              if (mappedTeacherReqs.length > 0) {
-                setTeacherRequests((prev) => mergeDomainArraysById(prev, mappedTeacherReqs));
-              }
+              setRequests((prev) =>
+                reconcileFirestoreBackedItems(
+                  prev,
+                  mappedApprovalReqs,
+                  isApprovalRequestFirestoreBacked,
+                  deletedRequestIdsRef.current
+                )
+              );
+              setTeacherRequests((prev) =>
+                reconcileFirestoreBackedItems(
+                  prev,
+                  mappedTeacherReqs,
+                  isTeacherRequestFirestoreBacked,
+                  deletedRequestIdsRef.current
+                )
+              );
             }
             if (Array.isArray(col.school_configs) && col.school_configs.length > 0) {
               const setupPatch: Record<string, SchoolSetupConfig> = {};
@@ -4734,11 +4772,10 @@ export default function App() {
 
     const unsubApplications = subscribeFirestoreApplications(
       (remoteApps) => {
-        if (!remoteApps || remoteApps.length === 0) return;
         const mappedApprovalReqs: ApprovalRequest[] = [];
         const mappedTeacherReqs: TeacherChangeRequest[] = [];
-        remoteApps.forEach((raw) => {
-          if (!raw.applicationId) return;
+        (remoteApps ?? []).forEach((raw) => {
+          if (!raw.applicationId || deletedRequestIdsRef.current.has(raw.applicationId)) return;
           if (raw.applicationType === 'teacher') {
             mappedTeacherReqs.push({
               id: raw.applicationId,
@@ -4783,12 +4820,22 @@ export default function App() {
             });
           }
         });
-        if (mappedApprovalReqs.length > 0) {
-          setRequests((prev) => mergeDomainArraysById(prev, mappedApprovalReqs));
-        }
-        if (mappedTeacherReqs.length > 0) {
-          setTeacherRequests((prev) => mergeDomainArraysById(prev, mappedTeacherReqs));
-        }
+        setRequests((prev) =>
+          reconcileFirestoreBackedItems(
+            prev,
+            mappedApprovalReqs,
+            isApprovalRequestFirestoreBacked,
+            deletedRequestIdsRef.current
+          )
+        );
+        setTeacherRequests((prev) =>
+          reconcileFirestoreBackedItems(
+            prev,
+            mappedTeacherReqs,
+            isTeacherRequestFirestoreBacked,
+            deletedRequestIdsRef.current
+          )
+        );
       },
       handleFirestoreListenerError,
       fsScope
@@ -5791,6 +5838,7 @@ export default function App() {
     }
     clearPortalApiToken();
     clearStoredPortalSession();
+    resetInstallBannerOnLogout();
     try {
       await signOutFirebase();
     } catch {
@@ -7455,6 +7503,318 @@ export default function App() {
     }
   };
 
+  const handleDeleteApprovalRequest = (reqId: string, reason?: string) => {
+    const target = requests.find((r) => r.id === reqId);
+    if (!target) return;
+    deletedRequestIdsRef.current.add(reqId);
+    setRequests((prev) => prev.filter((r) => r.id !== reqId));
+    void persistMutation({
+      collection: 'requests',
+      action: 'delete',
+      id: reqId,
+      schoolId: target.schoolId,
+      firestoreSync: () => deleteApplicationFromFirestore(reqId),
+      successToast: b(
+        `আবেদন ${reqId} স্থায়ীভাবে সরানো হয়েছে।`,
+        `Request ${reqId} permanently removed.`,
+        lang
+      ),
+      onRollback: () => {
+        deletedRequestIdsRef.current.delete(reqId);
+        setRequests((prev) => (prev.some((r) => r.id === reqId) ? prev : [target, ...prev]));
+      },
+    });
+    appendAuditLog({
+      who: `${CENTRAL_ADMIN_CREDENTIALS.displayNameBn} (Central Admin)`,
+      role: 'central_admin',
+      what: 'আবেদন মুছে ফেলা (Delete Approval Request)',
+      targetName: target.applicantName,
+      schoolId: target.schoolId,
+      requestId: reqId,
+      oldValue: target.status,
+      newValue: 'deleted',
+      reason: reason || 'Removed stale request by Central Admin',
+    });
+  };
+
+  const handleClearApprovalRequests = async (
+    scope: 'all' | 'resolved' = 'all',
+    reason?: string
+  ) => {
+    const reqIds = selectClearableRequestIds(requests, scope);
+    const tchIds = selectClearableRequestIds(teacherRequests, scope);
+    const stuIds = selectClearableRequestIds(studentRequests, scope);
+    const totalCount = reqIds.length + tchIds.length + stuIds.length;
+    if (totalCount === 0) {
+      showToast(
+        b(
+          'মুছে ফেলার মতো কোনো পুরোনো আবেদন পাওয়া যায়নি।',
+          'No matching requests found to remove.',
+          lang
+        )
+      );
+      return;
+    }
+
+    const prevRequests = requests;
+    const prevTeacherRequests = teacherRequests;
+    const prevStudentRequests = studentRequests;
+    const reqIdSet = new Set(reqIds);
+    const tchIdSet = new Set(tchIds);
+    const stuIdSet = new Set(stuIds);
+
+    reqIds.forEach((id) => deletedRequestIdsRef.current.add(id));
+    tchIds.forEach((id) => deletedRequestIdsRef.current.add(id));
+    stuIds.forEach((id) => deletedRequestIdsRef.current.add(id));
+
+    setRequests((prev) => prev.filter((r) => !reqIdSet.has(r.id)));
+    setTeacherRequests((prev) => prev.filter((r) => !tchIdSet.has(r.id)));
+    setStudentRequests((prev) => prev.filter((r) => !stuIdSet.has(r.id)));
+
+    const fsDeleteIds = [...new Set([...reqIds, ...tchIds])];
+    let failedFsCount = 0;
+
+    if (auth.currentUser?.emailVerified) {
+      const results = await Promise.all(
+        fsDeleteIds.map((id) => deleteApplicationFromFirestore(id))
+      );
+      failedFsCount = results.filter((res) => !res.ok && res.errorCode !== 'NOT_AUTHENTICATED').length;
+    }
+
+    await Promise.all([
+      ...reqIds.map((id) => {
+        const target = prevRequests.find((r) => r.id === id);
+        return authorizedApiFetch('/api/data/mutate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            collection: 'requests',
+            action: 'delete',
+            id,
+            schoolId: target?.schoolId,
+          }),
+        }).catch(() => null);
+      }),
+      ...tchIds.map((id) => {
+        const target = prevTeacherRequests.find((r) => r.id === id);
+        return authorizedApiFetch('/api/data/mutate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            collection: 'teacherRequests',
+            action: 'delete',
+            id,
+            schoolId: target?.schoolId,
+          }),
+        }).catch(() => null);
+      }),
+      ...stuIds.map((id) => {
+        const target = prevStudentRequests.find((r) => r.id === id);
+        return authorizedApiFetch('/api/data/mutate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            collection: 'studentRequests',
+            action: 'delete',
+            id,
+            schoolId: target?.schoolId,
+          }),
+        }).catch(() => null);
+      }),
+    ]);
+
+    appendAuditLog({
+      who: `${CENTRAL_ADMIN_CREDENTIALS.displayNameBn} (Central Admin)`,
+      role: 'central_admin',
+      what:
+        scope === 'all'
+          ? 'সকল পুরোনো আবেদন পরিষ্কার (Clear All Requests)'
+          : 'নিষ্পত্তিকৃত আবেদন পরিষ্কার (Clear Resolved Requests)',
+      targetName: `${totalCount} items`,
+      schoolId: 'ALL',
+      requestId: `CLR-${Date.now().toString().slice(-6)}`,
+      oldValue: `${totalCount} requests`,
+      newValue: 'cleared',
+      reason: reason || 'Cleared stale approval & verification queue',
+    });
+
+    if (failedFsCount > 0) {
+      showToast(
+        b(
+          `লোকাল থেকে ${totalCount}টি আবেদন সরানো হয়েছে, তবে ${failedFsCount}টি ক্লাউড আবেদন মুছতে সমস্যা হয়েছে।`,
+          `Removed ${totalCount} locally; ${failedFsCount} cloud items failed to delete.`,
+          lang
+        )
+      );
+    } else {
+      showToast(
+        b(
+          `${totalCount}টি পুরোনো আবেদন স্থায়ীভাবে সরানো হয়েছে।`,
+          `Permanently removed ${totalCount} old request(s).`,
+          lang
+        )
+      );
+    }
+  };
+
+  const handleReloadRequestsFromCloud = async () => {
+    const scope: FirestoreQueryScope = {
+      role: authenticatedSession?.role ?? role,
+      schoolId: authenticatedSession?.schoolId,
+      uid: authenticatedSession?.uid,
+      studentId: authenticatedSession?.studentId || selectedChildId,
+      linkedStudentIds: authenticatedSession?.linkedStudentIds,
+    };
+
+    deletedRequestIdsRef.current.clear();
+
+    const mappedApprovalReqs: ApprovalRequest[] = [];
+    const mappedTeacherReqs: TeacherChangeRequest[] = [];
+    let loadedFromFirestore = false;
+
+    if (auth.currentUser?.emailVerified) {
+      const fresh = await fetchFreshApplicationsFromFirestore(scope);
+      if (!fresh.ok) {
+        showToast(
+          b(
+            `ক্লাউড থেকে আবেদন রিলোড করা যায়নি: ${fresh.errorMessage || 'Error'}`,
+            `Failed to reload applications from cloud: ${fresh.errorMessage || 'Error'}`,
+            lang
+          )
+        );
+        return;
+      }
+      loadedFromFirestore = true;
+      fresh.applications.forEach((raw) => {
+        if (!raw.applicationId) return;
+        if (raw.applicationType === 'teacher') {
+          mappedTeacherReqs.push({
+            id: raw.applicationId,
+            teacherId: raw.targetEntityId,
+            teacherCode: raw.targetEntityId,
+            teacherNameBn: raw.applicantName,
+            schoolId: raw.schoolId || 'GLOBAL',
+            schoolNameBn: raw.schoolId || 'School',
+            category: 'new_registration',
+            titleBn: 'নতুন শিক্ষক নিবন্ধন / অনুমোদন',
+            titleEn: 'New Teacher Registration / Approval',
+            requestedBy: raw.applicantName,
+            currentValue: 'New Applicant',
+            proposedValue: raw.details,
+            reason: raw.reviewNote || raw.details,
+            submittedAt: raw.updatedAtLabel || 'Live Sync',
+            status:
+              raw.status === 'approved' || raw.status === 'rejected' || raw.status === 'under_review'
+                ? raw.status
+                : 'pending',
+          });
+        } else if (raw.applicationType === 'school' || raw.applicationType === 'guardian') {
+          mappedApprovalReqs.push({
+            id: raw.applicationId,
+            type: raw.applicationType === 'guardian' ? 'guardian' : 'school',
+            typeLabelBn:
+              raw.applicationType === 'guardian'
+                ? 'নতুন অভিভাবক (Parent) অনুমোদন'
+                : 'নতুন বিদ্যালয় নিবন্ধন',
+            typeLabelEn:
+              raw.applicationType === 'guardian'
+                ? 'New Parent Registration'
+                : 'New School Registration',
+            applicantName: raw.applicantName,
+            schoolName: raw.schoolId,
+            schoolId: raw.schoolId || 'global',
+            targetEntityId: raw.targetEntityId,
+            submittedAt: raw.updatedAtLabel || 'Live Sync',
+            status: raw.status,
+            priority: 'normal',
+            details: raw.details,
+          });
+        }
+      });
+    }
+
+    let apiRequests: ApprovalRequest[] = [];
+    let apiTeacherRequests: TeacherChangeRequest[] = [];
+    let apiStudentRequests: StudentChangeRequest[] = [];
+    let loadedFromApi = false;
+    try {
+      const resp = await authorizedApiFetch('/api/data/bootstrap');
+      if (resp.ok && !isMirrorUnavailableResponse(resp)) {
+        const payload = (await resp.json().catch(() => null)) as {
+          ok?: boolean;
+          data?: Record<string, unknown>;
+        } | null;
+        if (payload?.ok && payload.data) {
+          loadedFromApi = true;
+          apiRequests = Array.isArray(payload.data.requests)
+            ? (payload.data.requests as ApprovalRequest[])
+            : [];
+          apiTeacherRequests = Array.isArray(payload.data.teacherRequests)
+            ? (payload.data.teacherRequests as TeacherChangeRequest[])
+            : [];
+          apiStudentRequests = Array.isArray(payload.data.studentRequests)
+            ? (payload.data.studentRequests as StudentChangeRequest[])
+            : [];
+        }
+      }
+    } catch {
+      // ignore unavailable mirror
+    }
+
+    if (loadedFromFirestore) {
+      const nextReqs = reconcileFirestoreBackedItems(
+        apiRequests,
+        mappedApprovalReqs,
+        isApprovalRequestFirestoreBacked
+      );
+      const nextTchReqs = reconcileFirestoreBackedItems(
+        apiTeacherRequests,
+        mappedTeacherReqs,
+        isTeacherRequestFirestoreBacked
+      );
+      setRequests(nextReqs);
+      setTeacherRequests(nextTchReqs);
+      if (loadedFromApi) {
+        setStudentRequests(apiStudentRequests);
+      }
+      const total = nextReqs.length + nextTchReqs.length;
+      showToast(
+        b(
+          `ক্লাউড থেকে নতুন করে রিলোড সম্পন্ন — বর্তমানে ${total}টি আবেদন আছে।`,
+          `Reloaded fresh from cloud — ${total} active request(s).`,
+          lang
+        )
+      );
+      return;
+    }
+
+    if (loadedFromApi) {
+      setRequests(apiRequests);
+      setTeacherRequests(apiTeacherRequests);
+      setStudentRequests(apiStudentRequests);
+      const total = apiRequests.length + apiTeacherRequests.length + apiStudentRequests.length;
+      showToast(
+        b(
+          `সার্ভার থেকে রিলোড সম্পন্ন — বর্তমানে ${total}টি আবেদন আছে।`,
+          `Reloaded fresh from server — ${total} active request(s).`,
+          lang
+        )
+      );
+      return;
+    }
+
+    setRequests([]);
+    setTeacherRequests([]);
+    setStudentRequests([]);
+    showToast(
+      b(
+        'কোনো নতুন আবেদন পাওয়া যায়নি — তালিকা পরিষ্কার করা হয়েছে।',
+        'No remote requests found — local list cleared.',
+        lang
+      )
+    );
+  };
+
   const handleUpdateSchoolStatus = (schoolId: string, status: SchoolRecord['status'], reason: string) => {
     const normalizedStatus: SchoolRecord['status'] =
       status === 'approved' || status === 'verified' ? 'active' : status;
@@ -7555,12 +7915,17 @@ export default function App() {
                 lang
               )
             );
-          } else if (syncRes.targetUid && updatedSchool.ownerUid !== syncRes.targetUid) {
-            const linkedSchool: SchoolRecord = { ...updatedSchool, ownerUid: syncRes.targetUid };
-            setSchools((prev) =>
-              prev.map((s) => (s.id === schoolId ? linkedSchool : s))
-            );
-            syncSchoolAndNotifyFailure(linkedSchool);
+          } else {
+            if (syncRes.rtdbWarning) {
+              showToast(b(syncRes.rtdbWarning, syncRes.message, lang));
+            }
+            if (syncRes.targetUid && updatedSchool.ownerUid !== syncRes.targetUid) {
+              const linkedSchool: SchoolRecord = { ...updatedSchool, ownerUid: syncRes.targetUid };
+              setSchools((prev) =>
+                prev.map((s) => (s.id === schoolId ? linkedSchool : s))
+              );
+              syncSchoolAndNotifyFailure(linkedSchool);
+            }
           }
         });
       }
@@ -9897,18 +10262,23 @@ export default function App() {
               lang
             )
           );
-        } else if (syncRes.targetUid && updated.ownerUid !== syncRes.targetUid) {
-          const linkedTeacher: TeacherRecord = { ...updated, ownerUid: syncRes.targetUid };
-          setTeachers((prev) =>
-            prev.map((t) => (t.id === updated.id ? linkedTeacher : t))
-          );
-          void persistMutation({
-            collection: 'teachers',
-            action: 'upsert',
-            item: linkedTeacher as unknown as Record<string, unknown>,
-            schoolId: linkedTeacher.schoolId,
-            firestoreSync: () => syncTeacherToFirestore(linkedTeacher),
-          });
+        } else {
+          if (syncRes.rtdbWarning) {
+            showToast(b(syncRes.rtdbWarning, syncRes.message, lang));
+          }
+          if (syncRes.targetUid && updated.ownerUid !== syncRes.targetUid) {
+            const linkedTeacher: TeacherRecord = { ...updated, ownerUid: syncRes.targetUid };
+            setTeachers((prev) =>
+              prev.map((t) => (t.id === updated.id ? linkedTeacher : t))
+            );
+            void persistMutation({
+              collection: 'teachers',
+              action: 'upsert',
+              item: linkedTeacher as unknown as Record<string, unknown>,
+              schoolId: linkedTeacher.schoolId,
+              firestoreSync: () => syncTeacherToFirestore(linkedTeacher),
+            });
+          }
         }
       });
     }
@@ -10278,18 +10648,23 @@ export default function App() {
               lang
             )
           );
-        } else if (syncRes.targetUid && updatedTeacher.ownerUid !== syncRes.targetUid) {
-          const linkedTeacher: TeacherRecord = { ...updatedTeacher, ownerUid: syncRes.targetUid };
-          setTeachers((prev) =>
-            prev.map((t) => (t.id === updatedTeacher.id ? linkedTeacher : t))
-          );
-          void persistMutation({
-            collection: 'teachers',
-            action: 'upsert',
-            item: linkedTeacher as unknown as Record<string, unknown>,
-            schoolId: linkedTeacher.schoolId,
-            firestoreSync: () => syncTeacherToFirestore(linkedTeacher),
-          });
+        } else {
+          if (syncRes.rtdbWarning) {
+            showToast(b(syncRes.rtdbWarning, syncRes.message, lang));
+          }
+          if (syncRes.targetUid && updatedTeacher.ownerUid !== syncRes.targetUid) {
+            const linkedTeacher: TeacherRecord = { ...updatedTeacher, ownerUid: syncRes.targetUid };
+            setTeachers((prev) =>
+              prev.map((t) => (t.id === updatedTeacher.id ? linkedTeacher : t))
+            );
+            void persistMutation({
+              collection: 'teachers',
+              action: 'upsert',
+              item: linkedTeacher as unknown as Record<string, unknown>,
+              schoolId: linkedTeacher.schoolId,
+              firestoreSync: () => syncTeacherToFirestore(linkedTeacher),
+            });
+          }
         }
       });
     }
@@ -15316,7 +15691,11 @@ export default function App() {
                 />
 
                 <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-7 pb-24 lg:pb-8 max-w-[1600px] mx-auto w-full">
-                  <PWAInstallBanner lang={lang} />
+                  <PWAInstallBanner
+                    lang={lang}
+                    isAuthenticated={authStatus === 'authenticated' && Boolean(authenticatedSession)}
+                    sessionKey={authenticatedSession?.uid || authenticatedSession?.email || authenticatedSession?.role}
+                  />
                   {authenticatedSession &&
                     onboardingProgress?.onboardingCompleted &&
                     !welcomeGuideOpen &&
@@ -15402,6 +15781,9 @@ export default function App() {
               onOpenAddAdmin={() => setAddAdminOpen(true)}
               onInspectStudent={(s) => setInspectedStudent(s)}
               onUpdateRequestStatus={handleUpdateRequestStatus}
+              onDeleteRequest={handleDeleteApprovalRequest}
+              onClearRequests={handleClearApprovalRequests}
+              onReloadRequests={handleReloadRequestsFromCloud}
               onUpdateSchoolStatus={handleUpdateSchoolStatus}
               onChangeSchoolType={handleChangeSchoolType}
               onVerifyManualAddress={handleVerifyManualAddress}

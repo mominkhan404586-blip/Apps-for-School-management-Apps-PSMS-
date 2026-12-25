@@ -102,6 +102,10 @@ import {
   recordFirestoreLatency,
   updateFirebaseRuntimeMetadata,
 } from './utils/firebaseEnterpriseEngine';
+import {
+  buildScopedUserPatchForApproval,
+  classifyRtdbSyncWarning,
+} from './utils/approvalSyncHelper';
 import type { Role } from './types';
 
 export enum OperationType {
@@ -1641,8 +1645,17 @@ export async function resolveAndSyncFirebaseUser(
           updatedAt: rtdbServerTimestamp(),
         });
         rtdbSyncedSignatures.set(`admin:${firebaseUser.uid}`, adminSig);
-      } catch {
-        // Realtime Database rules may not yet be applied in Firebase Console; non-blocking on sign-in
+      } catch (rtdbAdminErr) {
+        const msg = rtdbAdminErr instanceof Error ? rtdbAdminErr.message : String(rtdbAdminErr);
+        const classified = classifyRtdbSyncWarning(msg);
+        recordDiagnosticEvent({
+          category: 'firestore_write',
+          severity: 'warning',
+          code: `RTDB_${classified.code}`,
+          message: `admins/${firebaseUser.uid}: ${msg}`,
+          path: `admins/${firebaseUser.uid}`,
+        });
+        console.warn(`[PSMS] RTDB admin node sync warning (admins/${firebaseUser.uid}):`, classified.en);
       }
     }
   }
@@ -1689,8 +1702,17 @@ export async function resolveAndSyncFirebaseUser(
           updatedAt: rtdbServerTimestamp(),
         });
         rtdbSyncedSignatures.set(`user:${firebaseUser.uid}`, userSig);
-      } catch {
-        // Non-blocking if RTDB rules are not yet pasted in Firebase Console
+      } catch (rtdbUserErr) {
+        const msg = rtdbUserErr instanceof Error ? rtdbUserErr.message : String(rtdbUserErr);
+        const classified = classifyRtdbSyncWarning(msg);
+        recordDiagnosticEvent({
+          category: 'firestore_write',
+          severity: 'warning',
+          code: `RTDB_${classified.code}`,
+          message: `users/${firebaseUser.uid}: ${msg}`,
+          path: `users/${firebaseUser.uid}`,
+        });
+        console.warn(`[PSMS] RTDB user profile sync warning (users/${firebaseUser.uid}):`, classified.en);
       }
     }
   }
@@ -2124,7 +2146,44 @@ export async function updateRealtimeUserAccount(
         displayName: normalized.displayName,
         phone: normalized.phone,
         updatedAt: serverTimestamp(),
-      }).catch(() => {});
+      }).catch((fsErr) => {
+        const msg = fsErr instanceof Error ? fsErr.message : String(fsErr);
+        recordDiagnosticEvent({
+          category: 'firestore_write',
+          severity: 'warning',
+          code: 'USER_PROFILE_MIRROR_FAILED',
+          message: `users/${cleanTargetUid}: ${msg}`,
+          path: `users/${cleanTargetUid}`,
+        });
+        console.warn(`[PSMS] Firestore self-profile update warning (users/${cleanTargetUid}):`, msg);
+      });
+    } else if (!isBootAdmin) {
+      const scopedPatch = buildScopedUserPatchForApproval({
+        actorRole: 'school_admin',
+        isBootAdmin: false,
+        targetUid: cleanTargetUid,
+        email: normalized.email,
+        displayName: normalized.displayName,
+        assignedRole: normalized.role,
+        status: normalized.status,
+        isActive: normalized.status === 'active',
+        schoolId: resolvedSchoolId || undefined,
+        teacherId: resolvedTeacherId || undefined,
+      });
+      await updateDoc(firestoreDoc(db, 'users', cleanTargetUid), {
+        ...scopedPatch.fields,
+        updatedAt: serverTimestamp(),
+      }).catch((fsErr) => {
+        const msg = fsErr instanceof Error ? fsErr.message : String(fsErr);
+        recordDiagnosticEvent({
+          category: 'firestore_write',
+          severity: 'warning',
+          code: 'USER_PROFILE_MIRROR_FAILED',
+          message: `users/${cleanTargetUid}: ${msg}`,
+          path: `users/${cleanTargetUid}`,
+        });
+        console.warn(`[PSMS] Firestore scoped user update warning (users/${cleanTargetUid}):`, msg);
+      });
     } else {
       await setDoc(
         doc(db, 'users', cleanTargetUid),
@@ -2142,7 +2201,17 @@ export async function updateRealtimeUserAccount(
           updatedAt: serverTimestamp(),
         },
         { merge: true }
-      ).catch(() => {});
+      ).catch((fsErr) => {
+        const msg = fsErr instanceof Error ? fsErr.message : String(fsErr);
+        recordDiagnosticEvent({
+          category: 'firestore_write',
+          severity: 'warning',
+          code: 'USER_PROFILE_MIRROR_FAILED',
+          message: `users/${cleanTargetUid}: ${msg}`,
+          path: `users/${cleanTargetUid}`,
+        });
+        console.warn(`[PSMS] Firestore user mirror update warning (users/${cleanTargetUid}):`, msg);
+      });
     }
 
     return { ok: true, validation };

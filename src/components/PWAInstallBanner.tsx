@@ -9,6 +9,11 @@ import {
   resolveAndroidApkDownloadUrl,
   resolveApiUrl,
 } from '../utils/deploymentConfig';
+import {
+  dismissInstallBanner,
+  isInstallBannerDismissed,
+  shouldShowInstallBanner,
+} from '../utils/installBannerState';
 import { InstallInstructionsModal } from './InstallInstructions';
 
 function useDeploymentApkStatus() {
@@ -201,21 +206,44 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   );
 };
 
-export const PWAInstallBanner: React.FC<{ lang?: Language }> = ({ lang = 'bn' }) => {
+export const PWAInstallBanner: React.FC<{
+  lang?: Language;
+  isAuthenticated?: boolean;
+  sessionKey?: string;
+}> = ({ lang = 'bn', isAuthenticated = false, sessionKey }) => {
   const { canInstallNatively, isInstalled, isIOS, isAndroid, promptInstall } = usePWAInstall();
   const { androidApkUrl, apkReleaseReady, apkActionsUrl, isCapacitorNative } =
     useDeploymentApkStatus();
-  const [dismissed, setDismissed] = useState(false);
+  const [dismissed, setDismissed] = useState<boolean>(() => isInstallBannerDismissed());
   const [showGuideModal, setShowGuideModal] = useState(false);
 
-  if (isInstalled || isCapacitorNative || dismissed) {
+  useEffect(() => {
+    setDismissed(isInstallBannerDismissed());
+  }, [isAuthenticated, sessionKey]);
+
+  const handleDismiss = () => {
+    dismissInstallBanner();
+    setDismissed(true);
+  };
+
+  if (
+    !shouldShowInstallBanner({
+      isAuthenticated,
+      isInstalled,
+      isCapacitorNative,
+      dismissed,
+    })
+  ) {
     return null;
   }
 
   const handleInstallAction = async () => {
     if (canInstallNatively) {
       const accepted = await promptInstall();
-      if (accepted) return;
+      if (accepted) {
+        handleDismiss();
+        return;
+      }
     }
     setShowGuideModal(true);
   };
@@ -266,7 +294,8 @@ export const PWAInstallBanner: React.FC<{ lang?: Language }> = ({ lang = 'bn' })
           </button>
           <button
             type="button"
-            onClick={() => setDismissed(true)}
+            data-testid="pwa-banner-dismiss-btn"
+            onClick={handleDismiss}
             aria-label={b('বন্ধ করুন', 'Dismiss', lang)}
             className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-200/60 dark:hover:bg-slate-800 cursor-pointer"
           >

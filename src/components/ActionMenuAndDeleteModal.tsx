@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
+import { useDismissibleLayer } from '../hooks/useDismissibleLayer';
 import {
   Archive,
   CheckCircle2,
@@ -72,6 +73,10 @@ export const CleanRowActionBar: React.FC<CleanRowActionBarProps> = ({
   const [menuOpen, setMenuOpen] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [deleteReason, setDeleteReason] = useState('');
+  const menuWrapRef = useRef<HTMLDivElement>(null);
+  const closeMenu = useCallback(() => setMenuOpen(false), []);
+  const menuRefs = useMemo(() => [menuWrapRef], []);
+  useDismissibleLayer(menuOpen, closeMenu, menuRefs);
 
   const allowedActions = getAllowedSecondaryActions(role, category, status, readOnlyOversight);
   const canEdit = Boolean(onEdit) && role !== 'student' && role !== 'guardian' && !readOnlyOversight;
@@ -103,10 +108,11 @@ export const CleanRowActionBar: React.FC<CleanRowActionBarProps> = ({
       )}
 
       {allowedActions.length > 0 && (
-        <div className="relative">
+        <div ref={menuWrapRef} className="relative">
           <button
             type="button"
             onClick={() => setMenuOpen((o) => !o)}
+            aria-expanded={menuOpen}
             aria-label={`More actions for ${itemTitle}`}
             title={b('আরও', 'More', lang)}
             className="inline-flex items-center justify-center w-7 h-7 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"

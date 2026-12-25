@@ -9,9 +9,11 @@ import {
   Fingerprint,
   GraduationCap,
   MapPin,
+  RefreshCw,
   Search,
   ShieldAlert,
   ShieldCheck,
+  Trash2,
   UserCheck,
 } from 'lucide-react';
 import type {
@@ -49,6 +51,17 @@ interface VerificationCenterViewProps {
     note: string
   ) => void;
   onNavigateApprovalCenter: () => void;
+  onDeleteRequest?: (reqId: string, reason?: string) => void;
+  onClearRequests?: (scope?: 'all' | 'resolved', reason?: string) => Promise<void> | void;
+  onReloadRequests?: () => Promise<void> | void;
+  onOpenConfirm?: (cfg: {
+    title: string;
+    message: string;
+    confirmLabel: string;
+    danger?: boolean;
+    requireReason?: boolean;
+    onConfirm: (reason: string) => void;
+  }) => void;
 }
 
 export const VerificationCenterView: React.FC<VerificationCenterViewProps> = ({
@@ -62,12 +75,67 @@ export const VerificationCenterView: React.FC<VerificationCenterViewProps> = ({
   canVerify,
   onVerifyItem,
   onNavigateApprovalCenter,
+  onDeleteRequest,
+  onClearRequests,
+  onReloadRequests,
+  onOpenConfirm,
 }) => {
   const [selectedCategory, setSelectedCategory] = useState<'ALL' | VerificationCategoryId>('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | VerificationStatus>('ALL');
   const [searchTerm, setSearchTerm] = useState('');
   const [notesById, setNotesById] = useState<Record<string, string>>({});
   const [duplicateScanRanAt, setDuplicateScanRanAt] = useState<string | null>(null);
+  const [reloading, setReloading] = useState(false);
+
+  const handleReload = async () => {
+    if (!onReloadRequests || reloading) return;
+    setReloading(true);
+    try {
+      await onReloadRequests();
+    } finally {
+      setReloading(false);
+    }
+  };
+
+  const confirmAndClear = () => {
+    if (!onClearRequests) return;
+    if (onOpenConfirm) {
+      onOpenConfirm({
+        title: b('পুরোনো আবেদন ও ID যাচাই সরান', 'Clear Old Requests & ID Checks', lang),
+        message: b(
+          'সকল পুরোনো Approval/ID যাচাই আবেদন তালিকা ও ক্লাউড থেকে স্থায়ীভাবে সরাতে চান?',
+          'Permanently remove all old approval and ID check requests from this list and the cloud?',
+          lang
+        ),
+        confirmLabel: b('সব সরান', 'Remove All', lang),
+        danger: true,
+        onConfirm: (reason) => {
+          void onClearRequests('all', reason);
+        },
+      });
+      return;
+    }
+    void onClearRequests('all');
+  };
+
+  const confirmDeleteRequest = (item: VerificationQueueItem) => {
+    if (!onDeleteRequest) return;
+    if (onOpenConfirm) {
+      onOpenConfirm({
+        title: b('আবেদন মুছে ফেলুন', 'Delete Request', lang),
+        message: b(
+          `${item.identifierLabel} (${item.titleBn}) স্থায়ীভাবে মুছে ফেলতে চান?`,
+          `Permanently delete ${item.identifierLabel}?`,
+          lang
+        ),
+        confirmLabel: b('মুছুন', 'Delete', lang),
+        danger: true,
+        onConfirm: (reason) => onDeleteRequest(item.entityId, reason),
+      });
+      return;
+    }
+    onDeleteRequest(item.entityId);
+  };
 
   const queue = useMemo(
     () =>
@@ -144,14 +212,37 @@ export const VerificationCenterView: React.FC<VerificationCenterViewProps> = ({
               )}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onNavigateApprovalCenter}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 text-blue-800 dark:text-blue-300 text-xs font-semibold hover:bg-blue-100 cursor-pointer"
-          >
-            <span>{b('Approval Center-এ যান', 'Go to Approval Center', lang)}</span>
-            <ArrowRight className="w-3.5 h-3.5 shrink-0" />
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {onReloadRequests && (
+              <button
+                type="button"
+                onClick={handleReload}
+                disabled={reloading}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${reloading ? 'animate-spin' : ''}`} />
+                <span>{b('রিলোড', 'Reload Fresh', lang)}</span>
+              </button>
+            )}
+            {onClearRequests && (requests.length > 0 || teacherRequests.length > 0 || studentRequests.length > 0) && (
+              <button
+                type="button"
+                onClick={confirmAndClear}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300 text-xs font-semibold hover:bg-red-100 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                <span>{b('পুরোনো সরান', 'Clear Old Requests', lang)}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onNavigateApprovalCenter}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 text-blue-800 dark:text-blue-300 text-xs font-semibold hover:bg-blue-100 cursor-pointer"
+            >
+              <span>{b('Approval Center-এ যান', 'Go to Approval Center', lang)}</span>
+              <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+            </button>
+          </div>
         </div>
 
         {/* 4-Stage Workflow Stepper Banner */}
@@ -445,6 +536,16 @@ export const VerificationCenterView: React.FC<VerificationCenterViewProps> = ({
                         >
                           {b('Flag Issue', 'Flag Issue', lang)}
                         </button>
+                        {item.entityType === 'request' && onDeleteRequest && (
+                          <button
+                            type="button"
+                            onClick={() => confirmDeleteRequest(item)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300 font-semibold whitespace-nowrap hover:bg-red-100 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                            <span>{b('মুছুন', 'Delete', lang)}</span>
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>
