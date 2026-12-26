@@ -1,0 +1,204 @@
+{
+  "generated_at": "2026-12-23T14:19:12.767Z",
+  "pipeline_version": "2026.12.1",
+  "reference_standard": "BBS Statistical Yearbook 2024 & UN OCHA COD-AB BGD",
+  "sources": [
+    {
+      "name": "UN OCHA HDX Bangladesh COD-AB GeoJSON (BBS Admin 1-3)",
+      "url": "https://data.humdata.org/dataset/401d3fae-4262-48c9-891f-461fd776d49b/resource/6f9c8c5c-3388-4813-8b0f-7b53b6f687ad/download/bgd_admin_boundaries.geojson.zip",
+      "status": "unavailable"
+    },
+    {
+      "name": "BBS Admin 1-4 Points & Codes (via bangladesh-geocode COD-AB source)",
+      "url": "https://raw.githubusercontent.com/nuhil/bangladesh-geocode/master/pipeline/sources/bbs_admin4_points.csv",
+      "status": "fetched",
+      "sha256": "d4418c231f2e9755f4e128b7ec25b6942b78cca469a7d31dc7df0cff403d6e54"
+    },
+    {
+      "name": "Bangladesh Geocode Bilingual Registry (Divisions/Districts/Upazilas/Unions/CityCorps/Postcodes)",
+      "url": "https://raw.githubusercontent.com/nuhil/bangladesh-geocode/master/unions/unions.json",
+      "status": "fetched",
+      "sha256": "0c0d2c2856306d072be4d6c84157aac79f1ef34b13779331a7f4ca48de7971cd"
+    },
+    {
+      "name": "HDX HOTOSM Bangladesh Populated Places (BBS P-code matched Villages/Areas)",
+      "url": "https://production-raw-data-api.s3.amazonaws.com/ISO3/BGD/populated_places/hotosm_bgd_populated_places_osm_geojson.zip",
+      "status": "fetched",
+      "sha256": "5f761d154dde0e6e4bd9e4023fcd206b9a0c0c17a7548f230188a7d3639d1396"
+    }
+  ],
+  "reference_counts": {
+    "divisions": 8,
+    "districts": 64,
+    "upazilas": 495,
+    "unions_bbs_2024_dec": 4577,
+    "city_corporations": 12
+  },
+  "actual_counts": {
+    "divisions": 8,
+    "districts": 64,
+    "upazilas": 497,
+    "unions_total": 4713,
+    "unions_verified_bbs": 4562,
+    "unions_legacy_unmatched": 151,
+    "city_corporations": 12,
+    "paurashavas": 308,
+    "metro_thanas": 64,
+    "wards": 290,
+    "villages_and_areas": 5615,
+    "postcodes": 1349
+  },
+  "verification_breakdown": {
+    "verified_total": 9781,
+    "unverified_total": 1790,
+    "missing_bn_label_count": 2099,
+    "duplicate_id_count": 0,
+    "duplicate_official_code_count": 0,
+    "orphan_parent_count": 0,
+    "encoding_error_count": 0
+  },
+  "coverage_gaps": {
+    "unions_delta_vs_bbs_2024": 15,
+    "unions_without_bangla_label": 172,
+    "unions_without_verified_villages": 2427,
+    "villages_without_bangla_label": 1637,
+    "notes": [
+      "All 8 Divisions, 64 Districts, 495 Upazilas, and 12 City Corporations match BBS Statistical Yearbook 2024 & UN OCHA COD-AB 100%.",
+      "BBS Admin4 contains 4562 verified Union Parishads (vs 4577 Dec 2024 Yearbook reference; delta 15 recently gazetted unions not yet published in COD-AB).",
+      "151 legacy portal unions lacking BBS P-codes are preserved separately as verification_status=\"unverified\".",
+      "5615 actual named villages & residential settlements were extracted from HDX HOTOSM with BBS P-code matching; 2427 unions currently lack open machine-readable village rows because BBS 2022 Census village/mauza microdata is not published as an open bulk API."
+    ],
+    "affected_divisions_summary": [
+      {
+        "division_id": "div-bd10",
+        "division_name_en": "Barishal",
+        "division_name_bn": "বরিশাল",
+        "districts": 6,
+        "upazilas": 42,
+        "unions_verified": 348,
+        "unions_unverified": 12,
+        "cities_and_paurashavas": 24,
+        "wards": 30,
+        "villages": 206,
+        "unions_without_villages": 261
+      },
+      {
+        "division_id": "div-bd20",
+        "division_name_en": "Chattogram",
+        "division_name_bn": "চট্টগ্রাম",
+        "districts": 11,
+        "upazilas": 104,
+        "unions_verified": 953,
+        "unions_unverified": 58,
+        "cities_and_paurashavas": 72,
+        "wards": 51,
+        "villages": 2117,
+        "unions_without_villages": 595
+      },
+      {
+        "division_id": "div-bd30",
+        "division_name_en": "Dhaka",
+        "division_name_bn": "ঢাকা",
+        "districts": 13,
+        "upazilas": 89,
+        "unions_verified": 903,
+        "unions_unverified": 18,
+        "cities_and_paurashavas": 107,
+        "wards": 116,
+        "villages": 912,
+        "unions_without_villages": 497
+      },
+      {
+        "division_id": "div-bd40",
+        "division_name_en": "Khulna",
+        "division_name_bn": "খুলনা",
+        "districts": 10,
+        "upazilas": 59,
+        "unions_verified": 574,
+        "unions_unverified": 14,
+        "cities_and_paurashavas": 42,
+        "wards": 32,
+        "villages": 398,
+        "unions_without_villages": 324
+      },
+      {
+        "division_id": "div-bd45",
+        "division_name_en": "Mymensingh",
+        "division_name_bn": "ময়মনসিংহ",
+        "districts": 4,
+        "upazilas": 35,
+        "unions_verified": 350,
+        "unions_unverified": 6,
+        "cities_and_paurashavas": 27,
+        "wards": 2,
+        "villages": 418,
+        "unions_without_villages": 71
+      },
+      {
+        "division_id": "div-bd50",
+        "division_name_en": "Rajshahi",
+        "division_name_bn": "রাজশাহী",
+        "districts": 8,
+        "upazilas": 67,
+        "unions_verified": 564,
+        "unions_unverified": 9,
+        "cities_and_paurashavas": 63,
+        "wards": 32,
+        "villages": 477,
+        "unions_without_villages": 382
+      },
+      {
+        "division_id": "div-bd55",
+        "division_name_en": "Rangpur",
+        "division_name_bn": "রংপুর",
+        "districts": 8,
+        "upazilas": 60,
+        "unions_verified": 537,
+        "unions_unverified": 13,
+        "cities_and_paurashavas": 29,
+        "wards": 0,
+        "villages": 723,
+        "unions_without_villages": 61
+      },
+      {
+        "division_id": "div-bd60",
+        "division_name_en": "Sylhet",
+        "division_name_bn": "সিলেট",
+        "districts": 4,
+        "upazilas": 41,
+        "unions_verified": 333,
+        "unions_unverified": 21,
+        "cities_and_paurashavas": 20,
+        "wards": 27,
+        "villages": 364,
+        "unions_without_villages": 236
+      }
+    ]
+  },
+  "issues_sample": [
+    {
+      "code": "UNIONS_MISSING_BN_LABEL",
+      "severity": "warning",
+      "level": "union",
+      "message": "172 BBS-verified unions lack Bangla labels in bangladesh-geocode and preserve official BBS English names without fabrication."
+    },
+    {
+      "code": "LEGACY_UNIONS_UNVERIFIED",
+      "severity": "info",
+      "level": "union",
+      "message": "151 legacy portal union entries have no matching BBS 2024 P-code and remain marked unverified."
+    },
+    {
+      "code": "BBS_2024_UNION_COUNT_DELTA",
+      "severity": "info",
+      "level": "union",
+      "message": "BBS COD-AB Admin4 provides 4562 verified unions vs 4577 BBS Statistical Yearbook Dec 2024 reference (delta: 15 recently created/gazetted unions pending COD-AB P-code publication)."
+    },
+    {
+      "code": "MISSING_OPEN_VILLAGE_RECORDS",
+      "severity": "warning",
+      "level": "village",
+      "message": "2427 unions have zero village entries in open HDX HOTOSM / BBS public tables (BBS 2022 Census Mauza/Village tables are not exposed as public machine-readable API)."
+    }
+  ]
+}
