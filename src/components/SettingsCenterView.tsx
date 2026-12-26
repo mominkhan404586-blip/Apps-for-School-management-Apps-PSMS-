@@ -88,6 +88,8 @@ import {
 import { uploadFileToStorage, deleteStorageObject, resolveSingletonAssetId } from '../firebaseStorage';
 import { validateImageFileCandidate } from '../utils/brandingAndMediaEngine';
 import { SchoolLogoSettingsCard } from './SchoolLogoSettingsCard';
+import { ExternalUrlAttachForm, MediaSourceBadge } from './HybridMediaSourceControl';
+import { UniversalExternalFileLibrary, UniversalFileUrlManager } from './UniversalFileUrlManager';
 import { mapFirebaseAuthErrorMessage } from '../utils/authGuard';
 import { authorizedApiFetch, hasVerifiedFirebaseAuthSession } from '../utils/apiAuthClient';
 import type { OnboardingProgressRecord } from '../utils/onboardingEngine';
@@ -1174,10 +1176,17 @@ export const SettingsCenterView: React.FC<SettingsCenterViewProps> = ({
                   <div className="absolute inset-0 bg-gradient-to-t from-slate-950/85 via-slate-950/35 to-transparent" />
                   <div className="relative z-10 w-full p-3.5 flex flex-wrap items-center justify-between gap-2 text-white">
                     <div>
-                      <div className="text-xs font-bold">
-                        {pendingCoverPreview
-                          ? b('নতুন কভার ফটো প্রিভিউ (সংরক্ষণ বাকি)', 'New Cover Photo Preview (Pending Save)', lang)
-                          : b('বর্তমান School Cover Photo', 'Current School Cover Photo', lang)}
+                      <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
+                        <span>
+                          {pendingCoverPreview
+                            ? b('নতুন কভার ফটো প্রিভিউ (সংরক্ষণ বাকি)', 'New Cover Photo Preview (Pending Save)', lang)
+                            : b('বর্তমান School Cover Photo', 'Current School Cover Photo', lang)}
+                        </span>
+                        <MediaSourceBadge
+                          url={pendingCoverPreview ?? activeSchool.coverImageUrl}
+                          lang={lang}
+                          className="bg-slate-900/75 text-white border-white/25"
+                        />
                       </div>
                       <div className="text-[11px] text-slate-300">
                         {b(activeSchool.nameBn, activeSchool.nameEn, lang)}
@@ -1292,6 +1301,20 @@ export const SettingsCenterView: React.FC<SettingsCenterViewProps> = ({
                         )}
                       </div>
                     </div>
+                    <ExternalUrlAttachForm
+                      lang={lang}
+                      category="school_covers"
+                      scopeId={activeSchool.id}
+                      schoolId={activeSchool.id}
+                      requireImage
+                      initialUrl={activeSchool.coverImageUrl}
+                      testIdPrefix="settings-cover-external-url"
+                      onAttached={(res) => {
+                        if (res.url) {
+                          setPendingCoverPreview(res.url);
+                        }
+                      }}
+                    />
 
                     {pendingCoverPreview && onUpdateSchoolInfo && (
                       <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-emerald-200/70 dark:border-emerald-800/60">
@@ -1810,12 +1833,12 @@ export const SettingsCenterView: React.FC<SettingsCenterViewProps> = ({
               {storageDocUrl && (
                 <div className="rounded-lg bg-white/80 dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800 px-3 py-2 text-xs flex items-center justify-between gap-2">
                   <span className="font-semibold text-indigo-900 dark:text-indigo-200 truncate">
-                    {b('সর্বশেষ আপলোডকৃত ডকুমেন্ট (ফ্রি ভল্ট)', 'Latest Saved Vault Document', lang)}
+                    {b('সর্বশেষ সংরক্ষিত ডকুমেন্ট (Vault)', 'Latest Saved Vault Document', lang)}
                   </span>
                   <a
                     href={storageDocUrl}
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     className="inline-flex items-center gap-1 font-bold text-indigo-600 dark:text-indigo-300 hover:underline shrink-0"
                   >
                     <ExternalLink className="w-3.5 h-3.5" />
@@ -1823,6 +1846,44 @@ export const SettingsCenterView: React.FC<SettingsCenterViewProps> = ({
                   </a>
                 </div>
               )}
+
+              <UniversalFileUrlManager
+                lang={lang}
+                category="documents"
+                scopeId={activeSchool?.id || auth.currentUser?.uid || actorId}
+                schoolId={activeSchool?.id}
+                titleBn="ডকুমেন্ট সংযুক্তি (External URL — প্রস্তাবিত · ফ্রি প্ল্যান)"
+                titleEn="Document Vault Attachment (External URL — Recommended · Free Plan)"
+                currentUrl={storageDocUrl || ''}
+                testIdPrefix="settings-vault-universal-file"
+                onAttached={(res) => {
+                  if (res.ok && res.url) {
+                    setStorageDocUrl(res.url);
+                    setCloudBackupError(null);
+                    setCloudBackupMessage(
+                      res.storageSource === 'external_url'
+                        ? b(
+                            'External URL সফলভাবে যুক্ত হয়েছে (Firebase Storage খরচ 0 KB)।',
+                            'External URL saved (0 KB Firebase Storage used).',
+                            lang
+                          )
+                        : b(
+                            'ডকুমেন্ট সফলভাবে সংরক্ষিত হয়েছে।',
+                            'Document saved successfully.',
+                            lang
+                          )
+                    );
+                  }
+                }}
+              />
+
+              <UniversalExternalFileLibrary
+                lang={lang}
+                schoolId={activeSchool?.id}
+                titleBn="সংরক্ষিত External URL ও ভল্ট ডকুমেন্ট তালিকা"
+                titleEn="Saved External URLs & Vault Files"
+                onToast={(msg) => showToast(msg, msg)}
+              />
 
               {cloudBackupMessage && (
                 <div className="rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 px-3 py-2 text-xs font-semibold text-emerald-800 dark:text-emerald-200">

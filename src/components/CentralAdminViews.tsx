@@ -220,6 +220,10 @@ import { SchoolOperationsLeavePanel } from './SchoolOperationsLeavePanel';
 import { SchoolClassSubjectWorkspace } from './SchoolClassSubjectWorkspace';
 import { ClassPromotionReleasePanel } from './ClassPromotionReleasePanel';
 import { ContextualHelpButton } from './ContextualHelpButton';
+import {
+  AccountManagementAndRecycleBinPanel,
+  type AccountManagementAndRecycleBinPanelProps,
+} from './AccountManagementAndRecycleBinPanel';
 
 interface CentralAdminViewsProps {
   activeTab: string;
@@ -393,6 +397,8 @@ interface CentralAdminViewsProps {
   superAdminCoverUrl?: string;
   settingsCenterElement?: React.ReactNode;
   helpCenterElement?: React.ReactNode;
+  onShowToast?: (msg: string) => void;
+  onAccountDirectoryChanged?: AccountManagementAndRecycleBinPanelProps['onDirectoryChanged'];
   onRtdbUserUpdated?: (record: import('../utils/realtimeDatabaseSync').RealtimeUserAccountRecord) => void;
   // Centralized Master Framework, Per-School Operations, Structure & Promotion
   masterFramework?: MasterSubjectFrameworkItem[];
@@ -557,6 +563,8 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
   superAdminCoverUrl,
   settingsCenterElement,
   helpCenterElement,
+  onShowToast,
+  onAccountDirectoryChanged,
   onRtdbUserUpdated,
   masterFramework = INITIAL_GOVERNMENT_SUBJECT_FRAMEWORK,
   onChangeMasterFramework,
@@ -3994,6 +4002,21 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
             <span>{b('লাইভ সিঙ্ক প্যানেল খুলুন →', 'Open Live Sync Hub →', lang)}</span>
           </button>
         </div>
+
+        <AccountManagementAndRecycleBinPanel
+          lang={lang}
+          actorRole="central_admin"
+          actorId={activeAdmin?.id}
+          actorEmail={activeAdmin?.email}
+          actorIsMainOwner={isMainOwnerSession}
+          adminAccounts={adminAccounts}
+          teachers={teachers}
+          parents={registeredParents}
+          schools={schools}
+          initialTab="accounts"
+          onToast={(msg) => onShowToast?.(msg)}
+          onDirectoryChanged={onAccountDirectoryChanged}
+        />
       </div>
     );
   }
@@ -5244,6 +5267,23 @@ export const CentralAdminViews: React.FC<CentralAdminViewsProps> = ({
           {tr('print', lang)}
         </button>
       </div>
+
+      {activeTab === 'archive' && (
+        <AccountManagementAndRecycleBinPanel
+          lang={lang}
+          actorRole="central_admin"
+          actorId={currentAdmin?.id}
+          actorEmail={currentAdmin?.email}
+          actorIsMainOwner={currentAdmin ? isMainCentralAdmin(currentAdmin) : true}
+          adminAccounts={adminAccounts}
+          teachers={teachers}
+          parents={registeredParents}
+          schools={schools}
+          initialTab="recycle_bin"
+          onToast={(msg) => onShowToast?.(msg)}
+          onDirectoryChanged={onAccountDirectoryChanged}
+        />
+      )}
 
       {activeTab === 'notifications' ? (
         <NotificationCenterPanel

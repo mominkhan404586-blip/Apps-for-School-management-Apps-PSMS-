@@ -49,6 +49,9 @@ export const SchoolLogoBadge: React.FC<SchoolLogoBadgeProps> = ({
         <img
           src={logoUrl}
           alt={altText}
+          loading="lazy"
+          decoding="async"
+          referrerPolicy="no-referrer"
           onError={() => setImgFailed(true)}
           className="w-full h-full object-contain"
         />

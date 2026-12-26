@@ -174,8 +174,8 @@ test('database.rules.json defines role-based & school/profile-ID scoped permissi
 
   assert.deepEqual(parsedFromFile, parsedFromExport);
   assert.ok(
-    Buffer.byteLength(REALTIME_DATABASE_RULES_JSON, 'utf8') < 36864,
-    'database.rules.json compact rules must stay under 36KB (well below Firebase RTDB 256KB cap)'
+    Buffer.byteLength(REALTIME_DATABASE_RULES_JSON, 'utf8') < 131072,
+    'database.rules.json compact rules must stay under 128KB (half of Firebase RTDB 256KB cap)'
   );
   assert.equal(parsedFromFile.rules['.read'], false);
   assert.equal(parsedFromFile.rules['.write'], false);
@@ -187,10 +187,35 @@ test('database.rules.json defines role-based & school/profile-ID scoped permissi
   assert.ok(String(parsedFromFile.rules.applications.$appId['.write']).includes("!newData.exists()"));
   assert.ok(parsedFromFile.rules.activity_logs.$logId);
   assert.ok(String(parsedFromFile.rules.activity_logs.$logId['.write']).includes('!data.exists()'));
+  assert.ok(parsedFromFile.rules.media_assets.$assetId);
+  assert.ok(String(parsedFromFile.rules.media_assets.$assetId['.validate']).includes('https'));
+  assert.ok(Array.isArray(parsedFromFile.rules.media_assets['.indexOn']));
+  assert.ok(parsedFromFile.rules.notifications.$notifId);
+  assert.ok(parsedFromFile.rules.user_lifecycle.$uid);
+  assert.ok(parsedFromFile.rules.recycle_bin_accounts);
+  assert.ok(parsedFromFile.rules.security_sessions.$uid);
+  assert.ok(parsedFromFile.rules.app_settings);
+  assert.ok(parsedFromFile.rules.migration_meta);
+  assert.ok(parsedFromFile.rules.locations_meta);
   assert.ok(String(parsedFromFile.rules.schools.$schoolId.teachers['.read']).includes("role').val()=='teacher'"));
   assert.ok(String(parsedFromFile.rules.schools.$schoolId.teachers.$teacherId['.write']).includes('teacherId'));
   assert.ok(String(parsedFromFile.rules.schools.$schoolId.students.$studentId['.read']).includes('linkedStudentIds'));
   assert.ok(String(parsedFromFile.rules.schools.$schoolId.students.$studentId['.read']).includes('guardian'));
+  assert.ok(parsedFromFile.rules.schools.$schoolId.parents);
+  assert.ok(parsedFromFile.rules.schools.$schoolId.enrollments);
+  assert.ok(parsedFromFile.rules.schools.$schoolId.academic_years);
+  assert.ok(parsedFromFile.rules.schools.$schoolId.teacher_assignments);
+  assert.ok(parsedFromFile.rules.schools.$schoolId.exam_routines);
+  assert.ok(parsedFromFile.rules.schools.$schoolId.fees);
+  assert.ok(parsedFromFile.rules.schools.$schoolId.result_versions);
+  assert.ok(parsedFromFile.rules.schools.$schoolId.document_applications);
+  assert.ok(parsedFromFile.rules.schools.$schoolId.document_settings);
+  assert.ok(parsedFromFile.rules.schools.$schoolId.leave_requests);
+  assert.ok(parsedFromFile.rules.schools.$schoolId.guardian_messages);
+  assert.ok(parsedFromFile.rules.schools.$schoolId.benefit_programs);
+  assert.ok(parsedFromFile.rules.schools.$schoolId.beneficiaries);
+  assert.ok(parsedFromFile.rules.schools.$schoolId.benefit_distributions);
+  assert.ok(parsedFromFile.rules.schools.$schoolId.school_config);
   assert.ok(parsedFromFile.rules.schools.$schoolId.classes.$classId);
   assert.ok(parsedFromFile.rules.schools.$schoolId.subjects.$subjectId);
   assert.ok(parsedFromFile.rules.schools.$schoolId.routines.$routineId);

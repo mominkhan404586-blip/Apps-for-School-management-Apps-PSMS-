@@ -524,6 +524,284 @@ export const permanentDeleteAccountCascade = onCall({ region: 'asia-southeast1' 
 });
 
 /**
+ * Soft deletes an Admin, Teacher, or Parent account:
+ * disables Firebase Auth sign-in, revokes tokens, saves full lossless snapshot to recycle_bin_accounts,
+ * and marks Firestore/RTDB user records as deleted (preserving all institutional data).
+ */
+export const softDeleteAccountCascade = onCall({ region: 'asia-southeast1' }, async (request) => {
+  const data = (request.data ?? {}) as {
+    recycleId?: string;
+    targetRole?: 'admin' | 'teacher' | 'parent';
+    accountId?: string;
+    targetUid?: string;
+    schoolId?: string;
+    name?: string;
+    email?: string;
+    reason?: string;
+    previousStatus?: string;
+    snapshot?: Record<string, unknown>;
+  };
+
+  const targetRole = data.targetRole;
+  const accountId = String(data.accountId ?? '').trim();
+  const targetUid = String(data.targetUid ?? '').trim();
+  const schoolId = String(data.schoolId ?? '').trim();
+
+  if (!accountId || (targetRole !== 'admin' && targetRole !== 'teacher' && targetRole !== 'parent')) {
+    throw new HttpsError('invalid-argument', 'Valid targetRole and accountId are required.');
+  }
+  if (String(data.email ?? '').trim().toLowerCase() === BOOT_ADMIN_EMAIL.toLowerCase()) {
+    throw new HttpsError('permission-denied', 'Primary Super Admin cannot be deleted.');
+  }
+  if (targetUid && request.auth?.uid === targetUid) {
+    throw new HttpsError('failed-precondition', 'You cannot delete your own active account.');
+  }
+
+  const caller = await assertSuperAdminOrSchoolAdmin(
+    request.auth?.uid,
+    request.auth?.token?.email,
+    request.auth?.token?.email_verified,
+    schoolId,
+    targetRole !== 'admin'
+  );
+
+  const recycleId = String(data.recycleId ?? `rcy_${targetRole}_${accountId}_${Date.now()}`).trim();
+  const nowIso = new Date().toISOString();
+  let authDisabled = false;
+
+  if (targetUid) {
+    try {
+      await adminAuth.updateUser(targetUid, { disabled: true });
+      await adminAuth.revokeRefreshTokens(targetUid);
+      authDisabled = true;
+    } catch {
+      authDisabled = false;
+    }
+    await adminDb.doc(`users/${targetUid}`).set(
+      {
+        status: 'deleted',
+        isActive: false,
+        recycleId,
+        deletedAt: nowIso,
+        updatedAt: FieldValue.serverTimestamp(),
+      },
+      { merge: true }
+    );
+    await adminRtdb.ref(`users/${targetUid}`).update({
+      status: 'deleted',
+      isActive: false,
+      updatedByUid: request.auth?.uid ?? 'system',
+      updatedAt: Date.now(),
+    });
+  }
+
+  const entityPath =
+    targetRole === 'admin'
+      ? `admins/${accountId}`
+      : targetRole === 'teacher'
+        ? `teachers/${accountId}`
+        : `parents/${accountId}`;
+
+  const entitySnap = await adminDb.doc(entityPath).get();
+  const fullSnapshot = (data.snapshot && Object.keys(data.snapshot).length > 0)
+    ? data.snapshot
+    : (entitySnap.exists ? entitySnap.data() ?? {} : {});
+
+  await adminDb.doc(`recycle_bin_accounts/${recycleId}`).set({
+    recycleId,
+    accountId,
+    ...(targetUid ? { uid: targetUid } : {}),
+    name: String(data.name ?? accountId).slice(0, 140),
+    ...(data.email ? { email: String(data.email).slice(0, 180) } : {}),
+    role: targetRole,
+    ...(schoolId ? { schoolId } : {}),
+    previousStatus: String(data.previousStatus ?? 'active').slice(0, 40),
+    deletedAt: nowIso,
+    deletedByUid: request.auth?.uid ?? 'system',
+    deletedByName: String(request.auth?.token?.email ?? 'Admin').slice(0, 120),
+    deletedByRole: caller.actorRole,
+    deletionReason: String(data.reason ?? 'Moved to Recycle Bin by Admin').slice(0, 300),
+    authSyncStatus: authDisabled ? 'synced' : 'not_applicable',
+    snapshot: fullSnapshot,
+    createdAt: FieldValue.serverTimestamp(),
+    updatedAt: FieldValue.serverTimestamp(),
+  });
+
+  if (entitySnap.exists) {
+    await adminDb.doc(entityPath).delete();
+  }
+
+  await adminDb.collection('activityLogs').add({
+    actorUid: request.auth?.uid ?? 'system',
+    actorRole: caller.actorRole,
+    actionType: 'ACCOUNT_SOFT_DELETED',
+    targetType: targetRole,
+    targetId: accountId,
+    summary: `Moved ${targetRole}:${accountId} to Recycle Bin (authDisabled=${authDisabled})`,
+    ...(schoolId ? { schoolId } : {}),
+    createdAt: FieldValue.serverTimestamp(),
+  });
+
+  return { ok: true, recycleId, authSyncStatus: authDisabled ? 'synced' : 'not_applicable' };
+});
+
+/**
+ * Restores a recycled account: re-enables Firebase Auth user, restores entity & user profile docs, and deletes recycle entry.
+ */
+export const restoreDeletedAccount = onCall({ region: 'asia-southeast1' }, async (request) => {
+  const recycleId = String((request.data as { recycleId?: string })?.recycleId ?? '').trim();
+  if (!recycleId) {
+    throw new HttpsError('invalid-argument', 'recycleId is required.');
+  }
+
+  const rcyRef = adminDb.doc(`recycle_bin_accounts/${recycleId}`);
+  const rcySnap = await rcyRef.get();
+  if (!rcySnap.exists) {
+    throw new HttpsError('not-found', 'Recycled account record not found.');
+  }
+  const rec = rcySnap.data() ?? {};
+  const targetRole = String(rec.role ?? 'parent') as 'admin' | 'teacher' | 'parent';
+  const accountId = String(rec.accountId ?? '').trim();
+  const targetUid = typeof rec.uid === 'string' ? rec.uid.trim() : '';
+  const schoolId = typeof rec.schoolId === 'string' ? rec.schoolId.trim() : '';
+
+  const caller = await assertSuperAdminOrSchoolAdmin(
+    request.auth?.uid,
+    request.auth?.token?.email,
+    request.auth?.token?.email_verified,
+    schoolId,
+    targetRole !== 'admin'
+  );
+
+  let authRestored = false;
+  if (targetUid) {
+    try {
+      await adminAuth.updateUser(targetUid, { disabled: false });
+      authRestored = true;
+    } catch {
+      authRestored = false;
+    }
+    const nextStatus = rec.previousStatus === 'suspended' ? 'suspended' : 'active';
+    await adminDb.doc(`users/${targetUid}`).set(
+      {
+        status: nextStatus,
+        isActive: nextStatus === 'active',
+        recycleId: FieldValue.delete(),
+        deletedAt: FieldValue.delete(),
+        updatedAt: FieldValue.serverTimestamp(),
+      },
+      { merge: true }
+    );
+    await adminRtdb.ref(`users/${targetUid}`).update({
+      status: nextStatus,
+      isActive: nextStatus === 'active',
+      updatedByUid: request.auth?.uid ?? 'system',
+      updatedAt: Date.now(),
+    });
+  }
+
+  const snapshot = (rec.snapshot ?? {}) as Record<string, unknown>;
+  if (accountId && Object.keys(snapshot).length > 0) {
+    const entityPath =
+      targetRole === 'admin'
+        ? `admins/${accountId}`
+        : targetRole === 'teacher'
+          ? `teachers/${accountId}`
+          : `parents/${accountId}`;
+    await adminDb.doc(entityPath).set(
+      {
+        ...snapshot,
+        updatedAt: FieldValue.serverTimestamp(),
+      },
+      { merge: true }
+    );
+  }
+
+  await rcyRef.delete();
+
+  await adminDb.collection('activityLogs').add({
+    actorUid: request.auth?.uid ?? 'system',
+    actorRole: caller.actorRole,
+    actionType: 'ACCOUNT_RESTORED',
+    targetType: targetRole,
+    targetId: accountId,
+    summary: `Restored ${targetRole}:${accountId} from Recycle Bin (authRestored=${authRestored})`,
+    ...(schoolId ? { schoolId } : {}),
+    createdAt: FieldValue.serverTimestamp(),
+  });
+
+  return { ok: true, recycleId, accountId, authSyncStatus: authRestored ? 'synced' : 'not_applicable' };
+});
+
+/**
+ * Permanently deletes an account from the Recycle Bin AND removes its Firebase Auth user.
+ */
+export const permanentDeleteRecycledAccount = onCall({ region: 'asia-southeast1' }, async (request) => {
+  const data = (request.data ?? {}) as { recycleId?: string; confirmPermanent?: boolean };
+  const recycleId = String(data.recycleId ?? '').trim();
+  if (!recycleId || data.confirmPermanent !== true) {
+    throw new HttpsError('invalid-argument', 'recycleId and confirmPermanent=true are required.');
+  }
+
+  const rcyRef = adminDb.doc(`recycle_bin_accounts/${recycleId}`);
+  const rcySnap = await rcyRef.get();
+  if (!rcySnap.exists) {
+    throw new HttpsError('not-found', 'Recycled account record not found.');
+  }
+  const rec = rcySnap.data() ?? {};
+  const targetRole = String(rec.role ?? 'parent') as 'admin' | 'teacher' | 'parent';
+  const accountId = String(rec.accountId ?? '').trim();
+  const targetUid = typeof rec.uid === 'string' ? rec.uid.trim() : '';
+  const schoolId = typeof rec.schoolId === 'string' ? rec.schoolId.trim() : '';
+
+  if (String(rec.email ?? '').trim().toLowerCase() === BOOT_ADMIN_EMAIL.toLowerCase()) {
+    throw new HttpsError('permission-denied', 'Primary Super Admin cannot be permanently deleted.');
+  }
+
+  const caller = await assertSuperAdminOrSchoolAdmin(
+    request.auth?.uid,
+    request.auth?.token?.email,
+    request.auth?.token?.email_verified,
+    schoolId,
+    targetRole !== 'admin'
+  );
+
+  let authDeleted = false;
+  if (targetUid) {
+    await Promise.allSettled([
+      adminDb.doc(`users/${targetUid}/private/preferences`).delete(),
+      adminDb.doc(`users/${targetUid}`).delete(),
+      adminDb.doc(`user_account_lifecycle/${targetUid}`).delete(),
+      adminDb.doc(`user_security_sessions/${targetUid}`).delete(),
+      adminRtdb.ref(`users/${targetUid}`).remove(),
+      adminRtdb.ref(`account_snapshots/${targetUid}`).remove(),
+      adminRtdb.ref(`presence/${targetUid}`).remove(),
+    ]);
+    try {
+      await adminAuth.deleteUser(targetUid);
+      authDeleted = true;
+    } catch {
+      authDeleted = false;
+    }
+  }
+
+  await rcyRef.delete();
+
+  await adminDb.collection('activityLogs').add({
+    actorUid: request.auth?.uid ?? 'system',
+    actorRole: caller.actorRole,
+    actionType: 'ACCOUNT_PERMANENT_DELETED',
+    targetType: targetRole,
+    targetId: accountId,
+    summary: `Permanently deleted ${targetRole}:${accountId} (authDeleted=${authDeleted})`,
+    ...(schoolId ? { schoolId } : {}),
+    createdAt: FieldValue.serverTimestamp(),
+  });
+
+  return { ok: true, recycleId, accountId, authSyncStatus: authDeleted ? 'synced' : 'not_applicable' };
+});
+
+/**
  * Firestore trigger: records immutable activity log whenever a new registration application is submitted.
  */
 export const onApplicationCreated = onDocumentCreated(

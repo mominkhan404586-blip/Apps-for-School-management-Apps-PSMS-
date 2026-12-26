@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertCircle, Building2, Loader2, Settings, Upload, X } from 'lucide-react';
+import { AlertCircle, Building2, Link2, Loader2, Settings, Upload, X } from 'lucide-react';
 import type { Language, Role, SchoolRecord } from '../types';
 import { b } from '../i18n/translations';
 import {
@@ -8,6 +8,7 @@ import {
   validateImageFileCandidate,
 } from '../utils/brandingAndMediaEngine';
 import { uploadFileToStorage } from '../firebaseStorage';
+import { ExternalUrlAttachForm } from './HybridMediaSourceControl';
 
 export interface SchoolLogoSetupPromptProps {
   lang: Language;
@@ -33,6 +34,7 @@ export const SchoolLogoSetupPrompt: React.FC<SchoolLogoSetupPromptProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [dismissed, setDismissed] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [showUrlForm, setShowUrlForm] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
 
   useEffect(() => {
@@ -123,8 +125,8 @@ export const SchoolLogoSetupPrompt: React.FC<SchoolLogoSetupPromptProps> = ({
             </h3>
             <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 leading-relaxed">
               {b(
-                'ড্যাশবোর্ড, নোটিশ, ফলাফল শিট, রিপোর্ট, সনদপত্র ও প্রিন্টেড ডকুমেন্টে আপনার বিদ্যালয়ের নিজস্ব লোগো দেখাবে। এখন প্রস্তুত না থাকলে স্কিপ করে পরে সেটিংস থেকেও যোগ করতে পারবেন।',
-                'Your logo will appear on your dashboard, notices, result sheets, reports, certificates, and printed documents. You can skip this now and add it anytime from Settings.',
+                'ড্যাশবোর্ড, নোটিশ, ফলাফল শিট, রিপোর্ট, সনদপত্র ও প্রিন্টেড ডকুমেন্টে আপনার বিদ্যালয়ের নিজস্ব লোগো দেখাবে। ডিভাইস থেকে আপলোড অথবা সরাসরি HTTPS Image URL ব্যবহার করতে পারেন।',
+                'Your logo appears on dashboards, notices, result sheets, reports, and certificates. Upload from device or attach an HTTPS Image URL.',
                 lang
               )}
             </p>
@@ -141,13 +143,22 @@ export const SchoolLogoSetupPrompt: React.FC<SchoolLogoSetupPromptProps> = ({
           />
           <button
             type="button"
+            data-testid="school-logo-prompt-url-toggle-btn"
+            onClick={() => setShowUrlForm((prev) => !prev)}
+            className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+          >
+            <Link2 className="w-3.5 h-3.5" />
+            <span>{b('Image URL (প্রস্তাবিত)', 'Image URL (Recommended)', lang)}</span>
+          </button>
+          <button
+            type="button"
             disabled={busy}
             data-testid="school-logo-prompt-upload-btn"
             onClick={() => fileInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+            className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer disabled:opacity-60"
           >
             {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
-            <span>{b('লোগো আপলোড করুন', 'Upload Logo', lang)}</span>
+            <span>{b('Storage আপলোড (ঐচ্ছিক)', 'Upload (Optional)', lang)}</span>
           </button>
           {onOpenSettings && (
             <button
@@ -170,6 +181,27 @@ export const SchoolLogoSetupPrompt: React.FC<SchoolLogoSetupPromptProps> = ({
           </button>
         </div>
       </div>
+
+      {showUrlForm && (
+        <ExternalUrlAttachForm
+          lang={lang}
+          category="school_logos"
+          scopeId={school.id}
+          schoolId={school.id}
+          requireImage
+          testIdPrefix="school-logo-prompt-url"
+          onAttached={(res) => {
+            if (res.ok && res.url) {
+              onSaveLogoUrl(school.id, res.url);
+              handleDismiss();
+              onToast?.(
+                'Image URL থেকে বিদ্যালয়ের লোগো যুক্ত হয়েছে!',
+                'School logo linked from HTTPS Image URL!'
+              );
+            }
+          }}
+        />
+      )}
 
       {errorMsg && (
         <div

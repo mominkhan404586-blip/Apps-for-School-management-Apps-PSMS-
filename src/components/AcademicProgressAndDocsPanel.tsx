@@ -10,6 +10,7 @@ import {
   TrendingDown,
   TrendingUp,
 } from 'lucide-react';
+import { UniversalExternalFileLibrary, UniversalFileUrlManager } from './UniversalFileUrlManager';
 import type {
   AssignmentItem,
   ClassworkItem,
@@ -486,6 +487,24 @@ export const AcademicCertificatesDocsPanel: React.FC<{
           <div>{b('প্রধান শিক্ষকের স্বাক্ষর ও সীল', 'Head Teacher / Principal', lang)}: {school.headTeacher}</div>
         </div>
       </div>
+
+      <UniversalFileUrlManager
+        lang={lang}
+        category="certificates"
+        scopeId={student.id}
+        schoolId={school.id}
+        titleBn="সার্টিফিকেট / মার্কশিট / ট্রান্সক্রিপ্ট External URL সংযুক্ত করুন"
+        titleEn="Attach Certificate / Marksheet / Transcript External URL"
+        testIdPrefix="academic-cert-url"
+        onAttached={() => {}}
+      />
+      <UniversalExternalFileLibrary
+        lang={lang}
+        schoolId={school.id}
+        category="certificates"
+        titleBn="সংরক্ষিত সার্টিফিকেট ও মার্কশিট URL তালিকা"
+        titleEn="Saved Certificates & Marksheets URL Library"
+      />
     </div>
   );
 };

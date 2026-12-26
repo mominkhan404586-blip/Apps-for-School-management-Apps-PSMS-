@@ -4125,3 +4125,107 @@ export async function appendDocumentAuditLogToFirestore(entry: {
   }
 }
 
+export async function syncRecycledAccountToFirestore(rec: {
+  recycleId: string;
+  accountId: string;
+  uid?: string;
+  name: string;
+  email?: string;
+  mobile?: string;
+  role: 'admin' | 'teacher' | 'parent';
+  subRole?: string;
+  schoolId?: string;
+  schoolName?: string;
+  photoUrl?: string;
+  previousStatus: string;
+  deletedAt: string;
+  deletedByUid: string;
+  deletedByName: string;
+  deletedByRole: string;
+  deletionReason: string;
+  authSyncStatus: string;
+  snapshot: Record<string, unknown>;
+}): Promise<{ ok: boolean; error?: string }> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    return { ok: false, error: 'Verified Firebase session required.' };
+  }
+  const recycleId = sanitizeFirestoreId(rec.recycleId);
+  if (!recycleId) return { ok: false, error: 'Invalid recycleId.' };
+  try {
+    await setDoc(doc(db, 'recycle_bin_accounts', recycleId), {
+      ...rec,
+      recycleId,
+      deletedByUid: user.uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to sync recycled account to Firestore.',
+    };
+  }
+}
+
+export async function deleteRecycledAccountFromFirestore(
+  recycleId: string
+): Promise<{ ok: boolean; error?: string }> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    return { ok: false, error: 'Verified Firebase session required.' };
+  }
+  const safeId = sanitizeFirestoreId(recycleId);
+  if (!safeId) return { ok: false, error: 'Invalid recycleId.' };
+  try {
+    await deleteDoc(doc(db, 'recycle_bin_accounts', safeId));
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to delete recycled account from Firestore.',
+    };
+  }
+}
+
+export async function callAccountLifecycleCloudFunction<TRes extends Record<string, unknown>>(
+  functionName:
+    | 'softDeleteAccountCascade'
+    | 'restoreDeletedAccount'
+    | 'permanentDeleteRecycledAccount',
+  payload: Record<string, unknown>
+): Promise<{ ok: boolean; data?: TRes; error?: string }> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    return { ok: false, error: 'Verified Firebase session required.' };
+  }
+  try {
+    const idToken = await user.getIdToken();
+    const projectId = auth.app.options.projectId || 'school-management-apk';
+    const url = `https://asia-southeast1-${projectId}.cloudfunctions.net/${functionName}`;
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({ data: payload }),
+    });
+    if (!resp.ok) {
+      return { ok: false, error: `Cloud Function returned HTTP ${resp.status}` };
+    }
+    const json = (await resp.json()) as { result?: TRes; error?: { message?: string } };
+    if (json.error) {
+      return { ok: false, error: json.error.message || 'Cloud Function error' };
+    }
+    return { ok: true, data: json.result };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Cloud Function unreachable.',
+    };
+  }
+}
+
+

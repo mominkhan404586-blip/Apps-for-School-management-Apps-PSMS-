@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { AlertTriangle, BadgeCheck, CheckCircle2, Upload, UserCog, X } from 'lucide-react';
+import { AlertTriangle, BadgeCheck, CheckCircle2, Link2, Trash2, Upload, UserCog, X } from 'lucide-react';
 import type {
   AdminAccount,
   Language,
@@ -18,6 +18,8 @@ import {
   resolveGenderAwareAvatar,
   verifyUserProfile,
 } from '../utils/userAccountProfileEngine';
+import { uploadFileToStorage } from '../firebaseStorage';
+import { ExternalUrlAttachForm, MediaSourceBadge } from './HybridMediaSourceControl';
 
 export interface UserProfileManagerModalProps {
   open: boolean;
@@ -56,6 +58,8 @@ export const UserProfileManagerModal: React.FC<UserProfileManagerModalProps> = (
   const [mobile, setMobile] = useState(currentProfile.mobile);
   const [photoUrl, setPhotoUrl] = useState(currentProfile.photoUrl ?? '');
   const [avatarPresetId, setAvatarPresetId] = useState(currentProfile.avatarPresetId ?? '');
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [showUrlForm, setShowUrlForm] = useState(true);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   const genderPresets = useMemo(() => getSuggestedAvatarsByGender(gender), [gender]);
@@ -80,17 +84,41 @@ export const UserProfileManagerModal: React.FC<UserProfileManagerModalProps> = (
 
   const roleTitle = 'Super Central Admin';
 
-  const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setPhotoUrl(reader.result);
+    setUploadingPhoto(true);
+    setFeedback(null);
+    try {
+      const res = await uploadFileToStorage({
+        file,
+        category: 'profile_photos',
+        scopeId: currentProfile.entityId,
+      });
+      if (res.ok && res.url) {
+        setPhotoUrl(res.url);
         setAvatarPresetId('');
+        setFeedback({
+          ok: true,
+          text:
+            res.storedIn === 'firebase_storage'
+              ? b('ছবি সফলভাবে Firebase Storage-এ আপলোড হয়েছে।', 'Image uploaded to Firebase Storage.', lang)
+              : b(res.errorBn || 'Image URL ব্যবহার করে সহজে ছবি যুক্ত করতে পারেন।', res.errorEn || 'You can also attach an HTTPS Image URL.', lang),
+        });
+      } else {
+        setFeedback({
+          ok: false,
+          text: b(
+            res.errorBn || 'ছবি আপলোড ব্যর্থ হয়েছে — চাইলে Image URL ব্যবহার করুন।',
+            res.errorEn || 'Upload failed — try attaching an HTTPS Image URL.',
+            lang
+          ),
+        });
       }
-    };
-    reader.readAsDataURL(file);
+    } finally {
+      setUploadingPhoto(false);
+    }
   };
 
   const handleSubmitUpdate = (e: React.FormEvent) => {
@@ -219,44 +247,85 @@ export const UserProfileManagerModal: React.FC<UserProfileManagerModalProps> = (
             </div>
           )}
 
-          <div className="grid grid-cols-1 md:grid-cols-[auto_1fr] gap-4 items-center p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800">
-            <img
-              src={resolveGenderAwareAvatar({ photoUrl: photoUrl || undefined, gender, role: currentRole })}
-              alt={displayName}
-              className="w-16 h-16 rounded-full object-cover border border-slate-300 dark:border-slate-700 mx-auto"
-            />
-            <div className="space-y-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 font-semibold cursor-pointer">
-                  <Upload className="w-3.5 h-3.5" />
-                  {b('ছবি আপলোড করুন', 'Upload Photo', lang)}
-                  <input type="file" accept="image/*" onChange={handlePhotoUpload} className="sr-only" />
-                </label>
-                <span className="text-[11px] text-slate-500">
-                  {b('অথবা লিঙ্গ অনুযায়ী অ্যাভাটার নির্বাচন করুন:', 'Or select gender-matched avatar:', lang)}
-                </span>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {genderPresets.map((preset) => (
+          <div className="space-y-3 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800">
+            <div className="grid grid-cols-1 md:grid-cols-[auto_1fr] gap-4 items-center">
+              <img
+                src={resolveGenderAwareAvatar({ photoUrl: photoUrl || undefined, gender, role: currentRole })}
+                alt={displayName}
+                loading="lazy"
+                decoding="async"
+                referrerPolicy="no-referrer"
+                className="w-16 h-16 rounded-full object-cover border border-slate-300 dark:border-slate-700 mx-auto"
+              />
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
-                    key={preset.id}
                     type="button"
-                    onClick={() => {
-                      setPhotoUrl(preset.dataUrl);
-                      setAvatarPresetId(preset.id);
-                    }}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] cursor-pointer ${
-                      avatarPresetId === preset.id || photoUrl === preset.dataUrl
-                        ? 'border-emerald-600 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300 font-semibold'
-                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900'
-                    }`}
+                    data-testid="user-profile-url-toggle-btn"
+                    onClick={() => setShowUrlForm((v) => !v)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer"
                   >
-                    <img src={preset.dataUrl} alt={preset.labelEn} className="w-5 h-5 rounded-full" />
-                    {lang === 'bn' ? preset.labelBn : preset.labelEn}
+                    <Link2 className="w-3.5 h-3.5" />
+                    {b('Image URL (প্রস্তাবিত)', 'Image URL (Recommended)', lang)}
                   </button>
-                ))}
+                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 font-semibold cursor-pointer">
+                    <Upload className="w-3.5 h-3.5" />
+                    {uploadingPhoto ? b('আপলোড হচ্ছে...', 'Uploading...', lang) : b('Storage (ঐচ্ছিক)', 'Upload (Optional)', lang)}
+                    <input type="file" accept="image/jpeg,image/png,image/webp" disabled={uploadingPhoto} onChange={handlePhotoUpload} className="sr-only" />
+                  </label>
+                  {photoUrl && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPhotoUrl('');
+                        setAvatarPresetId('');
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-red-200 dark:border-red-800 text-red-600 dark:text-red-400 font-semibold cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      {b('ছবি সরান', 'Remove', lang)}
+                    </button>
+                  )}
+                  <MediaSourceBadge url={photoUrl} lang={lang} />
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {genderPresets.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => {
+                        setPhotoUrl(preset.dataUrl);
+                        setAvatarPresetId(preset.id);
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] cursor-pointer ${
+                        avatarPresetId === preset.id || photoUrl === preset.dataUrl
+                          ? 'border-emerald-600 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300 font-semibold'
+                          : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900'
+                      }`}
+                    >
+                      <img src={preset.dataUrl} alt={preset.labelEn} className="w-5 h-5 rounded-full" />
+                      {lang === 'bn' ? preset.labelBn : preset.labelEn}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
+            {showUrlForm && (
+              <ExternalUrlAttachForm
+                lang={lang}
+                category="profile_photos"
+                scopeId={currentProfile.entityId}
+                initialUrl={photoUrl}
+                requireImage
+                testIdPrefix="user-profile-photo-url"
+                onAttached={(res) => {
+                  if (res.ok && res.url) {
+                    setPhotoUrl(res.url);
+                    setAvatarPresetId('');
+                  }
+                }}
+              />
+            )}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">

@@ -6,6 +6,7 @@ import {
   UserPlus,
   X,
 } from 'lucide-react';
+import { UniversalFileUrlManager } from './UniversalFileUrlManager';
 import type {
   AddressSelection,
   BdLocationDatabase,
@@ -130,6 +131,8 @@ export const TeacherStudentAdmissionModal: React.FC<TeacherStudentAdmissionModal
   const [docBirthCert, setDocBirthCert] = useState(true);
   const [docPhoto, setDocPhoto] = useState(true);
   const [docGuardianNid, setDocGuardianNid] = useState(true);
+  const [docExternalUrl, setDocExternalUrl] = useState('');
+  const [photoExternalUrl, setPhotoExternalUrl] = useState('');
 
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -241,6 +244,8 @@ export const TeacherStudentAdmissionModal: React.FC<TeacherStudentAdmissionModal
     if (docBirthCert) docs.push('Birth_Registration_Certificate.pdf');
     if (docPhoto) docs.push('Student_Passport_Photo.jpg');
     if (docGuardianNid) docs.push('Guardian_NID.pdf');
+    if (photoExternalUrl) docs.push(`Photo_URL: ${photoExternalUrl}`);
+    if (docExternalUrl) docs.push(`Document_URL: ${docExternalUrl}`);
 
     const res = admitStudent6Part(
       students,
@@ -578,8 +583,10 @@ export const TeacherStudentAdmissionModal: React.FC<TeacherStudentAdmissionModal
               </div>
 
               {/* Part 6: Documents */}
-              <div className="space-y-2">
-                <div className="font-bold text-sm text-blue-800 dark:text-blue-400">৬. ভর্তির নথিপত্র (Documents)</div>
+              <div className="space-y-3">
+                <div className="font-bold text-sm text-blue-800 dark:text-blue-400">
+                  ৬. ভর্তির নথিপত্র ও ছবি (External URL প্রস্তাবিত · ফ্রি প্ল্যান)
+                </div>
                 <div className="flex flex-wrap gap-3">
                   <label className="inline-flex items-center gap-1.5 cursor-pointer">
                     <input type="checkbox" checked={docBirthCert} onChange={(e) => setDocBirthCert(e.target.checked)} />
@@ -593,6 +600,41 @@ export const TeacherStudentAdmissionModal: React.FC<TeacherStudentAdmissionModal
                     <input type="checkbox" checked={docGuardianNid} onChange={(e) => setDocGuardianNid(e.target.checked)} />
                     অভিভাবকের NID (Guardian NID)
                   </label>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+                  <UniversalFileUrlManager
+                    lang={lang}
+                    category="profile_photos"
+                    scopeId={activeSchool.id}
+                    schoolId={activeSchool.id}
+                    titleBn="শিক্ষার্থীর ছবির HTTPS URL (ঐচ্ছিক)"
+                    titleEn="Student Photo HTTPS URL (Optional)"
+                    requireImage
+                    allowOptionalStorageUpload={false}
+                    compact
+                    currentUrl={photoExternalUrl}
+                    testIdPrefix="admission-student-photo-url"
+                    onAttached={(res) => {
+                      if (res.ok && res.url) setPhotoExternalUrl(res.url);
+                    }}
+                    onRemove={() => setPhotoExternalUrl('')}
+                  />
+                  <UniversalFileUrlManager
+                    lang={lang}
+                    category="documents"
+                    scopeId={activeSchool.id}
+                    schoolId={activeSchool.id}
+                    titleBn="জন্ম সনদ / NID PDF URL (ঐচ্ছিক)"
+                    titleEn="Birth Cert / NID PDF URL (Optional)"
+                    allowOptionalStorageUpload={false}
+                    compact
+                    currentUrl={docExternalUrl}
+                    testIdPrefix="admission-doc-url"
+                    onAttached={(res) => {
+                      if (res.ok && res.url) setDocExternalUrl(res.url);
+                    }}
+                    onRemove={() => setDocExternalUrl('')}
+                  />
                 </div>
               </div>
             </div>

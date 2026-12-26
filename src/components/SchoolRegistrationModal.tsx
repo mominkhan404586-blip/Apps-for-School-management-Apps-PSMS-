@@ -12,6 +12,7 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react';
+import { UniversalFileUrlManager } from './UniversalFileUrlManager';
 import type {
   AddressSelection,
   BdLocationDatabase,
@@ -88,6 +89,7 @@ export const SchoolRegistrationModal: React.FC<SchoolRegistrationModalProps> = (
     createEmptyAddressSelection({ addressSource: 'AUTOMATIC', areaMode: 'rural' })
   );
   const [docName, setDocName] = useState('বিদ্যালয়_নিবন্ধন_ও_EIIN_সনদ.pdf');
+  const [docExternalUrl, setDocExternalUrl] = useState('');
   const [error, setError] = useState('');
   const [submittedReceipt, setSubmittedReceipt] = useState<{
     nameBn: string;
@@ -725,13 +727,32 @@ export const SchoolRegistrationModal: React.FC<SchoolRegistrationModalProps> = (
               <div>
                 <label className="block font-semibold mb-1">
                   <FileText className="w-3.5 h-3.5 inline mr-1" />
-                  {b('প্রয়োজনীয় ডকুমেন্ট সংযুক্তি', 'Required Documents Attachment', lang)}
+                  {b('প্রয়োজনীয় ডকুমেন্ট সংযুক্তি (External URL প্রস্তাবিত)', 'Required Documents Attachment (External URL Recommended)', lang)}
                 </label>
                 <input
                   type="text"
                   value={docName}
                   onChange={(e) => setDocName(e.target.value)}
-                  className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono"
+                  className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono mb-2"
+                />
+                <UniversalFileUrlManager
+                  lang={lang}
+                  category="documents"
+                  scopeId={code.trim() || 'school_reg'}
+                  titleBn="নিবন্ধন ডকুমেন্ট (PDF / ছবির External URL)"
+                  titleEn="Registration Document (PDF / Image External URL)"
+                  currentUrl={docExternalUrl}
+                  currentFileName={docName}
+                  allowOptionalStorageUpload={false}
+                  compact
+                  testIdPrefix="school-reg-doc-url"
+                  onAttached={(res) => {
+                    if (res.ok && res.url) {
+                      setDocExternalUrl(res.url);
+                      if (!docName.trim()) setDocName(res.url);
+                    }
+                  }}
+                  onRemove={() => setDocExternalUrl('')}
                 />
               </div>
             </div>

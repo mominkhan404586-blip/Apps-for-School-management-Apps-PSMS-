@@ -65,7 +65,7 @@
           ".validate": "newData.isString()&&newData.val().matches(/^(central_admin|school_admin|teacher|guardian|pending)$/)"
         },
         "status": {
-          ".validate": "newData.isString()&&newData.val().matches(/^(active|pending|suspended|rejected|deactivated)$/)"
+          ".validate": "newData.isString()&&newData.val().matches(/^(active|pending|suspended|rejected|deactivated|deleted)$/)"
         },
         "isActive": {
           ".validate": "newData.isBoolean()"
@@ -342,6 +342,167 @@
             ".write": "auth!=null&&auth.token.email_verified==true&&root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&(root.child('users').child(auth.uid).child('role').val()=='school_admin'||root.child('users').child(auth.uid).child('role').val()=='teacher')&&newData.exists()&&!data.exists()&&newData.child('actorUid').val()==auth.uid",
             ".validate": "newData.hasChildren(['logId','schoolId','actorUid','actorRole','actionType','targetType','targetId','summary','updatedAt'])&&newData.child('logId').val()==$logId&&newData.child('schoolId').val()==$schoolId&&newData.child('actorUid').val()==auth.uid&&newData.child('summary').isString()&&newData.child('summary').val().length<=320"
           }
+        },
+        "parents": {
+          ".indexOn": [
+            "status",
+            "phone",
+            "updatedAt"
+          ],
+          ".read": "auth!=null&&auth.token.email_verified==true&&root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&(root.child('users').child(auth.uid).child('role').val()=='school_admin'||root.child('users').child(auth.uid).child('role').val()=='teacher')",
+          "$parentId": {
+            ".read": "auth!=null&&auth.token.email_verified==true&&root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&root.child('users').child(auth.uid).child('role').val()=='guardian'&&root.child('users').child(auth.uid).child('parentId').val()==$parentId",
+            ".write": "auth!=null&&auth.token.email_verified==true&&root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&(root.child('users').child(auth.uid).child('role').val()=='school_admin'||(root.child('users').child(auth.uid).child('role').val()=='guardian'&&root.child('users').child(auth.uid).child('parentId').val()==$parentId&&newData.exists()&&(!data.exists()||newData.child('verificationStatus').val()==data.child('verificationStatus').val())))",
+            ".validate": "newData.hasChildren(['parentId','schoolId','updatedAt'])&&newData.child('schoolId').val()==$schoolId"
+          }
+        },
+        "enrollments": {
+          ".indexOn": [
+            "studentId",
+            "className",
+            "status",
+            "updatedAt"
+          ],
+          ".read": "auth!=null&&auth.token.email_verified==true&&root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&(root.child('users').child(auth.uid).child('role').val()=='school_admin'||root.child('users').child(auth.uid).child('role').val()=='teacher')",
+          "$enrollmentId": {
+            ".read": "auth!=null&&auth.token.email_verified==true&&root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&root.child('users').child(auth.uid).child('role').val()=='guardian'&&(data.child('studentId').val()==root.child('users').child(auth.uid).child('studentId').val()||root.child('users').child(auth.uid).child('linkedStudentIds').child(data.child('studentId').val()).val()==true)",
+            ".write": "auth!=null&&auth.token.email_verified==true&&root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&(root.child('users').child(auth.uid).child('role').val()=='school_admin'||(newData.exists()&&root.child('users').child(auth.uid).child('role').val()=='teacher'))",
+            ".validate": "newData.hasChildren(['studentId','schoolId','updatedAt'])&&newData.child('schoolId').val()==$schoolId"
+          }
+        },
+        "academic_years": {
+          ".indexOn": [
+            "isCurrent",
+            "updatedAt"
+          ],
+          ".read": "auth!=null&&auth.token.email_verified==true&&root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId",
+          "$yearId": {
+            ".write": "auth!=null&&auth.token.email_verified==true&&root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&root.child('users').child(auth.uid).child('role').val()=='school_admin'",
+            ".validate": "newData.hasChildren(['schoolId','updatedAt'])&&newData.child('schoolId').val()==$schoolId"
+          }
+        },
+        "teacher_assignments": {
+          ".indexOn": [
+            "teacherId",
+            "className",
+            "updatedAt"
+          ],
+          ".read": "auth!=null&&auth.token.email_verified==true&&root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&(root.child('users').child(auth.uid).child('role').val()=='school_admin'||root.child('users').child(auth.uid).child('role').val()=='teacher')",
+          "$assignmentId": {
+            ".write": "auth!=null&&auth.token.email_verified==true&&root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&root.child('users').child(auth.uid).child('role').val()=='school_admin'",
+            ".validate": "newData.hasChildren(['schoolId','updatedAt'])&&newData.child('schoolId').val()==$schoolId"
+          }
+        },
+        "exam_routines": {
+          ".indexOn": [
+            "examId",
+            "className",
+            "updatedAt"
+          ],
+          ".read": "auth!=null&&auth.token.email_verified==true&&root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId",
+          "$routineId": {
+            ".write": "auth!=null&&auth.token.email_verified==true&&root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&root.child('users').child(auth.uid).child('role').val()=='school_admin'",
+            ".validate": "newData.hasChildren(['schoolId','updatedAt'])&&newData.child('schoolId').val()==$schoolId"
+          }
+        },
+        "fees": {
+          ".indexOn": [
+            "studentId",
+            "status",
+            "updatedAt"
+          ],
+          ".read": "auth!=null&&auth.token.email_verified==true&&root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&(root.child('users').child(auth.uid).child('role').val()=='school_admin'||root.child('users').child(auth.uid).child('role').val()=='teacher')",
+          "$feeId": {
+            ".read": "auth!=null&&auth.token.email_verified==true&&root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&root.child('users').child(auth.uid).child('role').val()=='guardian'&&(data.child('studentId').val()==root.child('users').child(auth.uid).child('studentId').val()||root.child('users').child(auth.uid).child('linkedStudentIds').child(data.child('studentId').val()).val()==true)",
+            ".write": "auth!=null&&auth.token.email_verified==true&&root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&root.child('users').child(auth.uid).child('role').val()=='school_admin'",
+            ".validate": "newData.hasChildren(['studentId','schoolId','updatedAt'])&&newData.child('schoolId').val()==$schoolId"
+          }
+        },
+        "result_versions": {
+          ".indexOn": [
+            "publicationId",
+            "examId",
+            "updatedAt"
+          ],
+          ".read": "auth!=null&&auth.token.email_verified==true&&root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&(root.child('users').child(auth.uid).child('role').val()=='school_admin'||root.child('users').child(auth.uid).child('role').val()=='teacher')",
+          "$versionId": {
+            ".write": "auth!=null&&auth.token.email_verified==true&&root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&root.child('users').child(auth.uid).child('role').val()=='school_admin'",
+            ".validate": "newData.hasChildren(['schoolId','updatedAt'])&&newData.child('schoolId').val()==$schoolId"
+          }
+        },
+        "document_applications": {
+          ".indexOn": [
+            "studentId",
+            "status",
+            "updatedAt"
+          ],
+          ".read": "auth!=null&&auth.token.email_verified==true&&root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&(root.child('users').child(auth.uid).child('role').val()=='school_admin'||root.child('users').child(auth.uid).child('role').val()=='teacher')",
+          "$docAppId": {
+            ".read": "auth!=null&&auth.token.email_verified==true&&root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&(root.child('users').child(auth.uid).child('role').val()=='guardian'&&(data.child('studentId').val()==root.child('users').child(auth.uid).child('studentId').val()||root.child('users').child(auth.uid).child('linkedStudentIds').child(data.child('studentId').val()).val()==true)||data.child('applicantUid').val()==auth.uid)",
+            ".write": "auth!=null&&auth.token.email_verified==true&&root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&(root.child('users').child(auth.uid).child('role').val()=='school_admin'||(newData.exists()&&!data.exists()&&newData.child('applicantUid').val()==auth.uid&&newData.child('status').val()=='pending'))",
+            ".validate": "newData.hasChildren(['schoolId','status','updatedAt'])&&newData.child('schoolId').val()==$schoolId"
+          }
+        },
+        "document_settings": {
+          ".read": "auth!=null&&auth.token.email_verified==true&&root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&(root.child('users').child(auth.uid).child('role').val()=='school_admin'||root.child('users').child(auth.uid).child('role').val()=='teacher')",
+          ".write": "auth!=null&&auth.token.email_verified==true&&root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&root.child('users').child(auth.uid).child('role').val()=='school_admin'"
+        },
+        "leave_requests": {
+          ".indexOn": [
+            "studentId",
+            "status",
+            "updatedAt"
+          ],
+          ".read": "auth!=null&&auth.token.email_verified==true&&root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&(root.child('users').child(auth.uid).child('role').val()=='school_admin'||root.child('users').child(auth.uid).child('role').val()=='teacher')",
+          "$reqId": {
+            ".read": "auth!=null&&auth.token.email_verified==true&&root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&root.child('users').child(auth.uid).child('role').val()=='guardian'&&(data.child('studentId').val()==root.child('users').child(auth.uid).child('studentId').val()||root.child('users').child(auth.uid).child('linkedStudentIds').child(data.child('studentId').val()).val()==true)",
+            ".write": "auth!=null&&auth.token.email_verified==true&&root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&(root.child('users').child(auth.uid).child('role').val()=='school_admin'||root.child('users').child(auth.uid).child('role').val()=='teacher'||(newData.exists()&&!data.exists()&&root.child('users').child(auth.uid).child('role').val()=='guardian'))",
+            ".validate": "newData.hasChildren(['schoolId','updatedAt'])&&newData.child('schoolId').val()==$schoolId"
+          }
+        },
+        "guardian_messages": {
+          ".indexOn": [
+            "studentId",
+            "updatedAt"
+          ],
+          ".read": "auth!=null&&auth.token.email_verified==true&&root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&(root.child('users').child(auth.uid).child('role').val()=='school_admin'||root.child('users').child(auth.uid).child('role').val()=='teacher')",
+          "$msgId": {
+            ".read": "auth!=null&&auth.token.email_verified==true&&root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&root.child('users').child(auth.uid).child('role').val()=='guardian'&&(data.child('studentId').val()==root.child('users').child(auth.uid).child('studentId').val()||root.child('users').child(auth.uid).child('linkedStudentIds').child(data.child('studentId').val()).val()==true)",
+            ".write": "auth!=null&&auth.token.email_verified==true&&root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&(root.child('users').child(auth.uid).child('role').val()=='school_admin'||root.child('users').child(auth.uid).child('role').val()=='teacher'||(newData.exists()&&!data.exists()&&root.child('users').child(auth.uid).child('role').val()=='guardian'))",
+            ".validate": "newData.hasChildren(['schoolId','updatedAt'])&&newData.child('schoolId').val()==$schoolId"
+          }
+        },
+        "benefit_programs": {
+          ".read": "auth!=null&&auth.token.email_verified==true&&root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId",
+          ".write": "auth!=null&&auth.token.email_verified==true&&root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&root.child('users').child(auth.uid).child('role').val()=='school_admin'"
+        },
+        "beneficiaries": {
+          ".indexOn": [
+            "programId",
+            "studentId",
+            "updatedAt"
+          ],
+          ".read": "auth!=null&&auth.token.email_verified==true&&root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&(root.child('users').child(auth.uid).child('role').val()=='school_admin'||root.child('users').child(auth.uid).child('role').val()=='teacher')",
+          "$bId": {
+            ".read": "auth!=null&&auth.token.email_verified==true&&root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&root.child('users').child(auth.uid).child('role').val()=='guardian'&&(data.child('studentId').val()==root.child('users').child(auth.uid).child('studentId').val()||root.child('users').child(auth.uid).child('linkedStudentIds').child(data.child('studentId').val()).val()==true)",
+            ".write": "auth!=null&&auth.token.email_verified==true&&root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&root.child('users').child(auth.uid).child('role').val()=='school_admin'"
+          }
+        },
+        "benefit_distributions": {
+          ".indexOn": [
+            "programId",
+            "studentId",
+            "updatedAt"
+          ],
+          ".read": "auth!=null&&auth.token.email_verified==true&&root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&(root.child('users').child(auth.uid).child('role').val()=='school_admin'||root.child('users').child(auth.uid).child('role').val()=='teacher')",
+          "$dId": {
+            ".read": "auth!=null&&auth.token.email_verified==true&&root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&root.child('users').child(auth.uid).child('role').val()=='guardian'&&(data.child('studentId').val()==root.child('users').child(auth.uid).child('studentId').val()||root.child('users').child(auth.uid).child('linkedStudentIds').child(data.child('studentId').val()).val()==true)",
+            ".write": "auth!=null&&auth.token.email_verified==true&&root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&root.child('users').child(auth.uid).child('role').val()=='school_admin'"
+          }
+        },
+        "school_config": {
+          ".read": "auth!=null&&auth.token.email_verified==true&&root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId",
+          ".write": "auth!=null&&auth.token.email_verified==true&&root.child('users').child(auth.uid).child('status').val()=='active'&&root.child('users').child(auth.uid).child('schoolId').val()==$schoolId&&root.child('users').child(auth.uid).child('role').val()=='school_admin'"
         }
       }
     },
@@ -469,6 +630,75 @@
           ".validate": false
         }
       }
+    },
+    "media_assets": {
+      ".indexOn": [
+        "ownerUid",
+        "schoolId",
+        "category",
+        "storageProvider",
+        "updatedAt"
+      ],
+      ".read": "auth!=null&&auth.token.email_verified==true&&(auth.token.email=='mominkhan404586@gmail.com'||root.child('admins').child(auth.uid).child('accessLevel').val()=='Super Central Admin'||root.child('admins').child(auth.uid).exists())",
+      ".write": "auth!=null&&auth.token.email_verified==true&&(auth.token.email=='mominkhan404586@gmail.com'||root.child('admins').child(auth.uid).child('accessLevel').val()=='Super Central Admin')",
+      "$assetId": {
+        ".read": "auth!=null&&auth.token.email_verified==true&&(data.child('ownerUid').val()==auth.uid||(root.child('users').child(auth.uid).child('status').val()=='active'&&data.child('schoolId').val()==root.child('users').child(auth.uid).child('schoolId').val()))",
+        ".write": "auth!=null&&auth.token.email_verified==true&&((newData.exists()&&newData.child('ownerUid').val()==auth.uid&&(!data.exists()||data.child('ownerUid').val()==auth.uid))||(!newData.exists()&&data.child('ownerUid').val()==auth.uid))",
+        ".validate": "newData.hasChildren(['assetId','ownerUid','category','fileName','externalUrl','updatedAt'])&&newData.child('assetId').val()==$assetId&&newData.child('externalUrl').isString()&&newData.child('externalUrl').val().length<=2048&&newData.child('externalUrl').val().matches(/^https:\\/\\/.+/)&&newData.child('fileName').isString()&&newData.child('fileName').val().length<=160"
+      }
+    },
+    "notifications": {
+      ".indexOn": [
+        "targetUid",
+        "schoolId",
+        "read",
+        "updatedAt"
+      ],
+      ".read": "auth!=null&&auth.token.email_verified==true&&(auth.token.email=='mominkhan404586@gmail.com'||root.child('admins').child(auth.uid).child('accessLevel').val()=='Super Central Admin'||root.child('admins').child(auth.uid).exists())",
+      ".write": "auth!=null&&auth.token.email_verified==true&&(auth.token.email=='mominkhan404586@gmail.com'||root.child('admins').child(auth.uid).child('accessLevel').val()=='Super Central Admin')",
+      "$notifId": {
+        ".read": "auth!=null&&auth.token.email_verified==true&&(data.child('targetUid').val()==auth.uid||(root.child('users').child(auth.uid).child('status').val()=='active'&&data.child('schoolId').val()==root.child('users').child(auth.uid).child('schoolId').val()))",
+        ".write": "auth!=null&&auth.token.email_verified==true&&((newData.exists()&&data.exists()&&data.child('targetUid').val()==auth.uid&&newData.child('targetUid').val()==data.child('targetUid').val())||(newData.exists()&&root.child('users').child(auth.uid).child('status').val()=='active'&&(root.child('users').child(auth.uid).child('role').val()=='school_admin'||root.child('users').child(auth.uid).child('role').val()=='teacher')&&newData.child('schoolId').val()==root.child('users').child(auth.uid).child('schoolId').val()))",
+        ".validate": "newData.hasChildren(['notificationId','title','updatedAt'])&&newData.child('notificationId').val()==$notifId"
+      }
+    },
+    "user_lifecycle": {
+      ".read": "auth!=null&&auth.token.email_verified==true&&(auth.token.email=='mominkhan404586@gmail.com'||root.child('admins').child(auth.uid).child('accessLevel').val()=='Super Central Admin')",
+      ".write": "auth!=null&&auth.token.email_verified==true&&(auth.token.email=='mominkhan404586@gmail.com'||root.child('admins').child(auth.uid).child('accessLevel').val()=='Super Central Admin')",
+      "$uid": {
+        ".read": "auth!=null&&auth.token.email_verified==true&&auth.uid==$uid",
+        ".write": "auth!=null&&auth.token.email_verified==true&&auth.uid==$uid&&newData.exists()",
+        ".validate": "newData.hasChildren(['uid','status','updatedAt'])&&newData.child('uid').val()==$uid"
+      }
+    },
+    "recycle_bin_accounts": {
+      ".indexOn": [
+        "deletedAt",
+        "role",
+        "schoolId"
+      ],
+      ".read": "auth!=null&&auth.token.email_verified==true&&(auth.token.email=='mominkhan404586@gmail.com'||root.child('admins').child(auth.uid).child('accessLevel').val()=='Super Central Admin')",
+      ".write": "auth!=null&&auth.token.email_verified==true&&(auth.token.email=='mominkhan404586@gmail.com'||root.child('admins').child(auth.uid).child('accessLevel').val()=='Super Central Admin')"
+    },
+    "security_sessions": {
+      ".read": "auth!=null&&auth.token.email_verified==true&&(auth.token.email=='mominkhan404586@gmail.com'||root.child('admins').child(auth.uid).child('accessLevel').val()=='Super Central Admin')",
+      ".write": "auth!=null&&auth.token.email_verified==true&&(auth.token.email=='mominkhan404586@gmail.com'||root.child('admins').child(auth.uid).child('accessLevel').val()=='Super Central Admin')",
+      "$uid": {
+        ".read": "auth!=null&&auth.token.email_verified==true&&auth.uid==$uid",
+        ".write": "auth!=null&&auth.token.email_verified==true&&auth.uid==$uid"
+      }
+    },
+    "app_settings": {
+      ".read": "auth!=null&&auth.token.email_verified==true",
+      ".write": "auth!=null&&auth.token.email_verified==true&&(auth.token.email=='mominkhan404586@gmail.com'||root.child('admins').child(auth.uid).child('accessLevel').val()=='Super Central Admin')"
+    },
+    "migration_meta": {
+      ".read": "auth!=null&&auth.token.email_verified==true&&(auth.token.email=='mominkhan404586@gmail.com'||root.child('admins').child(auth.uid).child('accessLevel').val()=='Super Central Admin'||root.child('admins').child(auth.uid).exists())",
+      ".write": "auth!=null&&auth.token.email_verified==true&&(auth.token.email=='mominkhan404586@gmail.com'||root.child('admins').child(auth.uid).child('accessLevel').val()=='Super Central Admin')"
+    },
+    "locations_meta": {
+      ".read": "auth!=null&&auth.token.email_verified==true",
+      ".write": "auth!=null&&auth.token.email_verified==true&&(auth.token.email=='mominkhan404586@gmail.com'||root.child('admins').child(auth.uid).child('accessLevel').val()=='Super Central Admin')"
     }
   }
 }

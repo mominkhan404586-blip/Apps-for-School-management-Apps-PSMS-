@@ -9,6 +9,7 @@ import {
   uploadFileToStorage,
 } from '../firebaseStorage';
 import { SchoolLogoBadge } from './SchoolLogoBadge';
+import { ExternalUrlAttachForm, MediaSourceBadge } from './HybridMediaSourceControl';
 
 export interface SchoolLogoSettingsCardProps {
   lang: Language;
@@ -33,6 +34,7 @@ export const SchoolLogoSettingsCard: React.FC<SchoolLogoSettingsCardProps> = ({
   const [errorMsg, setErrorMsg] = useState('');
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [previewBg, setPreviewBg] = useState<LogoPreviewBg>('light');
+  const [showUrlForm, setShowUrlForm] = useState(true);
 
   const hasCustomLogo = Boolean(school.logoUrl && school.logoUrl.trim().length > 0);
 
@@ -158,10 +160,13 @@ export const SchoolLogoSettingsCard: React.FC<SchoolLogoSettingsCardProps> = ({
             <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
               {b(school.nameBn, school.nameEn, lang)}
             </div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400">
-              {hasCustomLogo
-                ? b('নিজস্ব লোগো সক্রিয় আছে', 'Custom logo is active', lang)
-                : b('কোনো কাস্টম লোগো নেই (ডিফল্ট আইকন)', 'No custom logo set (default icon)', lang)}
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+              <span>
+                {hasCustomLogo
+                  ? b('নিজস্ব লোগো সক্রিয় আছে', 'Custom logo is active', lang)
+                  : b('কোনো কাস্টম লোগো নেই (ডিফল্ট আইকন)', 'No custom logo set (default icon)', lang)}
+              </span>
+              {hasCustomLogo && <MediaSourceBadge url={school.logoUrl} lang={lang} />}
             </div>
             <div className="flex items-center gap-1 pt-0.5">
               {(['light', 'dark', 'checker'] as const).map((mode) => (
@@ -199,17 +204,26 @@ export const SchoolLogoSettingsCard: React.FC<SchoolLogoSettingsCardProps> = ({
             <button
               type="button"
               disabled={busy}
+              data-testid="settings-logo-external-url-toggle"
+              onClick={() => setShowUrlForm((v) => !v)}
+              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+            >
+              <span>{showUrlForm ? b('External URL (প্রস্তাবিত)', 'External URL (Recommended)', lang) : b('External URL দিন', 'Use External URL', lang)}</span>
+            </button>
+            <button
+              type="button"
+              disabled={busy}
               data-testid="settings-upload-logo-btn"
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold cursor-pointer disabled:opacity-60"
             >
               {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
               <span>
                 {busy
                   ? `${progress}%`
                   : hasCustomLogo
-                    ? b('লোগো পরিবর্তন', 'Change Logo', lang)
-                    : b('লোগো আপলোড', 'Upload Logo', lang)}
+                    ? b('Storage আপলোড (ঐচ্ছিক)', 'Storage Upload (Optional)', lang)
+                    : b('Storage আপলোড (ঐচ্ছিক)', 'Upload (Optional)', lang)}
               </span>
             </button>
 
@@ -251,6 +265,28 @@ export const SchoolLogoSettingsCard: React.FC<SchoolLogoSettingsCardProps> = ({
         )}
       </div>
 
+      {canManage && showUrlForm && (
+        <ExternalUrlAttachForm
+          lang={lang}
+          category="school_logos"
+          scopeId={school.id}
+          schoolId={school.id}
+          requireImage
+          initialUrl={school.logoUrl}
+          testIdPrefix="school-logo-external-url"
+          onAttached={(res) => {
+            if (res.url) {
+              onUpdateLogo(school.id, res.url);
+              setShowUrlForm(false);
+              onToast?.(
+                'এক্সটার্নাল URL থেকে বিদ্যালয়ের লোগো যুক্ত হয়েছে।',
+                'School logo linked from External URL.'
+              );
+            }
+          }}
+        />
+      )}
+
       {/* Live Letterhead / Certificate Header Preview */}
       <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 p-3.5 bg-white dark:bg-slate-950 relative overflow-hidden">
         {hasCustomLogo && (
@@ -258,6 +294,9 @@ export const SchoolLogoSettingsCard: React.FC<SchoolLogoSettingsCardProps> = ({
             src={school.logoUrl}
             alt=""
             aria-hidden="true"
+            loading="lazy"
+            decoding="async"
+            referrerPolicy="no-referrer"
             className="pointer-events-none absolute right-6 top-1/2 -translate-y-1/2 w-20 h-20 object-contain opacity-[0.06]"
           />
         )}

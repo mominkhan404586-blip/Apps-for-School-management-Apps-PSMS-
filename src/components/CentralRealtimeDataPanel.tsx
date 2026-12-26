@@ -49,6 +49,9 @@ import {
   type FirestoreApplicationRecord,
 } from '../firebaseCollections';
 import { deleteStorageObject, uploadFileToStorage } from '../firebaseStorage';
+import { ExternalUrlAttachForm, MediaSourceBadge } from './HybridMediaSourceControl';
+import { UniversalExternalFileLibrary, UniversalFileUrlManager } from './UniversalFileUrlManager';
+import { RtdbMigrationAndArchitecturePanel } from './RtdbMigrationAndArchitecturePanel';
 import type { ApprovalDecision, StorageAssetCategory } from '../utils/firebaseDataSync';
 import {
   REALTIME_DATABASE_RULES_JSON,
@@ -475,23 +478,23 @@ export const CentralRealtimeDataPanel: React.FC<CentralRealtimeDataPanelProps> =
           contentType: result.contentType,
           sizeBytes: result.sizeBytes,
         });
-        const isCloudSaved = result.cloudCommitted !== false && result.storedIn === 'firestore_and_local';
+        const isCloudSaved = result.cloudCommitted !== false && result.storedIn === 'firebase_storage';
         setStatusFeedback({
           type: isCloudSaved ? 'success' : 'error',
           text: isCloudSaved
             ? b(
-                `ফ্রি Firestore মিডিয়া ভল্টে সংরক্ষিত হয়েছে: ${result.path}`,
-                `Saved to Free Firestore Media Vault: ${result.path}`,
+                `Firebase Storage-এ আপলোড ও Firestore মেটাডেটা সিঙ্ক হয়েছে: ${result.path}`,
+                `Uploaded to Firebase Storage & metadata synced: ${result.path}`,
                 lang
               )
             : b(
-                result.errorBn ?? 'সতর্কতা: ফাইলটি কেবল ডিভাইস ক্যাশে রয়েছে, ক্লাউডে সংরক্ষিত হয়নি।',
-                result.errorEn ?? 'Warning: Saved locally only — NOT committed to cloud.',
+                result.errorBn ?? 'সতর্কতা: ফাইলটি Firebase Storage-এ আপলোড হয়নি। External URL ব্যবহার করুন।',
+                result.errorEn ?? 'Warning: File not uploaded to Firebase Storage. Use External URL instead.',
                 lang
               ),
         });
         if (isCloudSaved) {
-          onRefreshAudit?.('Firestore Media Vault Upload', result.path, 'Local File', 'Spark Media Asset');
+          onRefreshAudit?.('Firebase Storage Upload', result.path, 'Local File', 'Firebase Storage Asset');
         }
       } else {
         setStatusFeedback({
@@ -713,6 +716,8 @@ export const CentralRealtimeDataPanel: React.FC<CentralRealtimeDataPanelProps> =
           </div>
         </div>
       </div>
+
+      <RtdbMigrationAndArchitecturePanel lang={lang} rtdbConnected={rtdbConnected} />
 
       {statusFeedback && (
         <div
@@ -1091,25 +1096,27 @@ export const CentralRealtimeDataPanel: React.FC<CentralRealtimeDataPanelProps> =
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="font-bold text-sm text-slate-900 dark:text-white flex items-center gap-2">
             <HardDrive className="w-4 h-4 text-indigo-600" />
-            <span>{b('ফ্রি Spark মিডিয়া ও ডকুমেন্ট ভল্ট (Firestore)', 'Free Spark Media & Document Vault (Firestore)', lang)}</span>
+            <span>{b('হাইব্রিড ফাইল স্টোরেজ (Firebase Storage + External URL)', 'Hybrid File Storage (Firebase Storage + External URL)', lang)}</span>
           </div>
           <span className="font-mono text-[11px] text-emerald-700 dark:text-emerald-300 font-bold">
-            {projectInfo.mediaCollection} · $0
+            {projectInfo.mediaCollection}
           </span>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
           <div>
             <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
-              {b('ক্যাটাগরি (কোনো পেইড Storage ছাড়া)', 'Asset Category (Spark Free)', lang)}
+              {b('ক্যাটাগরি (Firebase Storage আপলোড)', 'Asset Category (Firebase Storage)', lang)}
             </label>
             <select
               value={storageCategory}
               onChange={(e) => setStorageCategory(e.target.value as StorageAssetCategory)}
               className="w-full h-10 px-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
             >
-              <option value="documents">documents/ (PDF &lt;= 450KB / Image)</option>
+              <option value="documents">documents/ (PDF &lt;= 10MB / Image)</option>
               <option value="profile_photos">profile_photos/ (Auto-compressed)</option>
+              <option value="profile_covers">profile_covers/ (Auto-compressed)</option>
+              <option value="school_logos">school_logos/ (Auto-compressed)</option>
               <option value="school_covers">school_covers/ (Auto-compressed)</option>
               <option value="notices">notices/ (Auto-compressed)</option>
             </select>
@@ -1157,14 +1164,51 @@ export const CentralRealtimeDataPanel: React.FC<CentralRealtimeDataPanelProps> =
           </div>
         </div>
 
+        <UniversalFileUrlManager
+          lang={lang}
+          category={storageCategory}
+          scopeId={storageScopeId.trim() || firebaseUser?.uid || schools[0]?.id || 'shared'}
+          schoolId={schools[0]?.id}
+          titleBn="ইউনিভার্সাল ফাইল ও External URL ম্যানেজার (প্রস্তাবিত)"
+          titleEn="Universal File & External URL Manager (Recommended)"
+          requireImage={storageCategory !== 'documents'}
+          testIdPrefix="admin-media-universal-file"
+          onAttached={(result) => {
+            if (result.ok && result.url && result.path) {
+              setUploadedAsset({
+                url: result.url,
+                path: result.path,
+                assetId: result.assetId,
+                contentType: result.contentType,
+                sizeBytes: result.sizeBytes,
+              });
+              onRefreshAudit?.(
+                result.storageSource === 'external_url' ? 'External URL Linked' : 'Storage Uploaded',
+                result.path,
+                result.storageSource === 'external_url' ? 'External Host' : 'Firebase Storage',
+                result.storageProvider || 'external_url'
+              );
+            }
+          }}
+        />
+
+        <UniversalExternalFileLibrary
+          lang={lang}
+          titleBn="সংরক্ষিত সকল External URL ও মিডিয়া লাইব্রেরি"
+          titleEn="Saved External URLs & Media Library"
+        />
+
         {uploadedAsset && (
           <div className="rounded-xl border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-slate-900 p-3 flex flex-wrap items-center justify-between gap-2">
-            <div className="min-w-0">
-              <div className="font-mono font-bold text-slate-900 dark:text-white truncate">
-                {uploadedAsset.path}
+            <div className="min-w-0 space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="font-mono font-bold text-slate-900 dark:text-white truncate">
+                  {uploadedAsset.path}
+                </div>
+                <MediaSourceBadge url={uploadedAsset.url} lang={lang} />
               </div>
               <div className="text-[11px] text-slate-500">
-                {uploadedAsset.contentType} · {Math.round((uploadedAsset.sizeBytes ?? 0) / 1024)} KB
+                {uploadedAsset.contentType} · {uploadedAsset.sizeBytes ? `${Math.round(uploadedAsset.sizeBytes / 1024)} KB` : b('এক্সটার্নাল লিংক (0 KB Storage)', 'External link (0 KB Storage)', lang)}
               </div>
             </div>
             <div className="flex items-center gap-2">

@@ -323,6 +323,7 @@ import {
   signInWithFirebaseEmail,
   signInWithFirebaseGoogle,
   signOutFirebase,
+  startRtdbPresenceTracking,
   subscribeRealtimeUserAccount,
   subscribeRtdbConnectionStatus,
   subscribeRtdbSchoolScope,
@@ -409,7 +410,7 @@ import {
   type CloudSyncOutcome,
   type FirestoreQueryScope,
 } from './firebaseCollections';
-import { uploadDataUrlToStorage } from './firebaseStorage';
+import { saveExternalUrlAsset, uploadDataUrlToStorage } from './firebaseStorage';
 import {
   createDefaultGuardianProfile,
   loadPersistedDomainState,
@@ -1569,6 +1570,72 @@ export default function App() {
     setTimeout(() => setToastMsg(null), 3200);
   }, []);
 
+  const handleAccountDirectoryChanged = useCallback(
+    (payload: {
+      action: 'suspend' | 'reactivate' | 'soft_delete' | 'restore' | 'permanent_delete';
+      role: 'admin' | 'teacher' | 'parent';
+      accountId: string;
+      restored?: { snapshot?: Record<string, unknown>; previousStatus?: string };
+    }) => {
+      if (payload.action === 'suspend' || payload.action === 'reactivate') {
+        const nextStatus = payload.action === 'suspend' ? 'suspended' : 'active';
+        if (payload.role === 'admin') {
+          setAdminAccounts((prev) =>
+            prev.map((a) => (a.id === payload.accountId ? { ...a, status: nextStatus } : a))
+          );
+        } else if (payload.role === 'teacher') {
+          setTeachers((prev) =>
+            prev.map((t) => (t.id === payload.accountId ? { ...t, status: nextStatus } : t))
+          );
+        } else {
+          setRegisteredParents((prev) =>
+            prev.map((p) =>
+              p.id === payload.accountId
+                ? {
+                    ...p,
+                    verificationStatus: payload.action === 'suspend' ? 'suspended' : 'approved',
+                  }
+                : p
+            )
+          );
+        }
+      } else if (payload.action === 'soft_delete') {
+        if (payload.role === 'admin') {
+          setAdminAccounts((prev) => prev.filter((a) => a.id !== payload.accountId));
+        } else if (payload.role === 'teacher') {
+          setTeachers((prev) => prev.filter((t) => t.id !== payload.accountId));
+        } else {
+          setRegisteredParents((prev) => prev.filter((p) => p.id !== payload.accountId));
+        }
+      } else if (payload.action === 'restore' && payload.restored?.snapshot) {
+        const snap = payload.restored.snapshot;
+        if (payload.role === 'admin') {
+          setAdminAccounts((prev) => {
+            if (prev.some((a) => a.id === payload.accountId)) return prev;
+            return [
+              ...prev,
+              {
+                ...(snap as unknown as AdminAccount),
+                status: payload.restored?.previousStatus === 'suspended' ? 'suspended' : 'active',
+              },
+            ];
+          });
+        } else if (payload.role === 'teacher') {
+          setTeachers((prev) => {
+            if (prev.some((t) => t.id === payload.accountId)) return prev;
+            return [...prev, snap as unknown as TeacherRecord];
+          });
+        } else {
+          setRegisteredParents((prev) => {
+            if (prev.some((p) => p.id === payload.accountId)) return prev;
+            return [...prev, snap as unknown as ParentAccountRecord];
+          });
+        }
+      }
+    },
+    []
+  );
+
   interface QueuedCloudMutation extends SerializedQueuedMutation {
     firestoreSync?: () => Promise<CloudSyncOutcome>;
   }
@@ -2623,13 +2690,18 @@ export default function App() {
   useEffect(() => {
     if (authStatus !== 'authenticated' || !auth.currentUser?.emailVerified) return;
     let wasConnected = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
-    return subscribeRtdbConnectionStatus((connected) => {
+    const stopPresence = startRtdbPresenceTracking(auth.currentUser.uid);
+    const unsubConn = subscribeRtdbConnectionStatus((connected) => {
       if (connected && !wasConnected) {
         setIsOffline(false);
         void flushOfflineSyncQueue();
       }
       wasConnected = connected;
     });
+    return () => {
+      stopPresence();
+      unsubConn();
+    };
   }, [authStatus, flushOfflineSyncQueue]);
 
   // Android WebView / browser fallback retry timer & foreground visibility sync
@@ -4008,7 +4080,7 @@ export default function App() {
                 const category = String(rawAsset.category || '');
                 const scopeId = String(rawAsset.scopeId || '');
                 const ownerUid = String(rawAsset.ownerUid || '');
-                const dataUrl = String(rawAsset.dataUrl || '');
+                const dataUrl = String(rawAsset.externalUrl || rawAsset.dataUrl || '');
                 if (!dataUrl) return;
                 if (category === 'school_covers' && scopeId) {
                   persistSchoolCoverOverride(scopeId, dataUrl);
@@ -6332,6 +6404,22 @@ export default function App() {
             : entityType === 'student'
               ? students.find((s) => s.id === entityId)?.schoolId ?? authenticatedSession?.schoolId
               : authenticatedSession?.schoolId;
+
+      if (/^https:\/\//i.test(dataUrl.trim())) {
+        void saveExternalUrlAsset({
+          url: dataUrl.trim(),
+          category: entityType === 'school_cover' ? 'school_covers' : 'profile_photos',
+          scopeId: storageScopeId,
+          schoolId: entitySchoolId,
+          requireImage: true,
+        }).then((linkRes) => {
+          const finalUrl = linkRes.ok && linkRes.url ? linkRes.url : dataUrl.trim();
+          applyMediaUrl(finalUrl);
+          persistResolvedEntity(finalUrl, entityType !== 'school_cover');
+        });
+        return;
+      }
+
       void uploadDataUrlToStorage({
         dataUrl,
         category: entityType === 'school_cover' ? 'school_covers' : 'profile_photos',
@@ -6357,7 +6445,7 @@ export default function App() {
               targetType: 'storage',
               targetId: storageScopeId,
               schoolId: entitySchoolId,
-              summary: `Saved ${entityType} media to Spark Free Media Vault (${uploadRes.path ?? ''})`,
+              summary: `Saved ${entityType} media (${uploadRes.storedIn}, ${uploadRes.path ?? ''})`,
             });
           }
         } else if (!uploadRes.ok) {
@@ -16010,6 +16098,8 @@ export default function App() {
                 triggerRtdbSyncPulse('synced');
               }}
               helpCenterElement={helpCenterElement}
+              onShowToast={showToast}
+              onAccountDirectoryChanged={handleAccountDirectoryChanged}
             />
           )}
 
@@ -17142,6 +17232,8 @@ export default function App() {
               onCommitPromotionOrRelease={handleCommitPromotionOrRelease}
               onRecordEntryExitScan={handleRecordEntryExitScan}
               helpCenterElement={helpCenterElement}
+              onShowToast={showToast}
+              onAccountDirectoryChanged={handleAccountDirectoryChanged}
               studentEnrollments={studentEnrollments}
               teacherAssignmentHistory={teacherAssignmentHistory}
               benefitPrograms={benefitPrograms}

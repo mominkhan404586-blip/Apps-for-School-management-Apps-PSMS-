@@ -480,8 +480,12 @@ export const RTDB_COLLECTION_MAP: Record<string, string> = {
   schools: 'profile',
   teachers: 'teachers',
   students: 'students',
+  parents: 'parents',
+  enrollments: 'enrollments',
   classes: 'classes',
   subjects: 'subjects',
+  academic_years: 'academic_years',
+  teacher_assignments: 'teacher_assignments',
   routines: 'routines',
   lessons: 'lessons',
   exams: 'exams',
@@ -489,8 +493,19 @@ export const RTDB_COLLECTION_MAP: Record<string, string> = {
   attendance: 'attendance',
   results: 'results',
   result_publications: 'result_publications',
+  result_versions: 'result_versions',
+  fees: 'fees',
   notices: 'notices',
   issuedDocuments: 'certificates',
+  issued_documents: 'certificates',
+  document_applications: 'document_applications',
+  document_settings: 'document_settings',
+  student_leave_requests: 'leave_requests',
+  guardian_messages: 'guardian_messages',
+  benefit_programs: 'benefit_programs',
+  beneficiaries: 'beneficiaries',
+  benefit_distributions: 'benefit_distributions',
+  school_configs: 'school_config',
 };
 
 /**
@@ -505,8 +520,18 @@ export function buildRtdbEntityPath(
   const cleanId = (docId || '').trim();
   if (!cleanId) return null;
   if (collectionName === 'users') return `users/${cleanId}`;
+  if (collectionName === 'admins') return `admins/${cleanId}`;
+  if (collectionName === 'user_account_lifecycle' || collectionName === 'user_lifecycle') {
+    return `user_lifecycle/${cleanId}`;
+  }
+  if (collectionName === 'recycle_bin_accounts') return `recycle_bin_accounts/${cleanId}`;
   if (collectionName === 'applications') return `applications/${cleanId}`;
-  if (collectionName === 'activityLogs') return `activity_logs/${cleanId}`;
+  if (collectionName === 'activityLogs' || collectionName === 'activity_logs') {
+    return `activity_logs/${cleanId}`;
+  }
+  if (collectionName === 'notifications') return `notifications/${cleanId}`;
+  if (collectionName === 'media_assets') return `media_assets/${cleanId}`;
+  if (collectionName === 'app_settings') return `app_settings/${cleanId}`;
   const cleanSchool = (schoolId || '').trim();
   if (!cleanSchool) return null;
   if (collectionName === 'schools') return `schools/${cleanId}/profile`;
@@ -555,7 +580,7 @@ export const REALTIME_DATABASE_RULES_OBJECT = {
           '.validate': 'newData.isString()&&newData.val().matches(/^(central_admin|school_admin|teacher|guardian|pending)$/)',
         },
         status: {
-          '.validate': 'newData.isString()&&newData.val().matches(/^(active|pending|suspended|rejected|deactivated)$/)',
+          '.validate': 'newData.isString()&&newData.val().matches(/^(active|pending|suspended|rejected|deactivated|deleted)$/)',
         },
         isActive: { '.validate': 'newData.isBoolean()' },
         schoolId: { '.validate': 'newData.isString()&&newData.val().length<=64' },
@@ -725,6 +750,120 @@ export const REALTIME_DATABASE_RULES_OBJECT = {
             '.validate': "newData.hasChildren(['logId','schoolId','actorUid','actorRole','actionType','targetType','targetId','summary','updatedAt'])&&newData.child('logId').val()==$logId&&newData.child('schoolId').val()==$schoolId&&newData.child('actorUid').val()==auth.uid&&newData.child('summary').isString()&&newData.child('summary').val().length<=320",
           },
         },
+        parents: {
+          '.indexOn': ['status', 'phone', 'updatedAt'],
+          '.read': `${V}&&${S_MEM}&&${S_STAFF}`,
+          $parentId: {
+            '.read': `${V}&&${S_MEM}&&${S_FAM}&&${U}.child('parentId').val()==$parentId`,
+            '.write': `${V}&&${S_MEM}&&(${UR}=='school_admin'||(${UR}=='guardian'&&${U}.child('parentId').val()==$parentId&&newData.exists()&&(!data.exists()||newData.child('verificationStatus').val()==data.child('verificationStatus').val())))`,
+            '.validate': "newData.hasChildren(['parentId','schoolId','updatedAt'])&&newData.child('schoolId').val()==$schoolId",
+          },
+        },
+        enrollments: {
+          '.indexOn': ['studentId', 'className', 'status', 'updatedAt'],
+          '.read': `${V}&&${S_MEM}&&${S_STAFF}`,
+          $enrollmentId: {
+            '.read': `${V}&&${S_MEM}&&${S_FAM}&&${GUARDIAN_CHILD_BY_DATA}`,
+            '.write': `${V}&&${S_MEM}&&(${UR}=='school_admin'||(newData.exists()&&${UR}=='teacher'))`,
+            '.validate': "newData.hasChildren(['studentId','schoolId','updatedAt'])&&newData.child('schoolId').val()==$schoolId",
+          },
+        },
+        academic_years: {
+          '.indexOn': ['isCurrent', 'updatedAt'],
+          '.read': `${V}&&${S_MEM}`,
+          $yearId: {
+            '.write': `${V}&&${S_ADM}`,
+            '.validate': "newData.hasChildren(['schoolId','updatedAt'])&&newData.child('schoolId').val()==$schoolId",
+          },
+        },
+        teacher_assignments: {
+          '.indexOn': ['teacherId', 'className', 'updatedAt'],
+          '.read': `${V}&&${S_MEM}&&${S_STAFF}`,
+          $assignmentId: {
+            '.write': `${V}&&${S_ADM}`,
+            '.validate': "newData.hasChildren(['schoolId','updatedAt'])&&newData.child('schoolId').val()==$schoolId",
+          },
+        },
+        exam_routines: {
+          '.indexOn': ['examId', 'className', 'updatedAt'],
+          '.read': `${V}&&${S_MEM}`,
+          $routineId: {
+            '.write': `${V}&&${S_ADM}`,
+            '.validate': "newData.hasChildren(['schoolId','updatedAt'])&&newData.child('schoolId').val()==$schoolId",
+          },
+        },
+        fees: {
+          '.indexOn': ['studentId', 'status', 'updatedAt'],
+          '.read': `${V}&&${S_MEM}&&${S_STAFF}`,
+          $feeId: {
+            '.read': `${V}&&${S_MEM}&&${S_FAM}&&${GUARDIAN_CHILD_BY_DATA}`,
+            '.write': `${V}&&${S_ADM}`,
+            '.validate': "newData.hasChildren(['studentId','schoolId','updatedAt'])&&newData.child('schoolId').val()==$schoolId",
+          },
+        },
+        result_versions: {
+          '.indexOn': ['publicationId', 'examId', 'updatedAt'],
+          '.read': `${V}&&${S_MEM}&&${S_STAFF}`,
+          $versionId: {
+            '.write': `${V}&&${S_ADM}`,
+            '.validate': "newData.hasChildren(['schoolId','updatedAt'])&&newData.child('schoolId').val()==$schoolId",
+          },
+        },
+        document_applications: {
+          '.indexOn': ['studentId', 'status', 'updatedAt'],
+          '.read': `${V}&&${S_MEM}&&${S_STAFF}`,
+          $docAppId: {
+            '.read': `${V}&&${S_MEM}&&(${S_FAM}&&${GUARDIAN_CHILD_BY_DATA}||data.child('applicantUid').val()==auth.uid)`,
+            '.write': `${V}&&${S_MEM}&&(${UR}=='school_admin'||(newData.exists()&&!data.exists()&&newData.child('applicantUid').val()==auth.uid&&newData.child('status').val()=='pending'))`,
+            '.validate': "newData.hasChildren(['schoolId','status','updatedAt'])&&newData.child('schoolId').val()==$schoolId",
+          },
+        },
+        document_settings: {
+          '.read': `${V}&&${S_MEM}&&${S_STAFF}`,
+          '.write': `${V}&&${S_ADM}`,
+        },
+        leave_requests: {
+          '.indexOn': ['studentId', 'status', 'updatedAt'],
+          '.read': `${V}&&${S_MEM}&&${S_STAFF}`,
+          $reqId: {
+            '.read': `${V}&&${S_MEM}&&${S_FAM}&&${GUARDIAN_CHILD_BY_DATA}`,
+            '.write': `${V}&&${S_MEM}&&(${UR}=='school_admin'||${UR}=='teacher'||(newData.exists()&&!data.exists()&&${S_FAM}))`,
+            '.validate': "newData.hasChildren(['schoolId','updatedAt'])&&newData.child('schoolId').val()==$schoolId",
+          },
+        },
+        guardian_messages: {
+          '.indexOn': ['studentId', 'updatedAt'],
+          '.read': `${V}&&${S_MEM}&&${S_STAFF}`,
+          $msgId: {
+            '.read': `${V}&&${S_MEM}&&${S_FAM}&&${GUARDIAN_CHILD_BY_DATA}`,
+            '.write': `${V}&&${S_MEM}&&(${UR}=='school_admin'||${UR}=='teacher'||(newData.exists()&&!data.exists()&&${S_FAM}))`,
+            '.validate': "newData.hasChildren(['schoolId','updatedAt'])&&newData.child('schoolId').val()==$schoolId",
+          },
+        },
+        benefit_programs: {
+          '.read': `${V}&&${S_MEM}`,
+          '.write': `${V}&&${S_ADM}`,
+        },
+        beneficiaries: {
+          '.indexOn': ['programId', 'studentId', 'updatedAt'],
+          '.read': `${V}&&${S_MEM}&&${S_STAFF}`,
+          $bId: {
+            '.read': `${V}&&${S_MEM}&&${S_FAM}&&${GUARDIAN_CHILD_BY_DATA}`,
+            '.write': `${V}&&${S_ADM}`,
+          },
+        },
+        benefit_distributions: {
+          '.indexOn': ['programId', 'studentId', 'updatedAt'],
+          '.read': `${V}&&${S_MEM}&&${S_STAFF}`,
+          $dId: {
+            '.read': `${V}&&${S_MEM}&&${S_FAM}&&${GUARDIAN_CHILD_BY_DATA}`,
+            '.write': `${V}&&${S_ADM}`,
+          },
+        },
+        school_config: {
+          '.read': `${V}&&${S_MEM}`,
+          '.write': `${V}&&${S_ADM}`,
+        },
       },
     },
     account_snapshots: {
@@ -793,6 +932,60 @@ export const REALTIME_DATABASE_RULES_OBJECT = {
         lastSeen: { '.validate': TS_VAL },
         $other: { '.validate': false },
       },
+    },
+    media_assets: {
+      '.indexOn': ['ownerUid', 'schoolId', 'category', 'storageProvider', 'updatedAt'],
+      '.read': v(`${SA}||${RA}`),
+      '.write': v(SA),
+      $assetId: {
+        '.read': v(`data.child('ownerUid').val()==auth.uid||(${ACT}&&data.child('schoolId').val()==${US})`),
+        '.write': v(`(newData.exists()&&newData.child('ownerUid').val()==auth.uid&&(!data.exists()||data.child('ownerUid').val()==auth.uid))||(!newData.exists()&&data.child('ownerUid').val()==auth.uid)`),
+        '.validate': "newData.hasChildren(['assetId','ownerUid','category','fileName','externalUrl','updatedAt'])&&newData.child('assetId').val()==$assetId&&newData.child('externalUrl').isString()&&newData.child('externalUrl').val().length<=2048&&newData.child('externalUrl').val().matches(/^https:\\/\\/.+/)&&newData.child('fileName').isString()&&newData.child('fileName').val().length<=160",
+      },
+    },
+    notifications: {
+      '.indexOn': ['targetUid', 'schoolId', 'read', 'updatedAt'],
+      '.read': v(`${SA}||${RA}`),
+      '.write': v(SA),
+      $notifId: {
+        '.read': v(`data.child('targetUid').val()==auth.uid||(${ACT}&&data.child('schoolId').val()==${US})`),
+        '.write': v(`(newData.exists()&&data.exists()&&data.child('targetUid').val()==auth.uid&&newData.child('targetUid').val()==data.child('targetUid').val())||(newData.exists()&&${ACT}&&(${UR}=='school_admin'||${UR}=='teacher')&&newData.child('schoolId').val()==${US})`),
+        '.validate': "newData.hasChildren(['notificationId','title','updatedAt'])&&newData.child('notificationId').val()==$notifId",
+      },
+    },
+    user_lifecycle: {
+      '.read': v(SA),
+      '.write': v(SA),
+      $uid: {
+        '.read': `${V}&&auth.uid==$uid`,
+        '.write': `${V}&&auth.uid==$uid&&newData.exists()`,
+        '.validate': "newData.hasChildren(['uid','status','updatedAt'])&&newData.child('uid').val()==$uid",
+      },
+    },
+    recycle_bin_accounts: {
+      '.indexOn': ['deletedAt', 'role', 'schoolId'],
+      '.read': v(SA),
+      '.write': v(SA),
+    },
+    security_sessions: {
+      '.read': v(SA),
+      '.write': v(SA),
+      $uid: {
+        '.read': `${V}&&auth.uid==$uid`,
+        '.write': `${V}&&auth.uid==$uid`,
+      },
+    },
+    app_settings: {
+      '.read': V,
+      '.write': v(SA),
+    },
+    migration_meta: {
+      '.read': v(`${SA}||${RA}`),
+      '.write': v(SA),
+    },
+    locations_meta: {
+      '.read': V,
+      '.write': v(SA),
     },
   },
 };

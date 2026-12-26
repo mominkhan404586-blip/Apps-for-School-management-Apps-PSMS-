@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2,
   ImagePlus,
+  Link2,
   Lock,
   Save,
   Trash2,
@@ -14,6 +15,7 @@ import type {
 } from '../types/documentManagement';
 import { b } from '../i18n/translations';
 import { CERTIFICATE_VARIATION_TEMPLATES } from '../utils/documentManagementEngine';
+import { validateAndNormalizeExternalUrl } from '../utils/hybridMediaEngine';
 
 interface DocumentTemplateEditorPanelProps {
   lang: Language;
@@ -87,6 +89,8 @@ export const DocumentTemplateEditorPanel: React.FC<DocumentTemplateEditorPanelPr
 }) => {
   const [draft, setDraft] = useState<SchoolDocumentSettings>(settings);
   const [uploadingKey, setUploadingKey] = useState<AssetFieldKey | null>(null);
+  const [urlSlotKey, setUrlSlotKey] = useState<AssetFieldKey | null>(null);
+  const [urlDraft, setUrlDraft] = useState('');
   const [savedNotice, setSavedNotice] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
@@ -322,7 +326,14 @@ export const DocumentTemplateEditorPanel: React.FC<DocumentTemplateEditorPanelPr
               >
                 <div className="w-16 h-16 rounded-lg border border-dashed border-slate-300 dark:border-slate-600 bg-white flex items-center justify-center overflow-hidden">
                   {url ? (
-                    <img src={url} alt={slot.labelBn} className="w-full h-full object-contain p-1" />
+                    <img
+                      src={url}
+                      alt={slot.labelBn}
+                      loading="lazy"
+                      decoding="async"
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-contain p-1"
+                    />
                   ) : (
                     <span className="text-[10px] text-slate-400 px-1">{b('খালি', 'Empty', lang)}</span>
                   )}
@@ -331,8 +342,8 @@ export const DocumentTemplateEditorPanel: React.FC<DocumentTemplateEditorPanelPr
                   {b(slot.labelBn, slot.labelEn, lang)}
                 </div>
                 <div className="text-[10px] text-slate-500 leading-snug">{slot.hintBn}</div>
-                <div className="flex items-center gap-1.5 mt-auto pt-1">
-                  <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-700 text-white text-[10.5px] font-semibold cursor-pointer hover:bg-blue-800">
+                <div className="flex flex-wrap items-center justify-center gap-1 mt-auto pt-1">
+                  <label className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-blue-700 text-white text-[10.5px] font-semibold cursor-pointer hover:bg-blue-800">
                     <Upload className="w-3 h-3" />
                     {uploadingKey === slot.key ? '...' : b('আপলোড', 'Upload', lang)}
                     <input
@@ -345,6 +356,23 @@ export const DocumentTemplateEditorPanel: React.FC<DocumentTemplateEditorPanelPr
                       }}
                     />
                   </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (urlSlotKey === slot.key) {
+                        setUrlSlotKey(null);
+                        setUrlDraft('');
+                      } else {
+                        setUrlSlotKey(slot.key);
+                        setUrlDraft(url && /^https:\/\//i.test(url) ? url : '');
+                        setUploadError(null);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 text-[10.5px] font-semibold cursor-pointer"
+                  >
+                    <Link2 className="w-3 h-3" />
+                    <span>URL</span>
+                  </button>
                   {url && (
                     <button
                       type="button"
@@ -356,6 +384,34 @@ export const DocumentTemplateEditorPanel: React.FC<DocumentTemplateEditorPanelPr
                     </button>
                   )}
                 </div>
+                {urlSlotKey === slot.key && (
+                  <div className="w-full pt-1.5 space-y-1">
+                    <input
+                      type="url"
+                      value={urlDraft}
+                      onChange={(e) => setUrlDraft(e.target.value)}
+                      placeholder="https://..."
+                      className="w-full h-7 px-2 rounded border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 text-[10px]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const res = validateAndNormalizeExternalUrl(urlDraft, { requireImage: true });
+                        if (!res.valid || !res.normalizedUrl) {
+                          setUploadError(b(res.errorBn ?? 'অবৈধ URL।', res.errorEn ?? 'Invalid HTTPS URL.', lang));
+                          return;
+                        }
+                        handleField(slot.key, res.normalizedUrl);
+                        setUploadError(null);
+                        setUrlSlotKey(null);
+                        setUrlDraft('');
+                      }}
+                      className="w-full h-6 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold cursor-pointer"
+                    >
+                      {b('URL যুক্ত করুন', 'Apply URL', lang)}
+                    </button>
+                  </div>
+                )}
               </div>
             );
           })}

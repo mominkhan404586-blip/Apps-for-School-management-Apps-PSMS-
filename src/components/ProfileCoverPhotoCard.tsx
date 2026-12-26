@@ -4,6 +4,7 @@ import {
   Camera,
   Crop,
   Image as ImageIcon,
+  Link2,
   Loader2,
   Palette,
   RotateCcw,
@@ -21,6 +22,7 @@ import {
   uploadFileToStorage,
 } from '../firebaseStorage';
 import { ImageCropModal } from './ImageCropModal';
+import { ExternalUrlAttachForm, MediaSourceBadge } from './HybridMediaSourceControl';
 
 export type CoverFocusPosition = 'top' | 'center' | 'bottom';
 
@@ -99,6 +101,7 @@ export const ProfileCoverPhotoCard: React.FC<ProfileCoverPhotoCardProps> = ({
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [cropOpen, setCropOpen] = useState(false);
   const [galleryOpen, setGalleryOpen] = useState(false);
+  const [urlFormOpen, setUrlFormOpen] = useState(true);
   const [removedBackupUrl, setRemovedBackupUrl] = useState<string | null>(null);
   const [focusPos, setFocusPos] = useState<CoverFocusPosition>(() => {
     if (typeof window === 'undefined') return 'center';
@@ -259,6 +262,9 @@ export const ProfileCoverPhotoCard: React.FC<ProfileCoverPhotoCardProps> = ({
           <img
             src={coverImageUrl}
             alt={b(`${displayName} কভার ফটো`, `${displayName} cover photo`, lang)}
+            loading="lazy"
+            decoding="async"
+            referrerPolicy="no-referrer"
             className={`absolute inset-0 w-full h-full object-cover ${objectPosClass} transition-all duration-300`}
           />
         ) : (
@@ -284,6 +290,16 @@ export const ProfileCoverPhotoCard: React.FC<ProfileCoverPhotoCardProps> = ({
               onChange={handleSelectFile}
             />
             <div className="relative z-10 flex flex-wrap items-center justify-end gap-1.5">
+              <button
+                type="button"
+                disabled={busy}
+                data-testid={`${testId}-url-btn`}
+                onClick={() => setUrlFormOpen((v) => !v)}
+                className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg bg-emerald-950/80 hover:bg-emerald-800 border border-emerald-300/35 text-white text-[11px] font-semibold backdrop-blur-xs cursor-pointer"
+              >
+                <Link2 className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">{b('লিংক', 'URL', lang)}</span>
+              </button>
               <button
                 type="button"
                 disabled={busy}
@@ -404,6 +420,9 @@ export const ProfileCoverPhotoCard: React.FC<ProfileCoverPhotoCardProps> = ({
               <img
                 src={profilePhotoUrl}
                 alt={displayName}
+                loading="lazy"
+                decoding="async"
+                referrerPolicy="no-referrer"
                 className="w-18 h-18 sm:w-22 sm:h-22 rounded-2xl object-cover border-4 border-white dark:border-slate-900 shadow-md bg-slate-100 dark:bg-slate-800"
               />
             ) : (
@@ -437,6 +456,7 @@ export const ProfileCoverPhotoCard: React.FC<ProfileCoverPhotoCardProps> = ({
               <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-medium">
                 {b('কভার ও প্রোফাইল ছবি আলাদা সংরক্ষিত', 'Separate cover & profile photo', lang)}
               </span>
+              {hasCover && <MediaSourceBadge url={coverImageUrl} lang={lang} />}
             </div>
           </div>
         </div>
@@ -461,6 +481,31 @@ export const ProfileCoverPhotoCard: React.FC<ProfileCoverPhotoCardProps> = ({
         >
           <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
           <span>{errorMsg}</span>
+        </div>
+      )}
+
+      {canEdit && onChangeCoverPhoto && urlFormOpen && (
+        <div className="px-4 sm:px-5 pb-3.5">
+          <ExternalUrlAttachForm
+            lang={lang}
+            category="profile_covers"
+            scopeId={actorId}
+            schoolId={schoolId}
+            requireImage
+            initialUrl={coverImageUrl}
+            testIdPrefix={`${testId}-external-url`}
+            onAttached={(res) => {
+              if (res.url) {
+                setRemovedBackupUrl(null);
+                onChangeCoverPhoto(res.url);
+                setUrlFormOpen(false);
+                onToast?.(
+                  'এক্সটার্নাল URL থেকে কভার ফটো যুক্ত হয়েছে।',
+                  'Cover photo linked from External URL.'
+                );
+              }
+            }}
+          />
         </div>
       )}
 

@@ -846,17 +846,23 @@
     },
     "MediaAssetRecord": {
       "title": "MediaAssetRecord",
-      "description": "Free Spark-plan compressed image or bounded document asset stored in Cloud Firestore.",
+      "description": "Hybrid media asset metadata referencing either Firebase Storage or an External HTTPS URL without storing Base64 blobs.",
       "type": "object",
       "properties": {
         "assetId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "category": { "type": "string", "enum": ["profile_photos", "profile_covers", "school_covers", "school_logos", "documents", "notices"] },
+        "category": { "type": "string", "enum": ["profile_photos", "profile_covers", "school_covers", "school_logos", "documents", "certificates", "notices"] },
         "scopeId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "schoolId": { "type": "string", "maxLength": 64 },
         "fileName": { "type": "string", "minLength": 1, "maxLength": 160 },
-        "mimeType": { "type": "string", "enum": ["image/jpeg", "image/png", "image/webp", "application/pdf"] },
+        "mimeType": { "type": "string", "enum": ["image/jpeg", "image/png", "image/webp", "application/pdf", "application/octet-stream"] },
         "sizeBytes": { "type": "integer" },
+        "storageSource": { "type": "string", "enum": ["firebase_storage", "external_url"] },
+        "storageProvider": { "type": "string", "enum": ["google_drive", "google_photos", "cloudinary", "imgbb", "github", "dropbox", "onedrive", "firebase_storage", "firebase_hosting", "postimg", "imgur", "external_https"] },
+        "fileType": { "type": "string", "enum": ["image", "pdf", "document", "unknown"] },
+        "externalUrl": { "type": "string", "minLength": 10, "maxLength": 2048, "pattern": "^https://.+" },
+        "storagePath": { "type": "string", "maxLength": 320 },
+        "verifiedAtIso": { "type": "string", "maxLength": 40 },
         "dataUrl": { "type": "string", "minLength": 10, "maxLength": 700000 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -869,7 +875,6 @@
         "fileName",
         "mimeType",
         "sizeBytes",
-        "dataUrl",
         "createdAt",
         "updatedAt"
       ]

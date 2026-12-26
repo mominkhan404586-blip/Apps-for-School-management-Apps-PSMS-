@@ -61,6 +61,7 @@ import {
   get as rtdbGet,
   getDatabase,
   goOnline,
+  onDisconnect,
   onValue,
   push,
   ref as rtdbRef,
@@ -68,6 +69,7 @@ import {
   set as rtdbSet,
   update as rtdbUpdate,
 } from 'firebase/database';
+import { getStorage, type FirebaseStorage } from 'firebase/storage';
 import firebaseConfig from '../firebase-applet-config.json';
 import {
   BOOT_ADMIN_EMAIL,
@@ -204,6 +206,24 @@ if (typeof window !== 'undefined') {
 
 export const rtdb = getDatabase(app, configuredRtdbUrl);
 
+const configuredStorageBucket =
+  typeof (firebaseConfig as { storageBucket?: string }).storageBucket === 'string'
+    ? (firebaseConfig as { storageBucket?: string }).storageBucket!.trim()
+    : '';
+
+export const storage: FirebaseStorage | null = (() => {
+  if (!configuredStorageBucket) return null;
+  try {
+    return getStorage(app, `gs://${configuredStorageBucket.replace(/^gs:\/\//, '')}`);
+  } catch {
+    try {
+      return getStorage(app);
+    } catch {
+      return null;
+    }
+  }
+})();
+
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
@@ -276,6 +296,7 @@ export function getActiveFirebaseProjectInfo(): {
   projectId: string;
   databaseId: string;
   databaseURL: string;
+  storageBucket: string;
   mediaCollection: string;
   billingPlan: string;
   appCheckConfigured: boolean;
@@ -284,8 +305,9 @@ export function getActiveFirebaseProjectInfo(): {
     projectId: firebaseConfig.projectId,
     databaseId: configuredDbId || '(default)',
     databaseURL: configuredRtdbUrl,
-    mediaCollection: 'media_assets (Firestore Free Tier)',
-    billingPlan: 'Spark Free Plan ($0 / No Card)',
+    storageBucket: configuredStorageBucket,
+    mediaCollection: 'media_assets (Hybrid: Firebase Storage + External URL)',
+    billingPlan: 'Spark Free Plan ($0 / External URL Always Active)',
     appCheckConfigured: evaluateAppCheckConfig(configuredRecaptchaSiteKey, configuredDebugToken).configured,
   };
 }
@@ -1915,6 +1937,53 @@ export function subscribeRtdbConnectionStatus(
       onStatus(false);
     }
   );
+}
+
+/**
+ * Tracks real-time online/offline presence under `presence/{uid}` using RTDB `onDisconnect`.
+ * Matches `database.rules.json` validation (`online: boolean`, `lastSeen: serverTimestamp()`).
+ */
+export function startRtdbPresenceTracking(uid: string): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const cleanUid = uid.trim();
+  if (!cleanUid) return () => {};
+  const userStatusRef = rtdbRef(rtdb, `presence/${cleanUid}`);
+  const connRef = rtdbRef(rtdb, '.info/connected');
+  let active = true;
+
+  const unsubscribe = onValue(
+    connRef,
+    (snapshot) => {
+      if (!active || snapshot.val() !== true) return;
+      if (!auth.currentUser || auth.currentUser.uid !== cleanUid || !auth.currentUser.emailVerified) return;
+      try {
+        void onDisconnect(userStatusRef).set({
+          online: false,
+          lastSeen: rtdbServerTimestamp(),
+        }).catch(() => {});
+        void rtdbSet(userStatusRef, {
+          online: true,
+          lastSeen: rtdbServerTimestamp(),
+        }).catch(() => {});
+      } catch {
+        // Ignore transient RTDB presence permission/network errors
+      }
+    },
+    () => {
+      // Ignore connection listener error
+    }
+  );
+
+  return () => {
+    active = false;
+    unsubscribe();
+    if (auth.currentUser && auth.currentUser.uid === cleanUid && auth.currentUser.emailVerified) {
+      void rtdbSet(userStatusRef, {
+        online: false,
+        lastSeen: rtdbServerTimestamp(),
+      }).catch(() => {});
+    }
+  };
 }
 
 export function subscribeRealtimeUserAccount(

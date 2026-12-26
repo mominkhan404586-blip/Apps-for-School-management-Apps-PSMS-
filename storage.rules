@@ -42,9 +42,25 @@ service firebase.storage {
         && request.auth.token.role in ['school_admin', 'teacher'];
     }
 
+    function isGuardianOfStudent(schoolId, studentId) {
+      return belongsToSchoolClaim(schoolId)
+        && ('role' in request.auth.token)
+        && request.auth.token.role == 'guardian'
+        && (
+          (('studentId' in request.auth.token) && request.auth.token.studentId == studentId)
+          || (('linkedStudentIds' in request.auth.token) && (studentId in request.auth.token.linkedStudentIds))
+        );
+    }
+
     function isValidImageUpload() {
       return request.resource != null
         && request.resource.size <= 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/(jpeg|png|webp)');
+    }
+
+    function isValidLogoUpload() {
+      return request.resource != null
+        && request.resource.size <= 3 * 1024 * 1024
         && request.resource.contentType.matches('image/(jpeg|png|webp)');
     }
 
@@ -55,7 +71,7 @@ service firebase.storage {
             || request.resource.contentType.matches('image/(jpeg|png|webp)'));
     }
 
-    // Profile photos: owner or Super Central Admin only (no cross-school arbitrary reads)
+    // Profile photos: owner or Super Admin write; owner, Super Admin, or same-school staff read
     match /profile_photos/{ownerId}/{fileName} {
       allow read: if isVerifiedAuth()
         && isSafeScopeId(ownerId)
@@ -66,7 +82,7 @@ service firebase.storage {
         && (request.resource == null || isValidImageUpload());
     }
 
-    // Profile cover photos: strictly owner or Super Central Admin write; owner/admin read
+    // Profile cover photos: strictly owner or Super Admin read/write
     match /profile_covers/{ownerId}/{fileName} {
       allow read: if isVerifiedAuth()
         && isSafeScopeId(ownerId)
@@ -77,7 +93,7 @@ service firebase.storage {
         && (request.resource == null || isValidImageUpload());
     }
 
-    // School logos: strict schoolId isolation via custom claims (School Admin of same school or Super Admin write)
+    // School logos: strict schoolId isolation (School Admin of same school or Super Admin write)
     match /school_logos/{schoolId}/{fileName} {
       allow read: if isVerifiedAuth()
         && isSafeScopeId(schoolId)
@@ -85,10 +101,10 @@ service firebase.storage {
       allow write: if isVerifiedAuth()
         && isSafeScopeId(schoolId)
         && (isSuperAdmin() || isSchoolAdminOf(schoolId))
-        && (request.resource == null || isValidImageUpload());
+        && (request.resource == null || isValidLogoUpload());
     }
 
-    // School covers & branding banners: strict schoolId isolation via custom claims
+    // School covers & branding banners: strict schoolId isolation
     match /school_covers/{schoolId}/{fileName} {
       allow read: if isVerifiedAuth()
         && isSafeScopeId(schoolId)
@@ -99,7 +115,46 @@ service firebase.storage {
         && (request.resource == null || isValidImageUpload());
     }
 
-    // Official certificates & uploaded documents: strict owner or same-school staff isolation
+    // Student-specific files (photo, birth certificate, ID cards):
+    // School staff read/write; Guardian/Parent reads strictly own linked child only
+    match /students/{schoolId}/{studentId}/{fileName} {
+      allow read: if isVerifiedAuth()
+        && isSafeScopeId(schoolId)
+        && isSafeScopeId(studentId)
+        && (isSuperAdmin() || isSchoolStaffOf(schoolId) || isGuardianOfStudent(schoolId, studentId));
+      allow write: if isVerifiedAuth()
+        && isSafeScopeId(schoolId)
+        && isSafeScopeId(studentId)
+        && (isSuperAdmin() || isSchoolStaffOf(schoolId))
+        && (request.resource == null || isValidDocumentUpload());
+    }
+
+    // Issued certificates & marksheet PDFs:
+    // School Admin or Super Admin writes; staff reads; Parent reads only own linked child
+    match /certificates/{schoolId}/{studentId}/{fileName} {
+      allow read: if isVerifiedAuth()
+        && isSafeScopeId(schoolId)
+        && isSafeScopeId(studentId)
+        && (isSuperAdmin() || isSchoolStaffOf(schoolId) || isGuardianOfStudent(schoolId, studentId));
+      allow write: if isVerifiedAuth()
+        && isSafeScopeId(schoolId)
+        && isSafeScopeId(studentId)
+        && (isSuperAdmin() || isSchoolAdminOf(schoolId))
+        && (request.resource == null || isValidDocumentUpload());
+    }
+
+    // General certificates scoped directly by schoolId (used when flat path certificates/{schoolId}/{file})
+    match /certificates/{scopeId}/{fileName} {
+      allow read: if isVerifiedAuth()
+        && isSafeScopeId(scopeId)
+        && (request.auth.uid == scopeId || isSuperAdmin() || isSchoolStaffOf(scopeId));
+      allow write: if isVerifiedAuth()
+        && isSafeScopeId(scopeId)
+        && (isSuperAdmin() || isSchoolAdminOf(scopeId))
+        && (request.resource == null || isValidDocumentUpload());
+    }
+
+    // Official documents: owner, Super Admin, or same-school staff isolation
     match /documents/{scopeId}/{fileName} {
       allow read: if isVerifiedAuth()
         && isSafeScopeId(scopeId)
@@ -118,7 +173,7 @@ service firebase.storage {
       allow write: if isVerifiedAuth()
         && isSafeScopeId(scopeId)
         && (isSuperAdmin() || isSchoolStaffOf(scopeId))
-        && (request.resource == null || isValidImageUpload());
+        && (request.resource == null || isValidDocumentUpload());
     }
   }
 }

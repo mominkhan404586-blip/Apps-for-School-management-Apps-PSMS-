@@ -10,6 +10,7 @@ import {
   Eye,
   History,
   Image as ImageIcon,
+  Link2,
   Megaphone,
   Plus,
   RefreshCw,
@@ -41,6 +42,7 @@ import {
   type CreateNoticePayload,
 } from '../utils/notificationAndNoticeEngine';
 import { sanitizeActorDisplayForRole } from '../utils/adminAndTeacherIdentityEngine';
+import { validateAndNormalizeExternalUrl } from '../utils/hybridMediaEngine';
 
 interface NoticeCommunicationCenterProps {
   lang: Language;
@@ -151,6 +153,8 @@ export const NoticeCommunicationCenter: React.FC<NoticeCommunicationCenterProps>
   const [draftImages, setDraftImages] = useState<NoticeImageAttachment[]>([]);
   const [allowImageDownload, setAllowImageDownload] = useState(true);
   const [imageError, setImageError] = useState<string | null>(null);
+  const [showNoticeUrlInput, setShowNoticeUrlInput] = useState(true);
+  const [noticeUrlDraft, setNoticeUrlDraft] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const replaceInputRef = useRef<HTMLInputElement | null>(null);
   const [replaceTargetIndex, setReplaceTargetIndex] = useState<number | null>(null);
@@ -716,14 +720,22 @@ export const NoticeCommunicationCenter: React.FC<NoticeCommunicationCenterProps>
                 />
                 <button
                   type="button"
+                  onClick={() => setShowNoticeUrlInput((v) => !v)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer"
+                >
+                  <Link2 className="w-3.5 h-3.5" />
+                  {b('Image URL (প্রস্তাবিত)', 'Image URL (Recommended)', lang)}
+                </button>
+                <button
+                  type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-blue-300 dark:border-blue-700 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 font-semibold hover:bg-blue-50 dark:hover:bg-blue-950/30 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                 >
                   <ImageIcon className="w-4 h-4" />
-                  🖼️ {b('ছবি যুক্ত করুন', 'Add Image', lang)} ({draftImages.length}/{maxNoticeImages})
+                  🖼️ {b('ডিভাইস ছবি (ঐচ্ছিক)', 'Upload (Optional)', lang)} ({draftImages.length}/{maxNoticeImages})
                 </button>
                 <span className="text-[11px] text-slate-500">
-                  PNG, JPG, WEBP, GIF · max 5MB
+                  {b('External HTTPS URL — Storage খরচ 0 KB', 'External HTTPS URL — 0 KB Storage used', lang)}
                 </span>
               </div>
 
@@ -736,6 +748,87 @@ export const NoticeCommunicationCenter: React.FC<NoticeCommunicationCenterProps>
                 {b('প্রাপক ছবি ডাউনলোড করতে পারবেন', 'Allow recipients to download images', lang)}
               </label>
             </div>
+
+            {showNoticeUrlInput && (
+              <div className="p-3 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50/40 dark:bg-emerald-950/20 space-y-2">
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="url"
+                    value={noticeUrlDraft}
+                    onChange={(e) => {
+                      setNoticeUrlDraft(e.target.value);
+                      setImageError(null);
+                    }}
+                    placeholder="https://example.com/notice-image.jpg"
+                    className="flex-1 h-8 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (draftImages.length >= maxNoticeImages) {
+                        setImageError(
+                          b(
+                            `সর্বোচ্চ ${maxNoticeImages}টি ছবি যুক্ত করা যাবে।`,
+                            `Maximum ${maxNoticeImages} images allowed.`,
+                            lang
+                          )
+                        );
+                        return;
+                      }
+                      const res = validateAndNormalizeExternalUrl(noticeUrlDraft, {
+                        category: 'notices',
+                        requireImage: true,
+                      });
+                      if (!res.valid || !res.normalizedUrl) {
+                        setImageError(
+                          b(res.errorBn ?? 'অবৈধ HTTPS Image URL।', res.errorEn ?? 'Invalid HTTPS Image URL.', lang)
+                        );
+                        return;
+                      }
+                      setDraftImages((prev) => [
+                        ...prev,
+                        {
+                          id: generateNoticeImageId(),
+                          fileName: res.normalizedUrl!.split('/').pop()?.split('?')[0] || 'external-image',
+                          mimeType: 'image/jpeg',
+                          sizeBytes: 0,
+                          width: 0,
+                          height: 0,
+                          dataUrl: res.normalizedUrl!,
+                          uploadedAt: new Date().toLocaleDateString('en-GB', {
+                            day: '2-digit',
+                            month: 'short',
+                            year: 'numeric',
+                          }),
+                          uploadedBy: actorName,
+                        },
+                      ]);
+                      setNoticeUrlDraft('');
+                      setShowNoticeUrlInput(false);
+                      setImageError(null);
+                    }}
+                    className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer shrink-0"
+                  >
+                    {b('লিংক যুক্ত করুন', 'Add URL', lang)}
+                  </button>
+                </div>
+                {noticeUrlDraft.trim() && /^https:\/\//i.test(noticeUrlDraft.trim()) && (
+                  <div className="flex items-center gap-2 text-[11px] text-slate-600 dark:text-slate-300">
+                    <img
+                      src={noticeUrlDraft.trim()}
+                      alt="Notice URL preview"
+                      loading="lazy"
+                      decoding="async"
+                      referrerPolicy="no-referrer"
+                      className="w-12 h-12 rounded object-cover border border-slate-300 dark:border-slate-700 bg-white"
+                    />
+                    <span>
+                      {b('এক্সটার্নাল HTTPS প্রিভিউ (পুনরায় আপলোড হবে না)', 'External HTTPS preview (no re-upload)', lang)}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
 
             {imageError && (
               <div className="p-2.5 rounded-lg bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 font-semibold">

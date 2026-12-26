@@ -48,6 +48,9 @@ export const SchoolCoverBanner: React.FC<SchoolCoverBannerProps> = ({
         <img
           src={coverUrl}
           alt={school?.nameEn ?? 'School Cover Banner'}
+          loading="lazy"
+          decoding="async"
+          referrerPolicy="no-referrer"
           className="absolute inset-0 w-full h-full object-cover object-center"
         />
       )}

@@ -200,6 +200,10 @@ import {
 import { resolveGenderAwareAvatar } from '../utils/userAccountProfileEngine';
 import { ContextualHelpButton } from './ContextualHelpButton';
 import { ClassManagementWorkspace } from './ClassManagementWorkspace';
+import {
+  AccountManagementAndRecycleBinPanel,
+  type AccountManagementAndRecycleBinPanelProps,
+} from './AccountManagementAndRecycleBinPanel';
 
 interface SchoolAdminViewsProps {
   activeTab: string;
@@ -358,6 +362,8 @@ interface SchoolAdminViewsProps {
   onTogglePinNotification?: (id: string) => void;
   onNavigateFromNotification?: (item: NotificationItem) => void;
   onResetLastVisitIso?: (iso: string) => void;
+  onShowToast?: (msg: string) => void;
+  onAccountDirectoryChanged?: AccountManagementAndRecycleBinPanelProps['onDirectoryChanged'];
   onCreateNoticeStructured?: (payload: CreateNoticePayload) => void;
   onEditNotice?: (
     noticeId: string,
@@ -614,6 +620,8 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
   onTogglePinNotification,
   onNavigateFromNotification,
   onResetLastVisitIso,
+  onShowToast,
+  onAccountDirectoryChanged,
   onCreateNoticeStructured,
   onEditNotice,
   onTransitionNoticeStatus,
@@ -4013,8 +4021,30 @@ export const SchoolAdminViews: React.FC<SchoolAdminViewsProps> = ({
   }
 
   if (activeTab === 'security') {
+    const accountPanel = ownSchool ? (
+      <AccountManagementAndRecycleBinPanel
+        lang={lang}
+        actorRole="school_admin"
+        actorSchoolId={ownSchool.id}
+        adminAccounts={[]}
+        teachers={teachers}
+        parents={registeredParents}
+        schools={allSchools}
+        initialTab="accounts"
+        onToast={(msg) => onShowToast?.(msg)}
+        onDirectoryChanged={onAccountDirectoryChanged}
+      />
+    ) : null;
     if (settingsCenterElement) {
-      return <div className="space-y-5">{settingsCenterElement}</div>;
+      return (
+        <div className="space-y-5">
+          {settingsCenterElement}
+          {accountPanel}
+        </div>
+      );
+    }
+    if (accountPanel) {
+      return <div className="space-y-5">{accountPanel}</div>;
     }
   }
 

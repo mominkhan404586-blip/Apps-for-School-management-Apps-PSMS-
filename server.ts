@@ -149,6 +149,16 @@ import {
   type BulkSmsRecipient,
   type SmsGatewayProvider,
 } from './src/utils/bulkSmsEngine';
+import {
+  buildRecycledAccountRecord,
+  buildUnifiedAccountDirectory,
+  canActorManageAccount,
+  filterRecycledAccountsForActor,
+  isProtectedMainOwnerAccount,
+  validateRestoreCandidate,
+  type ManagedAccountRole,
+  type RecycledAccountRecord,
+} from './src/utils/accountRecycleBinEngine';
 
 interface SharedDatabaseSchema {
   schemaVersion: number;
@@ -297,6 +307,7 @@ interface SharedDatabaseSchema {
   schoolExpenses?: Record<string, Array<Record<string, unknown>>>;
   feeWaivers?: Record<string, Array<Record<string, unknown>>>;
   teacherAttendanceOverrides?: Record<string, Record<string, string>>;
+  recycleBinAccounts?: RecycledAccountRecord[];
 }
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -412,6 +423,7 @@ function createEmptySharedDb(): SharedDatabaseSchema {
     sessionEpochs: {},
     lastLogoutAllMs: {},
     personalProfiles: {},
+    recycleBinAccounts: [],
   };
 }
 
@@ -528,6 +540,7 @@ function ensureDbFile(): SharedDatabaseSchema {
       lastLogoutAllMs: objOrEmpty(parsed.lastLogoutAllMs),
       personalProfiles: objOrEmpty(parsed.personalProfiles),
       processedOperationIds: arrOrEmpty(parsed.processedOperationIds),
+      recycleBinAccounts: arrOrEmpty(parsed.recycleBinAccounts),
     };
   } catch {
     const fallback = createEmptySharedDb();
@@ -5685,6 +5698,567 @@ async function startServer() {
       lifecycle: db.accountLifecycles[targetUid],
       notificationSent: true,
       ...(portalToken ? { portalToken } : {}),
+    });
+  });
+
+  function buildCallerActorContext(
+    caller: VerifiedCaller,
+    db: SharedDatabaseSchema
+  ) {
+    const emailLower = (caller.email ?? '').trim().toLowerCase();
+    const matchedAdmin =
+      caller.role === 'central_admin'
+        ? db.adminAccounts.find(
+            (a) =>
+              a.id === caller.uid ||
+              (emailLower && a.email.trim().toLowerCase() === emailLower)
+          )
+        : undefined;
+    const actorIsMainOwner = Boolean(
+      caller.role === 'central_admin' &&
+        (isCentralAdminEmail(caller.email) ||
+          (matchedAdmin && isProtectedMainOwnerAccount(matchedAdmin)))
+    );
+    return {
+      actorRole: caller.role as Role,
+      actorId: caller.teacherId || caller.parentId || matchedAdmin?.id || caller.uid,
+      actorEmail: caller.email,
+      actorIsMainOwner,
+      actorSchoolId: caller.schoolId,
+    };
+  }
+
+  app.get('/api/admin/accounts/overview', async (req, res) => {
+    const caller = await authenticateCaller(req);
+    if (!caller || (caller.role !== 'central_admin' && caller.role !== 'school_admin')) {
+      res.status(403).json({
+        error: 'Account Management requires an active Central Admin or School Admin session.',
+      });
+      return;
+    }
+    const db = ensureDbFile();
+    const actor = buildCallerActorContext(caller, db);
+    const accounts = buildUnifiedAccountDirectory({
+      admins: db.adminAccounts,
+      teachers: db.teachers,
+      parents: db.parents,
+      schools: db.schools,
+      actor,
+    });
+    const recycleBin = filterRecycledAccountsForActor(db.recycleBinAccounts ?? [], actor);
+    res.json({
+      ok: true,
+      accounts,
+      recycleBin,
+      actorRole: caller.role,
+      actorIsMainOwner: actor.actorIsMainOwner,
+      actorSchoolId: caller.schoolId,
+    });
+  });
+
+  app.post('/api/admin/accounts/status', async (req, res) => {
+    const caller = await authenticateCaller(req);
+    if (!caller || (caller.role !== 'central_admin' && caller.role !== 'school_admin')) {
+      res.status(403).json({ error: 'Only authorized admins can change account status.' });
+      return;
+    }
+    const role = String(req.body?.role ?? '') as ManagedAccountRole;
+    const accountId = String(req.body?.accountId ?? '').trim();
+    const action = String(req.body?.action ?? '').trim();
+    const reason = String(req.body?.reason ?? '').trim().slice(0, 300);
+    if (!['admin', 'teacher', 'parent'].includes(role) || !accountId) {
+      res.status(400).json({ error: 'Valid role and accountId are required.' });
+      return;
+    }
+    if (action !== 'suspend' && action !== 'reactivate') {
+      res.status(400).json({ error: 'Action must be suspend or reactivate.' });
+      return;
+    }
+
+    const db = ensureDbFile();
+    const actor = buildCallerActorContext(caller, db);
+    const nowIso = new Date().toISOString();
+    const targetStatus = action === 'suspend' ? 'suspended' : 'active';
+    let targetName = accountId;
+    let targetSchoolId: string | undefined;
+    let targetUidKey: string | undefined;
+    let oldStatus = 'unknown';
+
+    if (role === 'admin') {
+      const idx = db.adminAccounts.findIndex((a) => a.id === accountId);
+      if (idx === -1) {
+        res.status(404).json({ error: 'Admin account not found.' });
+        return;
+      }
+      const target = db.adminAccounts[idx];
+      const check = canActorManageAccount(actor, {
+        targetRole: 'admin',
+        targetId: target.id,
+        targetEmail: target.email,
+        targetIsMainOwner: isProtectedMainOwnerAccount(target),
+      });
+      if (!check.allowed) {
+        res.status(403).json({ error: check.reasonEn || 'Forbidden.', errorBn: check.reasonBn });
+        return;
+      }
+      oldStatus = target.status;
+      targetName = target.name || target.username;
+      targetUidKey = target.id;
+      db.adminAccounts[idx] = { ...target, status: targetStatus };
+    } else if (role === 'teacher') {
+      const idx = db.teachers.findIndex((t) => t.id === accountId);
+      if (idx === -1) {
+        res.status(404).json({ error: 'Teacher account not found.' });
+        return;
+      }
+      const target = db.teachers[idx];
+      const check = canActorManageAccount(actor, {
+        targetRole: 'teacher',
+        targetId: target.id,
+        targetUid: (target as unknown as { ownerUid?: string; uid?: string }).uid ?? (target as unknown as { ownerUid?: string }).ownerUid,
+        targetEmail: target.email,
+        targetSchoolId: target.schoolId,
+      });
+      if (!check.allowed) {
+        res.status(403).json({ error: check.reasonEn || 'Forbidden.', errorBn: check.reasonBn });
+        return;
+      }
+      oldStatus = target.status;
+      targetName = target.nameBn || target.nameEn || target.id;
+      targetSchoolId = target.schoolId;
+      targetUidKey = (target as unknown as { ownerUid?: string; uid?: string }).uid ?? target.id;
+      db.teachers[idx] = {
+        ...target,
+        status: targetStatus,
+        ...(action === 'suspend'
+          ? { verificationNote: reason || 'Suspended by administrator' }
+          : {}),
+      };
+    } else {
+      const idx = db.parents.findIndex((p) => p.id === accountId);
+      if (idx === -1) {
+        res.status(404).json({ error: 'Parent account not found.' });
+        return;
+      }
+      const target = db.parents[idx];
+      const parentSchoolId = target.schoolId;
+      const check = canActorManageAccount(actor, {
+        targetRole: 'parent',
+        targetId: target.id,
+        targetUid: target.ownerUid,
+        targetEmail: target.email,
+        targetSchoolId: parentSchoolId,
+      });
+      if (!check.allowed) {
+        res.status(403).json({ error: check.reasonEn || 'Forbidden.', errorBn: check.reasonBn });
+        return;
+      }
+      oldStatus = target.verificationStatus;
+      targetName = target.name || target.mobile || target.id;
+      targetSchoolId = parentSchoolId;
+      targetUidKey = target.ownerUid || target.id;
+      db.parents[idx] = {
+        ...target,
+        verificationStatus: action === 'suspend' ? 'suspended' : 'approved',
+        ...(action === 'suspend'
+          ? { suspensionReason: reason || 'Suspended by administrator', suspendedAt: nowIso }
+          : { suspensionReason: undefined, suspendedAt: undefined, approvedAt: nowIso }),
+      };
+    }
+
+    if (action === 'suspend' && targetUidKey) {
+      db.sessionEpochs = db.sessionEpochs ?? {};
+      db.sessionEpochs[targetUidKey] = Number(db.sessionEpochs[targetUidKey] ?? 1) + 1;
+      db.lastLogoutAllMs = db.lastLogoutAllMs ?? {};
+      db.lastLogoutAllMs[targetUidKey] = Date.now();
+    }
+
+    db.auditLogs = [
+      {
+        id: `AUD-ACC-${Date.now()}`,
+        who: caller.email || caller.displayName || caller.uid,
+        role: caller.role,
+        when: nowIso.replace('T', ' ').slice(0, 16),
+        what:
+          action === 'suspend'
+            ? `Account Suspended (${role})`
+            : `Account Reactivated (${role})`,
+        targetName,
+        schoolId: targetSchoolId,
+        requestId: `ACC-${Date.now()}`,
+        oldValue: oldStatus,
+        newValue: targetStatus,
+      },
+      ...db.auditLogs,
+    ].slice(0, 400);
+
+    saveDbFile(db);
+    res.json({
+      ok: true,
+      role,
+      accountId,
+      status: targetStatus,
+      authSyncStatus: 'pending_cloud_function',
+      accounts: buildUnifiedAccountDirectory({
+        admins: db.adminAccounts,
+        teachers: db.teachers,
+        parents: db.parents,
+        schools: db.schools,
+        actor,
+      }),
+      recycleBin: filterRecycledAccountsForActor(db.recycleBinAccounts ?? [], actor),
+    });
+  });
+
+  app.post('/api/admin/accounts/soft-delete', async (req, res) => {
+    const caller = await authenticateCaller(req);
+    if (!caller || (caller.role !== 'central_admin' && caller.role !== 'school_admin')) {
+      res.status(403).json({ error: 'Only authorized admins can move accounts to Recycle Bin.' });
+      return;
+    }
+    const role = String(req.body?.role ?? '') as ManagedAccountRole;
+    const accountId = String(req.body?.accountId ?? '').trim();
+    const reason = String(req.body?.reason ?? '').trim().slice(0, 300);
+    if (!['admin', 'teacher', 'parent'].includes(role) || !accountId) {
+      res.status(400).json({ error: 'Valid role and accountId are required.' });
+      return;
+    }
+
+    const db = ensureDbFile();
+    const actor = buildCallerActorContext(caller, db);
+    const nowIso = new Date().toISOString();
+    const schoolNameById = new Map<string, string>();
+    for (const s of db.schools) {
+      schoolNameById.set(s.id, s.nameBn || s.nameEn || s.code || s.id);
+    }
+
+    let recycled: RecycledAccountRecord;
+    let revokeUidKey: string | undefined;
+
+    if (role === 'admin') {
+      const idx = db.adminAccounts.findIndex((a) => a.id === accountId);
+      if (idx === -1) {
+        res.status(404).json({ error: 'Admin account not found.' });
+        return;
+      }
+      const target = db.adminAccounts[idx];
+      const check = canActorManageAccount(actor, {
+        targetRole: 'admin',
+        targetId: target.id,
+        targetEmail: target.email,
+        targetIsMainOwner: isProtectedMainOwnerAccount(target),
+      });
+      if (!check.allowed) {
+        res.status(403).json({ error: check.reasonEn || 'Forbidden.', errorBn: check.reasonBn });
+        return;
+      }
+      recycled = buildRecycledAccountRecord({
+        accountId: target.id,
+        uid: (target as unknown as { uid?: string }).uid,
+        name: target.name || target.username,
+        email: target.email,
+        mobile: target.mobile,
+        role: 'admin',
+        subRole: target.accessLevel,
+        schoolId: 'CENTRAL',
+        schoolName: 'Central Portal',
+        photoUrl: target.photoUrl,
+        previousStatus: target.status,
+        deletedByUid: caller.uid,
+        deletedByName: caller.displayName || caller.email || 'Super Admin',
+        deletedByRole: caller.role as Role,
+        deletionReason: reason || 'Moved to Recycle Bin by Super Admin',
+        authSyncStatus: 'pending_cloud_function',
+        snapshot: target as unknown as Record<string, unknown>,
+        nowIso,
+      });
+      revokeUidKey = (target as unknown as { uid?: string }).uid || target.id;
+      db.adminAccounts.splice(idx, 1);
+    } else if (role === 'teacher') {
+      const idx = db.teachers.findIndex((t) => t.id === accountId);
+      if (idx === -1) {
+        res.status(404).json({ error: 'Teacher account not found.' });
+        return;
+      }
+      const target = db.teachers[idx];
+      const targetUid =
+        (target as unknown as { uid?: string }).uid ??
+        (target as unknown as { ownerUid?: string }).ownerUid;
+      const check = canActorManageAccount(actor, {
+        targetRole: 'teacher',
+        targetId: target.id,
+        targetUid,
+        targetEmail: target.email,
+        targetSchoolId: target.schoolId,
+      });
+      if (!check.allowed) {
+        res.status(403).json({ error: check.reasonEn || 'Forbidden.', errorBn: check.reasonBn });
+        return;
+      }
+      recycled = buildRecycledAccountRecord({
+        accountId: target.id,
+        uid: targetUid,
+        name: target.nameBn || target.nameEn || target.id,
+        email: target.email,
+        mobile: target.mobile,
+        role: 'teacher',
+        subRole: target.designation,
+        schoolId: target.schoolId,
+        schoolName: target.schoolNameBn || schoolNameById.get(target.schoolId) || target.schoolId,
+        photoUrl: target.photoUrl,
+        previousStatus: target.status,
+        deletedByUid: caller.uid,
+        deletedByName: caller.displayName || caller.email || 'Admin',
+        deletedByRole: caller.role as Role,
+        deletionReason: reason || 'Moved to Recycle Bin by Admin',
+        authSyncStatus: 'pending_cloud_function',
+        snapshot: target as unknown as Record<string, unknown>,
+        nowIso,
+      });
+      revokeUidKey = targetUid || target.id;
+      db.teachers.splice(idx, 1);
+    } else {
+      const idx = db.parents.findIndex((p) => p.id === accountId);
+      if (idx === -1) {
+        res.status(404).json({ error: 'Parent account not found.' });
+        return;
+      }
+      const target = db.parents[idx];
+      const parentSchoolId = target.schoolId;
+      const check = canActorManageAccount(actor, {
+        targetRole: 'parent',
+        targetId: target.id,
+        targetUid: target.ownerUid,
+        targetEmail: target.email,
+        targetSchoolId: parentSchoolId,
+      });
+      if (!check.allowed) {
+        res.status(403).json({ error: check.reasonEn || 'Forbidden.', errorBn: check.reasonBn });
+        return;
+      }
+      recycled = buildRecycledAccountRecord({
+        accountId: target.id,
+        uid: target.ownerUid,
+        name: target.name || target.mobile || target.id,
+        email: target.email,
+        mobile: target.mobile,
+        role: 'parent',
+        subRole: 'Guardian',
+        schoolId: parentSchoolId,
+        schoolName:
+          (parentSchoolId ? schoolNameById.get(parentSchoolId) : undefined) || '—',
+        photoUrl: target.photoUrl,
+        previousStatus: target.verificationStatus,
+        deletedByUid: caller.uid,
+        deletedByName: caller.displayName || caller.email || 'Admin',
+        deletedByRole: caller.role as Role,
+        deletionReason: reason || 'Moved to Recycle Bin by Admin',
+        authSyncStatus: 'pending_cloud_function',
+        snapshot: target as unknown as Record<string, unknown>,
+        nowIso,
+      });
+      revokeUidKey = target.ownerUid || target.id;
+      db.parents.splice(idx, 1);
+    }
+
+    db.recycleBinAccounts = [recycled, ...(db.recycleBinAccounts ?? [])];
+
+    if (revokeUidKey) {
+      db.sessionEpochs = db.sessionEpochs ?? {};
+      db.sessionEpochs[revokeUidKey] = Number(db.sessionEpochs[revokeUidKey] ?? 1) + 1;
+      db.lastLogoutAllMs = db.lastLogoutAllMs ?? {};
+      db.lastLogoutAllMs[revokeUidKey] = Date.now();
+    }
+
+    db.auditLogs = [
+      {
+        id: `AUD-RCY-${Date.now()}`,
+        who: caller.email || caller.displayName || caller.uid,
+        role: caller.role,
+        when: nowIso.replace('T', ' ').slice(0, 16),
+        what: `Account Moved to Recycle Bin (${role})`,
+        targetName: recycled.name,
+        schoolId: recycled.schoolId,
+        requestId: recycled.recycleId,
+        oldValue: recycled.previousStatus,
+        newValue: 'recycle_bin',
+      },
+      ...db.auditLogs,
+    ].slice(0, 400);
+
+    saveDbFile(db);
+    res.json({
+      ok: true,
+      recycled,
+      authSyncStatus: 'pending_cloud_function',
+      accounts: buildUnifiedAccountDirectory({
+        admins: db.adminAccounts,
+        teachers: db.teachers,
+        parents: db.parents,
+        schools: db.schools,
+        actor,
+      }),
+      recycleBin: filterRecycledAccountsForActor(db.recycleBinAccounts ?? [], actor),
+    });
+  });
+
+  app.post('/api/admin/accounts/restore', async (req, res) => {
+    const caller = await authenticateCaller(req);
+    if (!caller || (caller.role !== 'central_admin' && caller.role !== 'school_admin')) {
+      res.status(403).json({ error: 'Only authorized admins can restore accounts.' });
+      return;
+    }
+    const recycleId = String(req.body?.recycleId ?? '').trim();
+    if (!recycleId) {
+      res.status(400).json({ error: 'recycleId is required.' });
+      return;
+    }
+
+    const db = ensureDbFile();
+    const actor = buildCallerActorContext(caller, db);
+    const list = db.recycleBinAccounts ?? [];
+    const idx = list.findIndex((r) => r.recycleId === recycleId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Recycled account record not found.' });
+      return;
+    }
+    const rec = list[idx];
+    const check = canActorManageAccount(actor, {
+      targetRole: rec.role,
+      targetId: rec.accountId,
+      targetUid: rec.uid,
+      targetEmail: rec.email,
+      targetSchoolId: rec.schoolId,
+      targetIsMainOwner: false,
+    });
+    if (!check.allowed) {
+      res.status(403).json({ error: check.reasonEn || 'Forbidden.', errorBn: check.reasonBn });
+      return;
+    }
+
+    const existingIds = new Set<string>([
+      ...db.adminAccounts.map((a) => a.id),
+      ...db.teachers.map((t) => t.id),
+      ...db.parents.map((p) => p.id),
+    ]);
+    const validation = validateRestoreCandidate(rec, existingIds);
+    if (!validation.ok) {
+      res.status(409).json({ error: validation.errorEn, errorBn: validation.errorBn });
+      return;
+    }
+
+    const snapshot = { ...rec.snapshot };
+    if (rec.role === 'admin') {
+      db.adminAccounts.push({
+        ...(snapshot as unknown as AdminAccount),
+        status: (rec.previousStatus === 'suspended' ? 'suspended' : 'active'),
+      });
+    } else if (rec.role === 'teacher') {
+      db.teachers.push(snapshot as unknown as TeacherRecord);
+    } else {
+      db.parents.push(snapshot as unknown as ParentAccountRecord);
+    }
+
+    list.splice(idx, 1);
+    db.recycleBinAccounts = list;
+
+    const nowIso = new Date().toISOString();
+    db.auditLogs = [
+      {
+        id: `AUD-RST-${Date.now()}`,
+        who: caller.email || caller.displayName || caller.uid,
+        role: caller.role,
+        when: nowIso.replace('T', ' ').slice(0, 16),
+        what: `Account Restored from Recycle Bin (${rec.role})`,
+        targetName: rec.name,
+        schoolId: rec.schoolId,
+        requestId: rec.recycleId,
+        oldValue: 'recycle_bin',
+        newValue: rec.previousStatus || 'active',
+      },
+      ...db.auditLogs,
+    ].slice(0, 400);
+
+    saveDbFile(db);
+    res.json({
+      ok: true,
+      restored: rec,
+      authSyncStatus: 'pending_cloud_function',
+      accounts: buildUnifiedAccountDirectory({
+        admins: db.adminAccounts,
+        teachers: db.teachers,
+        parents: db.parents,
+        schools: db.schools,
+        actor,
+      }),
+      recycleBin: filterRecycledAccountsForActor(db.recycleBinAccounts ?? [], actor),
+    });
+  });
+
+  app.post('/api/admin/accounts/permanent-delete', async (req, res) => {
+    const caller = await authenticateCaller(req);
+    if (!caller || (caller.role !== 'central_admin' && caller.role !== 'school_admin')) {
+      res.status(403).json({ error: 'Only authorized admins can permanently delete accounts.' });
+      return;
+    }
+    const recycleId = String(req.body?.recycleId ?? '').trim();
+    const confirmPermanent = req.body?.confirmPermanent === true;
+    if (!recycleId || !confirmPermanent) {
+      res.status(400).json({
+        error: 'recycleId and explicit confirmPermanent=true are required.',
+      });
+      return;
+    }
+
+    const db = ensureDbFile();
+    const actor = buildCallerActorContext(caller, db);
+    const list = db.recycleBinAccounts ?? [];
+    const idx = list.findIndex((r) => r.recycleId === recycleId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Recycled account record not found.' });
+      return;
+    }
+    const rec = list[idx];
+    const check = canActorManageAccount(actor, {
+      targetRole: rec.role,
+      targetId: rec.accountId,
+      targetUid: rec.uid,
+      targetEmail: rec.email,
+      targetSchoolId: rec.schoolId,
+      targetIsMainOwner: false,
+    });
+    if (!check.allowed) {
+      res.status(403).json({ error: check.reasonEn || 'Forbidden.', errorBn: check.reasonBn });
+      return;
+    }
+
+    list.splice(idx, 1);
+    db.recycleBinAccounts = list;
+
+    const nowIso = new Date().toISOString();
+    db.auditLogs = [
+      {
+        id: `AUD-PDL-${Date.now()}`,
+        who: caller.email || caller.displayName || caller.uid,
+        role: caller.role,
+        when: nowIso.replace('T', ' ').slice(0, 16),
+        what: `Account Permanently Deleted from Recycle Bin (${rec.role})`,
+        targetName: rec.name,
+        schoolId: rec.schoolId,
+        requestId: rec.recycleId,
+        oldValue: 'recycle_bin',
+        newValue: 'permanently_deleted',
+      },
+      ...db.auditLogs,
+    ].slice(0, 400);
+
+    saveDbFile(db);
+    res.json({
+      ok: true,
+      deletedRecycleId: rec.recycleId,
+      deletedAccountId: rec.accountId,
+      authSyncStatus: 'pending_cloud_function',
+      recycleBin: filterRecycledAccountsForActor(db.recycleBinAccounts ?? [], actor),
     });
   });
 

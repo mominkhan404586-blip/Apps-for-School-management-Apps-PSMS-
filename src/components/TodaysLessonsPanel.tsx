@@ -522,14 +522,25 @@ export const TodaysLessonsPanel: React.FC<TodaysLessonsPanelProps> = ({
             </div>
 
             {detailLesson.attachmentLabel && (
-              <div className="flex items-center justify-between p-3 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50/50 dark:bg-blue-950/30">
-                <span className="inline-flex items-center gap-1.5 font-semibold text-blue-800 dark:text-blue-300">
-                  <FileText className="w-4 h-4" />
-                  {detailLesson.attachmentLabel}
+              <div className="flex items-center justify-between gap-2 p-3 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50/50 dark:bg-blue-950/30">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-blue-800 dark:text-blue-300 truncate">
+                  <FileText className="w-4 h-4 shrink-0" />
+                  <span className="truncate">{detailLesson.attachmentLabel}</span>
                 </span>
-                <span className="font-semibold text-blue-700 dark:text-blue-400">
-                  📎 {b('সংযুক্তি প্রস্তুত', 'Attachment Ready', lang)}
-                </span>
+                {/^https:\/\//i.test(detailLesson.attachmentLabel.trim()) ? (
+                  <a
+                    href={detailLesson.attachmentLabel.trim()}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold shrink-0"
+                  >
+                    {b('খুলুন', 'Open', lang)} ↗
+                  </a>
+                ) : (
+                  <span className="font-semibold text-blue-700 dark:text-blue-400 shrink-0">
+                    📎 {b('সংযুক্তি প্রস্তুত', 'Attachment Ready', lang)}
+                  </span>
+                )}
               </div>
             )}
 
@@ -639,12 +650,12 @@ export const TodaysLessonsPanel: React.FC<TodaysLessonsPanelProps> = ({
                 />
               </div>
               <div>
-                <label className="block font-semibold mb-1">{b('সংযুক্তি (ঐচ্ছিক PDF/Worksheet)', 'Attachment Label (Optional)', lang)}</label>
+                <label className="block font-semibold mb-1">{b('সংযুক্তি বা External HTTPS URL (PDF/Worksheet)', 'Attachment / External HTTPS URL (Optional)', lang)}</label>
                 <input
                   type="text"
                   value={draftAttachment}
                   onChange={(e) => setDraftAttachment(e.target.value)}
-                  placeholder="Practice_Sheet.pdf"
+                  placeholder="https://drive.google.com/... বা Practice_Sheet.pdf"
                   className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
                 />
               </div>
